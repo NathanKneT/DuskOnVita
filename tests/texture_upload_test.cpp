@@ -79,21 +79,23 @@ static void lifecycle_test(){
     uint8_t src[84]{};aurora::ArrayRef<uint8_t> full{src,sizeof(src)},shortSource{src,1};
     auto a=new_static_texture_2d(4,4,3,1,full,false,"");assert(a->gpu==12&&zeros==0&&directs==1&&writes==0);
     auto b=new_dynamic_texture_2d(4,4,3,1,"");assert(b->gpu==11&&zeros==1&&directs==1);
-    auto c=new_render_texture(4,4,1,"");auto d=new_conv_texture(4,4,1,"");assert(zeros==3);
+    // EFB copy destinations (and their conversions) get no storage until something writes them.
+    auto c=new_render_texture(4,4,1,"");auto d=new_conv_texture(4,4,1,"");assert(zeros==1);
+    assert(!c->gpu&&!d->gpu&&!c->storageFailed&&!d->storageFailed&&!c->deferredUpload&&!d->deferredUpload);
     // Only EFB copy destinations (and their conversions) are marked: draws sampling them are skipped.
     assert(c->efbCopy&&d->efbCopy&&!a->efbCopy&&!b->efbCopy);
-    auto e=new_static_texture_2d(4,4,3,1,shortSource,false,"");assert(e->gpu==11&&zeros==4&&directs==1);
-    auto f=new_static_texture_2d(4,4,3,2,full,false,"");assert(f->gpu==11&&zeros==5&&directs==1);
-    auto g=new_static_texture_2d(4,1,1,1,full,true,"");assert(g->gpu==11&&zeros==6&&writes==1);
+    auto e=new_static_texture_2d(4,4,3,1,shortSource,false,"");assert(e->gpu==11&&zeros==2&&directs==1);
+    auto f=new_static_texture_2d(4,4,3,2,full,false,"");assert(f->gpu==11&&zeros==3&&directs==1);
+    auto g=new_static_texture_2d(4,1,1,1,full,true,"");assert(g->gpu==11&&zeros==4&&writes==1);
     bridgeFail=true;
-    auto h=new_static_texture_2d(4,4,3,1,full,false,"");assert(h->gpu==11&&zeros==7&&directs==2&&writes==4);
+    auto h=new_static_texture_2d(4,4,3,1,full,false,"");assert(h->gpu==11&&zeros==5&&directs==2&&writes==4);
     enabled=false;bridgeFail=false;
-    auto i=new_static_texture_2d(4,4,3,1,full,false,"");assert(i->gpu==11&&zeros==8&&directs==2&&writes==7);
+    auto i=new_static_texture_2d(4,4,3,1,full,false,"");assert(i->gpu==11&&zeros==6&&directs==2&&writes==7);
     // No room in the pool: the texture stays without storage (Aurora makes it again later,
     // patches/aurora/0029) instead of getting empty storage, which would be drawn black for good.
     enabled=true;poolFull=true;
     auto j=new_static_texture_2d(4,4,3,1,full,false,"");
-    assert(!j->gpu&&j->storageFailed&&!j->deferredUpload&&zeros==9&&directs==3&&writes==7);
+    assert(!j->gpu&&j->storageFailed&&!j->deferredUpload&&zeros==7&&directs==3&&writes==7);
     poolFull=false;
     auto k=new_static_texture_2d(4,4,3,1,full,false,"");assert(k->gpu==12&&!k->storageFailed&&directs==4);
 }

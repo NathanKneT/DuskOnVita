@@ -35,7 +35,7 @@ struct Texture : aurora::gfx::TextureRef {
     // makes it again (patches/aurora/0029, textures.cpp storage_missing).
     bool storageFailed = false;
     // Destination of an EFB copy (or of its palette conversion). Nothing writes it while
-    // resolve_pass_into is unsupported: its storage stays as created (zero on GXM).
+    // resolve_pass_into is unsupported: it has no storage until something writes it (textures.cpp).
     bool efbCopy = false;
     // CPU copy, for the map screens (map_pass.cpp): a palette's colours (RGBA, one per entry), or
     // a map picture's palette indices (one byte per pixel) inside its copy's texture. Empty otherwise.

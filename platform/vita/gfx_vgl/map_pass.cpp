@@ -137,8 +137,11 @@ bool map_pass_resolve(Texture& into, uint32_t format) noexcept {
 bool map_palette_convert(Texture* source, Texture* target, Texture* palette, bool eightBit) noexcept {
     if (!source || !target || !palette) return false;
     const size_t pixels = size_t(target->size.width) * target->size.height;
-    if (!eightBit || !target->gpu || source->cpu.size() != pixels || source->size.width != target->size.width ||
-        palette->cpu.size() < 4) {
+    const bool picture = eightBit && source->cpu.size() == pixels && source->size.width == target->size.width &&
+                         palette->cpu.size() >= 4;
+    // A copy's texture has no storage until something writes it (textures.cpp): this is that write.
+    if (picture && !target->gpu) target->gpu = allocate_storage(target->size.width, target->size.height, 1);
+    if (!picture || !target->gpu) {
         target->efbCopy = true; // nothing to show: draws that sample it are left out, as before
         return false;
     }

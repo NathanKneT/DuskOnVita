@@ -277,15 +277,19 @@ TextureHandle new_static_texture_2d(uint32_t w,uint32_t h,uint32_t mips,u32 fmt,
 TextureHandle new_dynamic_texture_2d(uint32_t w,uint32_t h,uint32_t mips,u32 fmt,const char*) noexcept {
     return std::make_shared<twv::vgl::Texture>(w,h,mips,fmt);
 }
-// Aurora creates these only for GXCopyTex destinations and their conversions.
-TextureHandle new_render_texture(uint32_t w,uint32_t h,u32 fmt,const char*) noexcept {
-    auto texture=std::make_shared<twv::vgl::Texture>(w,h,1,fmt);
-    texture->efbCopy=true;return texture;
+// Aurora creates these only for GXCopyTex destinations and their conversions. Nothing writes or
+// samples them while resolve_pass_into is unsupported (a draw that samples a copy is left out,
+// backend.cpp), so they get no pool storage until something writes one: the map screens' palette
+// conversion (map_pass.cpp). They used to take 4 to 6 MiB of the 32 MiB pool for the whole session.
+namespace {
+TextureHandle new_copy_texture(uint32_t w,uint32_t h,u32 fmt) noexcept {
+    auto texture=std::make_shared<twv::vgl::Texture>(w,h,1,fmt,true);
+    texture->deferredUpload=false;texture->efbCopy=true;
+    return texture;
 }
-TextureHandle new_conv_texture(uint32_t w,uint32_t h,u32 fmt,const char*) noexcept {
-    auto texture=std::make_shared<twv::vgl::Texture>(w,h,1,fmt);
-    texture->efbCopy=true;return texture;
 }
+TextureHandle new_render_texture(uint32_t w,uint32_t h,u32 fmt,const char*) noexcept {return new_copy_texture(w,h,fmt);}
+TextureHandle new_conv_texture(uint32_t w,uint32_t h,u32 fmt,const char*) noexcept {return new_copy_texture(w,h,fmt);}
 void write_texture(TextureRef& ref,ArrayRef<uint8_t> data) noexcept {twv::vgl::upload(static_cast<twv::vgl::Texture&>(ref),data);}
 void queue_texture_upload(TextureUpload) {twv::vgl::count("unsupported_webgpu_texture_upload");}
 void queue_texture_upload_data(const uint8_t*,uint32_t,uint32_t,wgpu::TexelCopyTextureInfo,wgpu::Extent3D) {twv::vgl::count("unsupported_webgpu_texture_upload");}
