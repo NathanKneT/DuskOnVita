@@ -364,6 +364,14 @@ MAP_SCREENS = [
      'void begin_offscreen(uint32_t w,uint32_t h) {twv::vgl::off_w=w;twv::vgl::off_h=h;twv::vgl::offscreen=true;twv::vgl::map_pass_begin(w,h);}\n'),
 ]
 
+# Grey textures fix: the texture pool's frame step (receipts, retries, the release after an area
+# change, gfx_vgl/textures.cpp) runs at the end of each frame. Outside the sampled-texture loop.
+TEXTURE_MEMORY = [
+    (' aurora::gx::texture::end_frame();\n',
+     ' aurora::gx::texture::end_frame();\n'
+     ' vgl::texture_memory_frame();\n'),
+]
+
 def audited(original):
     """The baseline with the C03 replacement, the G2 insertions (each after its anchor line), the
     off-screen edits, the pipeline memo, the g4 console fixes and the fast info check."""
@@ -403,6 +411,10 @@ def audited(original):
     for old, new in MAP_SCREENS:
         if expected.count(old) != 1:
             raise SystemExit('Audited map-screens edit no longer matches the baseline: ' + old[:60])
+        expected = expected.replace(old, new, 1)
+    for old, new in TEXTURE_MEMORY:
+        if expected.count(old) != 1:
+            raise SystemExit('Audited texture-memory edit no longer matches the baseline: ' + old[:60])
         expected = expected.replace(old, new, 1)
     return expected
 
