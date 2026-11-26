@@ -150,7 +150,8 @@ void twv_vita_shadow_list_note(int what);
 int twv_vita_unseen_map_skip(void);
 // The settings page's Minimap entry (ui/settings_screen.cpp). main_vita.cpp makes it choosable when
 // the play profile chose unseen-map (args.txt did not). select: 1 sends the minimap's path
-// (unseen-map off), 0 leaves it out (on); 0 returned when not choosable. Game paused or game thread.
+// (unseen-map off), 0 gives back the profile's mode (on); 0 returned when not choosable. Game paused
+// or game thread.
 void twv_vita_minimap_choosable_set(int choosable);
 int twv_vita_minimap_choosable(void);
 int twv_vita_minimap_select(int on);

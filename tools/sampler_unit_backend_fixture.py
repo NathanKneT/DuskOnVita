@@ -364,12 +364,11 @@ MAP_SCREENS = [
      'void begin_offscreen(uint32_t w,uint32_t h) {twv::vgl::off_w=w;twv::vgl::off_h=h;twv::vgl::offscreen=true;twv::vgl::map_pass_begin(w,h);}\n'),
 ]
 
-# Grey textures fix: the texture pool's frame step (receipts, retries, the release after an area
-# change, gfx_vgl/textures.cpp) runs at the end of each frame. Outside the sampled-texture loop.
-TEXTURE_MEMORY = [
-    (' aurora::gx::texture::end_frame();\n',
-     ' aurora::gx::texture::end_frame();\n'
-     ' vgl::texture_memory_frame();\n'),
+# end_frame's insertions, each after its anchor line: the texture pool's frame step (grey textures
+# fix, 26 Nov, textures.cpp) and the map passes' cost receipt (minimap setting, map_pass.cpp).
+END_FRAME = [
+    (' aurora::gx::texture::end_frame();\n', ' vgl::texture_memory_frame();\n'),
+    ('  vgl::geometry_cache_report();\n', '  vgl::map_pass_report(60);\n'),
 ]
 
 # Shader compiler recovery (console, 27 Nov: grey surfaces after a compile failed): a pipeline
@@ -459,10 +458,10 @@ def audited(original):
         if expected.count(old) != 1:
             raise SystemExit('Audited map-screens edit no longer matches the baseline: ' + old[:60])
         expected = expected.replace(old, new, 1)
-    for old, new in TEXTURE_MEMORY:
-        if expected.count(old) != 1:
-            raise SystemExit('Audited texture-memory edit no longer matches the baseline: ' + old[:60])
-        expected = expected.replace(old, new, 1)
+    for anchor, inserted in END_FRAME:
+        if expected.count(anchor) != 1:
+            raise SystemExit('end_frame anchor not unique in the baseline; re-audit: ' + anchor.strip())
+        expected = expected.replace(anchor, anchor + inserted, 1)
     for old, new in PROGRAM_RETRY:
         if expected.count(old) != 1:
             raise SystemExit('Audited program-retry edit no longer matches the baseline: ' + old[:60])

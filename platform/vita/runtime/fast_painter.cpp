@@ -67,7 +67,7 @@ void receipts() {
         twv::vita::telemetryEvent("fast_unseen_map_mode", sModes[twv::vita::FastUnseenMap]);
         twv::vita::telemetryEvent("fast_unseen_map_maps", sUnseenMaps);
     }
-    // Only once a minimap was drawn: with it left out, the receipts stay as they were.
+    // Only once a minimap path was sent (with the play profile and the Minimap entry off, never).
     if (sMinimapsSent) twv::vita::telemetryEvent("minimap_passes_sent", sMinimapsSent);
     if (twv_gx_fast_gen_mode_stats) {
         uint32_t g[5] = {};
@@ -198,7 +198,7 @@ extern "C" void twv_vita_minimap_choosable_set(int choosable) { sMinimapChoosabl
 extern "C" int twv_vita_minimap_choosable(void) { return sMinimapChoosable; }
 extern "C" int twv_vita_minimap_select(int on) {
     if (!sMinimapChoosable) return 0;
-    sModes[twv::vita::FastUnseenMap] = on ? twv::vita::FastOff : twv::vita::FastOn;
+    sModes[twv::vita::FastUnseenMap] = on ? int(twv::vita::FastOff) : twv::vita::FastPainterPlay[twv::vita::FastUnseenMap];
     return 1;
 }
 

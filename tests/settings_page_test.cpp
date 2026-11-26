@@ -570,8 +570,20 @@ void storage() {
         spBack = parse_vita_settings("{\"restingAnimals\": 2, \"crowd\": \"all\", \"stillAnimals\": true}", &problems);
         assert(problems == 2 && spBack.stillAnimals && !spBack.restingAnimalsSet && !spBack.crowdSet);
     }
-    // The minimap: off by default and not written; a choice both ways; a bad value counted.
+    // The minimap: an Off/On entry of Display & speed, off by default, in force at once; off by
+    // default in the file too and not written; a choice both ways; a bad value counted.
     {
+        static_assert(st::section_of(st::Id::Minimap) == 0);
+        const st::Entry& e = st::entry(st::Id::Minimap);
+        assert(e.count == 2 && e.defaultIndex == 0 && e.applies == st::Applies::Now && e.choices == st::text::OffOn);
+        // Display & speed is longer than the list now: it scrolls to its last entry.
+        st::Page d;
+        assert(d.section() == 0 && d.more_below() && !d.more_above());
+        while (d.selected != int(st::Id::Minimap)) d.handle(st::KeyDown);
+        int shown[st::VisibleRows];
+        const int n = d.visible(shown);
+        assert(shown[n - 1] == int(st::Id::Minimap) && d.more_above() && !d.more_below());
+
         VitaSettings mm;
         assert(!mm.minimap && !mm.any_set());
         mm.minimap = true; mm.minimapSet = true;

@@ -613,7 +613,7 @@ int main() {
     assert(run("--vita-gpu=vgl") == 7 && state.gpuBackend == 0 && state.inForce.renderScale == 100);
     assert(state.text.at("render_scale_source") == "default (vita_settings.json applies with the play profile only)");
     // The minimap: the file's choice sends its path (unseen-map off) with the play profile; a typed
-    // unseen-map wins and the page cannot change it; without the file, the profile's default.
+    // unseen-map wins and the page cannot change it; without the key, the profile's default.
     assert(run(nullptr) == 7 && minimapChoosable == 1 && !state.inForce.minimap &&
            state.fastPainter[twv::vita::FastUnseenMap] == twv::vita::FastOn);
     writeFile(SettingsFile, "{\"minimap\": true}");
@@ -638,7 +638,7 @@ int main() {
     assert(state.stored.any_set() && !state.inForce.showFps && state.inForce.renderScale == 75);
     writeFile(SettingsFile, "{\"minimap\": true}");
     std::filesystem::remove("ux0:data/twilight-vita/sequence_state.txt");
-    assert(run(nullptr) == 7 && state.stored.minimap && !state.inForce.minimap &&
+    assert(run(nullptr) == 7 && state.stored.minimap && !state.inForce.minimap && minimapChoosable == 1 &&
            state.fastPainter[twv::vita::FastUnseenMap] == twv::vita::FastOn);
     std::filesystem::remove("ux0:data/twilight-vita/sequence.txt");
     std::filesystem::remove("ux0:data/twilight-vita/sequence_state.txt");
