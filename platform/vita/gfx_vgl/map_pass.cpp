@@ -28,10 +28,12 @@
 // gfx_map_pass_window, only for a window in which a pass had a path (the map screens, or the
 // minimap with the settings page's Minimap on): the frames, those passes, the draws they took
 // after the back quad (path, icons, not drawn), the most in one pass, the size of the pass with the
-// most draws, and the GX worker's time on them: from the back quad to the copy (Aurora's decode of
-// the path and its drawing here, two clock reads per pass), plus the palette conversions. The game
-// thread's time writing the path is not in it: the frame times with the minimap on and off
-// (prof_frame_*) give the whole cost. A pass without a path (the minimap left out) is not counted.
+// most draws, and the passes' span: the clock time from the back quad to the copy (two clock reads
+// per pass), plus the palette conversions. The span holds Aurora's decode of the path and its
+// drawing here, but also the GX worker's waits for the game thread writing the path (the worker
+// sleeps when it has caught up; without the worker it is all game-thread time): a rough guide, not
+// the worker's own time. The frame times with the minimap on and off (prof_frame_*) give the real
+// cost. A pass without a path (the minimap left out) is not counted.
 #include "internal.hpp"
 #include "map_raster.hpp"
 #include "runtime/telemetry.hpp"
@@ -190,12 +192,12 @@ bool map_palette_convert(Texture* source, Texture* target, Texture* palette, boo
 
 void map_pass_report(uint32_t frames) noexcept {
     if (window.passes && frames) {
-        // Per frame: draws and worker time over the window's frames (one decimal; ms with two).
+        // Per frame: draws and span over the window's frames (one decimal; ms with two).
         const uint64_t drawsX10 = uint64_t(window.draws) * 10 / frames, us = window.us / frames;
         char text[192];
         std::snprintf(text, sizeof text,
-                      "frames=%lu;passes=%lu;draws=%lu;draws_per_frame=%lu.%lu;max_pass_draws=%lu;worker_us=%llu;"
-                      "worker_ms_per_frame=%llu.%02llu;size=%lux%lu",
+                      "frames=%lu;passes=%lu;draws=%lu;draws_per_frame=%lu.%lu;max_pass_draws=%lu;span_us=%llu;"
+                      "span_ms_per_frame=%llu.%02llu;size=%lux%lu",
                       (unsigned long)frames, (unsigned long)window.passes, (unsigned long)window.draws,
                       (unsigned long)(drawsX10 / 10), (unsigned long)(drawsX10 % 10), (unsigned long)window.maxDraws,
                       (unsigned long long)window.us, (unsigned long long)(us / 1000),
