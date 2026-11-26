@@ -1,0 +1,54 @@
+Vita: after an area change, the textures no one uses are let go before the new area fills the pool.
+
+The memory receipts of 26 Nov (Vita3K, 42 area changes in one boot) show the GXM texture pool kept
+the previous area's textures for up to ObjectCacheIdleFrames (600) frames and the content cache's 8
+MiB of textures no longer drawn; the new area's textures went into the holes between them, and once
+those went too the pool was split into 40 to 60 free fragments, its largest free block down from
+22 to 8 MiB with 17 MiB free. release_unused(idleFrames), called by the platform a few frames after
+an area change when the pool is more than half full (platform/vita/gfx_vgl/textures.cpp), drops the
+object-cache entries not bound in the last idleFrames frames, then the content-cache entries no one
+else holds. A texture still in use keeps its content-cache entry (release_idle, 0010, clears them
+all), so another texture object with the same content still shares it. A texture drawn again is made
+again from the same data: the picture is unchanged. Nothing changes outside __vita__.
+
+--- a/lib/gx/texture.hpp
++++ b/lib/gx/texture.hpp
+@@ -49,6 +49,11 @@
+ // idleFrames frames and the whole content cache, so textures only these caches still hold
+ // (earlier stages) are destroyed and their pool memory returns. Bound textures stay.
+ void release_idle(uint64_t idleFrames) noexcept;
++// After an area change (Vita, platform/vita/gfx_vgl/textures.cpp): drops the object-cache entries
++// not bound in the last idleFrames frames, then the content-cache entries no one else holds. Unlike
++// release_idle, a texture still in use keeps its content-cache entry, so a second texture object
++// with the same content still shares it.
++void release_unused(uint64_t idleFrames) noexcept;
+ // Memory receipts (Vita): visits every texture handle Aurora keeps, with who keeps it: 0 the
+ // object cache, 1 the content cache, 2 the palette caches (TLUTs and their conversions), 3 the
+ // EFB copy caches, 4 the units bound for the next draw. A handle kept in several places is visited
+--- a/lib/gx/texture.cpp
++++ b/lib/gx/texture.cpp
+@@ -795,6 +795,24 @@
+   s_stats.contentCacheEntries = 0;
+ }
+ 
++void release_unused(uint64_t idleFrames) noexcept {
++  sweep_object_caches(idleFrames);
++  for (auto it = s_contentLru.begin(); it != s_contentLru.end();) {
++    const auto cacheIt = s_contentCache.find(*it);
++    if (cacheIt != s_contentCache.end() && cacheIt->second.handle.use_count() > 1) {
++      ++it;
++      continue;
++    }
++    if (cacheIt != s_contentCache.end()) {
++      s_contentCacheBytes -= cacheIt->second.bytes;
++      s_contentCache.erase(cacheIt);
++    }
++    it = s_contentLru.erase(it);
++  }
++  s_stats.contentCacheBytes = s_contentCacheBytes;
++  s_stats.contentCacheEntries = s_contentCache.size();
++}
++
+ void census(void (*visit)(const gfx::TextureRef*, unsigned, void*), void* user) noexcept {
+   for (const auto& [_, entry] : s_textureObjectCaches) {
+     if (entry.handle) visit(entry.handle.get(), HolderObject, user);

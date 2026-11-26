@@ -52,6 +52,8 @@
 #if TWV_VITA_SCENE_PROBE
 extern "C" void twv_vita_scene_probe(unsigned frame);
 #endif
+// runtime/area_probe.cpp (every build): area changes, for the texture pool and the memory receipts.
+extern "C" void twv_vita_area_probe(unsigned frame);
 // patches/dusklight/0019 (game clock): a frame-overlap settle's time inside the running tick.
 extern "C" void dusk_vita_tick_pause_ns(long long ns) __attribute__((weak));
 #if TWV_VITA_DECODE_PROBE
@@ -513,9 +515,10 @@ void end_frame() noexcept {
   gx::fifo::end_frame();
   twv::gfx_null::end_frame();
 #endif
-#if TWV_VITA_SCENE_PROBE
   static unsigned frame = 0;
-  twv_vita_scene_probe(++frame);
+  twv_vita_area_probe(++frame);
+#if TWV_VITA_SCENE_PROBE
+  twv_vita_scene_probe(frame);
 #endif
 }
 } // namespace

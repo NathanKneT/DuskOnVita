@@ -141,7 +141,7 @@ extern "C" int twv_gxm_texture_pool(TwvGxmTexturePool*) __attribute__((weak));
 extern "C" uint32_t twv_gxm_texture_bytes(uint32_t) __attribute__((weak));
 namespace twv::vgl {
 namespace {
-// Game thread (runtime/scene_probe.cpp) -> GX worker: a new area started.
+// Game thread (runtime/area_probe.cpp) -> GX worker: a new area started.
 std::atomic<uint32_t> areaChanges{0};
 uint32_t areaSeen=0,settleFrames=0;
 // After a change, one more set of receipts once the new area has been drawn for a while.
@@ -211,6 +211,31 @@ void texture_memory(const char* tag) noexcept {
         (unsigned long long)(heap/1024),(unsigned long long)(userFree/1024),(unsigned long long)(cdramFree/1024));
     twv::vita::telemetryText("memory_system",line);
 }
+namespace {
+// A few frames after an area change, when the pool is more than half full, the textures no frame
+// drew since the change are let go: the previous area's, and the content cache's (kept only for a
+// texture loaded again). The new area's textures then go into one free space instead of the holes
+// between the previous ones, which is what had split the pool into 40 to 60 fragments within a few
+// area changes (memory receipts, 26 Nov). Exact: a texture drawn again is made again, the same.
+// The delay lets the GPU finish the frames that drew the previous area, so the memory is free at
+// once. Receipt: texture_release (before -> after).
+constexpr uint32_t AreaReleaseDelay=8,AreaReleasePercent=50;
+uint32_t releaseFrames=0;
+void release_after_area_change() noexcept {
+    TwvGxmTexturePool before{},after{};
+    if(!twv_gxm_texture_pool || !twv_gxm_texture_pool(&before) ||
+       uint64_t(before.used)*100<=uint64_t(before.size)*AreaReleasePercent)return;
+    // Idle for more than AreaReleaseDelay-2 frames: not drawn since the frame the change was seen.
+    aurora::gx::texture::release_unused(AreaReleaseDelay-2);
+    count("texture_area_release");
+    if(!twv_gxm_texture_pool(&after))return;
+    char line[200];
+    std::snprintf(line,sizeof line,"used_kib=%u->%u largest_kib=%u->%u fragments=%u->%u live=%u->%u retired=%u",
+        before.used/1024,after.used/1024,before.largest/1024,after.largest/1024,before.fragments,after.fragments,
+        before.live,after.live,after.retired);
+    twv::vita::telemetryText("texture_release",line);
+}
+}
 // GX worker, at each frame end (backend.cpp).
 void texture_memory_frame() noexcept {
     static uint32_t frames=0;
@@ -220,12 +245,14 @@ void texture_memory_frame() noexcept {
         areaSeen=changes;
         texture_memory("change");
         settleFrames=SettleFrames;
+        releaseFrames=AreaReleaseDelay;
         return;
     }
+    if(releaseFrames && !--releaseFrames)release_after_area_change();
     if(settleFrames && !--settleFrames)texture_memory("settled");
 }
 }
-// runtime/scene_probe.cpp (game thread): the stage, room, spawn point or layer the game started
+// runtime/area_probe.cpp (game thread): the stage, room, spawn point or layer the game started
 // from changed.
 extern "C" void twv_vgl_area_changed(void) {
     twv::vgl::areaChanges.fetch_add(1,std::memory_order_release);

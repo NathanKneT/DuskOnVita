@@ -176,6 +176,11 @@ endif()
 target_sources(twv_game PRIVATE platform/vita/runtime/actor_profile.cpp)
 set_property(SOURCE platform/vita/runtime/actor_profile.cpp APPEND PROPERTY
     INCLUDE_DIRECTORIES "${CMAKE_SOURCE_DIR}/platform/vita/runtime")
+# Area changes (runtime/area_probe.cpp reads the place the game started from): memory receipts and
+# the texture pool's release at each change (gfx_vgl/textures.cpp). Called every frame, every build.
+target_sources(twv_game PRIVATE platform/vita/runtime/area_probe.cpp)
+set_property(SOURCE platform/vita/runtime/area_probe.cpp APPEND PROPERTY
+    INCLUDE_DIRECTORIES "${CMAKE_SOURCE_DIR}/platform/vita/runtime")
 # Visual-only speed-ups and the game-state digest (runtime/visual_skips.cpp reads game structures).
 target_sources(twv_game PRIVATE platform/vita/runtime/visual_skips.cpp)
 set_property(SOURCE platform/vita/runtime/visual_skips.cpp APPEND PROPERTY
