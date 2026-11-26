@@ -19,6 +19,7 @@
 #include "dusk/game_clock.h"
 #include "dusk/settings.h"
 #include <cstdio>
+#include <cstring>
 
 namespace {
 struct ActorCounts { unsigned total=0,enemies=0,creating=0,samples=0; };
@@ -101,7 +102,34 @@ void heap_receipts(bool report) {
 }
 }
 
+// gfx_vgl/textures.cpp: memory receipts on the GX worker at its next frame end (absent without it).
+extern "C" void twv_vgl_area_changed(void) __attribute__((weak));
+
+namespace {
+// Every frame, in both receipt modes: a new place the game started from (stage, room, spawn point,
+// layer) is an area change. One receipt here; the texture pool and memory receipts follow on the
+// GX worker (texture_pool, texture_holders, memory_system).
+void area_change_probe(unsigned frame) {
+    static char lastStage[8] = {};
+    static int lastRoom = -1000, lastPoint = -1000, lastLayer = -1000;
+    const char* stage = dComIfGp_getStartStageName();
+    if (!stage || !stage[0]) return; // before the first stage is chosen
+    const int room = dComIfGp_getStartStageRoomNo(), point = dComIfGp_getStartStagePoint(),
+              layer = dComIfGp_getStartStageLayer();
+    if (std::strncmp(stage, lastStage, sizeof lastStage) == 0 && room == lastRoom && point == lastPoint &&
+        layer == lastLayer)
+        return;
+    std::strncpy(lastStage, stage, sizeof lastStage);
+    lastRoom = room, lastPoint = point, lastLayer = layer;
+    char text[96];
+    std::snprintf(text, sizeof text, "%.8s,%d,%d,%d frame=%u", stage, room, point, layer, frame);
+    twv::vita::telemetryText("area_change", text);
+    if (twv_vgl_area_changed) twv_vgl_area_changed();
+}
+}
+
 extern "C" void twv_vita_scene_probe(unsigned frame) {
+    area_change_probe(frame);
     // Free play (telemetry.hpp, quiet): stage, player and game ticks every 300 frames only.
     const bool quiet = twv::vita::telemetryIsQuiet();
     if (!quiet) twv_vita_target_probe(frame);

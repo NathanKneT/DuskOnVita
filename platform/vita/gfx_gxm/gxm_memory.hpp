@@ -46,6 +46,12 @@ public:
     uint32_t peak()const {return peak_;}
     uint32_t size()const {return size_;}
     size_t fragments()const {return free_.size();}
+    // The largest free block: the biggest allocation that can still succeed (before alignment).
+    uint32_t largest()const {
+        uint32_t best=0;
+        for(const auto& b:free_)if(b.size>best)best=b.size;
+        return best;
+    }
 private:
     struct Block {uint32_t offset,size;};
     std::vector<Block> free_;

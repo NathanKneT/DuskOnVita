@@ -57,6 +57,10 @@ bool map_palette_convert(Texture* source,Texture* target,Texture* palette,bool e
 bool gpu_vertex_supported(const Pipeline&) noexcept;
 void* build_gpu_vertices(const Pipeline&,const aurora::gx::DrawData&,unsigned& pnSlots,bool& culled) noexcept;
 TwvVitaVertexLayout gpu_vertex_layout(const Pipeline&) noexcept;
+// textures.cpp: the texture pool, who keeps its textures, and the system's memory, as receipts;
+// texture_memory_frame (GX worker, every frame end) writes them at each area change.
+void texture_memory(const char* tag) noexcept;
+void texture_memory_frame() noexcept;
 void geometry_cache_end_frame() noexcept;
 void geometry_cache_clear() noexcept;
 void geometry_cache_report() noexcept;

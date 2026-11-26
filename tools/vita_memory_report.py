@@ -1,0 +1,84 @@
+#!/usr/bin/env python3
+"""The memory receipts of a runtime.jsonl as one table per boot: a row at each area change (what the
+area left behind) and one once the new area has settled (300 frames later).
+
+    tools/vita_memory_report.py runtime.jsonl
+
+Columns: the texture pool (MiB used, the largest free block, free fragments, live textures,
+allocation failures), who keeps the pool's textures (Aurora's object cache, content cache, EFB
+copies, all of them: textures and MiB), textures without storage (drawn as the missing texture),
+and the C heap. The receipts come from the performance build (docs/PERFORMANCE.md, "Receipts");
+nothing is estimated: a value the log does not contain stays empty.
+"""
+import json
+import re
+import sys
+
+POOL, HOLDERS, SYSTEM = 'texture_pool', 'texture_holders', 'memory_system'
+COUNTERS = ('gfx_texture_pool_relief', 'gfx_texture_allocation_failure', 'gxm_texture_alloc_failures')
+
+
+def fields(text):
+    return dict(re.findall(r'(\w+)=([\w/.,-]+)', text))
+
+
+def mib(kib):
+    return f"{int(kib) / 1024:.1f}" if kib not in (None, '') else ''
+
+
+def holder(row, name):
+    parts = row.get(HOLDERS, {}).get(name, '').split('/')
+    return f"{parts[1]}:{mib(parts[2])}" if len(parts) == 4 else ''
+
+
+def boots(path):
+    """Rows per boot: each is the receipts written under one tag after one area change."""
+    boot, area, open_rows = None, 'start', {}
+    out = []
+    with open(path, encoding='utf-8', errors='replace') as f:
+        for line in f:
+            try:
+                r = json.loads(line)
+            except ValueError:
+                continue
+            event, text = r.get('event'), r.get('text') or ''
+            if event == 'boot' or boot is None:
+                boot = {'rows': [], 'counters': {}}
+                out.append(boot)
+                area, open_rows = 'start', {}
+            if event == 'area_change':
+                area = text.split()[0] if text else '?'
+            elif event in (POOL, HOLDERS, SYSTEM):
+                tag = text.split()[0] if text else '?'
+                row = open_rows.setdefault(tag, {'tag': tag, 'area': area})
+                row[event] = fields(text)
+                if event == SYSTEM:
+                    boot['rows'].append(open_rows.pop(tag))
+            elif event in COUNTERS:
+                boot['counters'][event] = r.get('value')
+    return [b for b in out if b['rows'] or b['counters']]
+
+
+def main():
+    if len(sys.argv) != 2:
+        print(__doc__)
+        return 2
+    for n, boot in enumerate(boots(sys.argv[1]), 1):
+        print(f"boot {n}")
+        print(f"{'when':8} {'area':20} {'used':>6} {'largest':>7} {'frags':>5} {'live':>5} {'fails':>5} "
+              f"{'object':>10} {'content':>10} {'copies':>10} {'all':>10} {'missing':>7} {'heap':>6}")
+        for row in boot['rows']:
+            pool = row.get(POOL, {})
+            missing = row.get(HOLDERS, {}).get('all', '').split('/')
+            print(f"{row['tag']:8} {row['area']:20} {mib(pool.get('used_kib')):>6} {mib(pool.get('largest_kib')):>7} "
+                  f"{pool.get('fragments', ''):>5} {pool.get('live', ''):>5} {pool.get('failures', ''):>5} "
+                  f"{holder(row, 'object'):>10} {holder(row, 'content'):>10} {holder(row, 'copy'):>10} "
+                  f"{holder(row, 'all'):>10} {missing[3] if len(missing) == 4 else '':>7} "
+                  f"{mib(row.get(SYSTEM, {}).get('heap_kib')):>6}")
+        if boot['counters']:
+            print('  ' + ', '.join(f"{k} {v}" for k, v in sorted(boot['counters'].items())))
+    return 0
+
+
+if __name__ == '__main__':
+    sys.exit(main())

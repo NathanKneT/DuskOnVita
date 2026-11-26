@@ -1,0 +1,57 @@
+Vita, measurement only: who keeps each texture, for the memory receipts at area changes.
+
+A texture's pool memory (the GXM backend's 32 MiB CDRAM pool) returns only when the last handle to
+it goes. census() visits every handle Aurora keeps, with its holder: the object cache, the content
+cache, the palette caches, the EFB copy caches and the bound units. The platform
+(platform/vita/gfx_vgl/textures.cpp, texture_memory) adds up the pool bytes per holder, so a run's
+log says what fills the pool. Reads only; nothing changes outside __vita__.
+
+--- a/lib/gx/texture.hpp
++++ b/lib/gx/texture.hpp
+@@ -49,6 +49,13 @@
+ // idleFrames frames and the whole content cache, so textures only these caches still hold
+ // (earlier stages) are destroyed and their pool memory returns. Bound textures stay.
+ void release_idle(uint64_t idleFrames) noexcept;
++// Memory receipts (Vita): visits every texture handle Aurora keeps, with who keeps it: 0 the
++// object cache, 1 the content cache, 2 the palette caches (TLUTs and their conversions), 3 the
++// EFB copy caches, 4 the units bound for the next draw. A handle kept in several places is visited
++// once for each. Reads only; GX worker thread, between draws.
++constexpr unsigned HolderObject = 0, HolderContent = 1, HolderPalette = 2, HolderCopy = 3, HolderBound = 4,
++                   HolderCount = 5;
++void census(void (*visit)(const gfx::TextureRef* texture, unsigned holder, void* user), void* user) noexcept;
+ #endif
+ 
+ // Internal resolvers exposed for cache tests.
+--- a/lib/gx/texture.cpp
++++ b/lib/gx/texture.cpp
+@@ -749,6 +749,30 @@
+   s_stats.contentCacheBytes = 0;
+   s_stats.contentCacheEntries = 0;
+ }
++
++void census(void (*visit)(const gfx::TextureRef*, unsigned, void*), void* user) noexcept {
++  for (const auto& [_, entry] : s_textureObjectCaches) {
++    if (entry.handle) visit(entry.handle.get(), HolderObject, user);
++  }
++  for (const auto& [_, entry] : s_contentCache) {
++    if (entry.handle) visit(entry.handle.get(), HolderContent, user);
++  }
++  for (const auto& [_, cache] : s_tlutObjectCaches) {
++    if (cache.tlutTexture.handle) visit(cache.tlutTexture.handle.get(), HolderPalette, user);
++    for (const auto& [_, entry] : cache.dynamicPaletteTextures) {
++      if (entry.handle) visit(entry.handle.get(), HolderPalette, user);
++    }
++  }
++  for (const auto& [_, ref] : g_gxState.copyTextureCache) {
++    if (ref.handle) visit(ref.handle.get(), HolderCopy, user);
++  }
++  for (const auto& [_, ref] : g_gxState.copyTextures) {
++    if (ref.handle) visit(ref.handle.get(), HolderCopy, user);
++  }
++  for (const auto& bind : g_gxState.textures) {
++    if (bind.ref) visit(bind.ref.get(), HolderBound, user);
++  }
++}
+ #endif
+ 
+ void set_content_cache_budget_for_testing(uint64_t bytes) noexcept {

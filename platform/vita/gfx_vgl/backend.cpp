@@ -432,6 +432,7 @@ void end_frame() noexcept {
  vgl::in_frame=false;
  for(auto& array:aurora::gx::g_gxState.arrays) array.cachedRange={};
  aurora::gx::texture::end_frame();
+ vgl::texture_memory_frame();
  aurora::gfx::detail::resources().stats=sFrameStats; sFrameStats={};
  vgl::geometry_cache_end_frame();
  if(++vgl::frame_count%60==0) {

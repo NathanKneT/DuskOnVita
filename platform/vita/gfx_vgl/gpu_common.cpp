@@ -225,3 +225,12 @@ extern "C" uint32_t twv_vgl_geometry_cache_budget(uint32_t current_payload) {
     const auto heap=twv::gpu::cpu_heap_usage();
     return twv::vgl::geometry_cache_budget(current_payload,heap.used,_newlib_heap_size_user,heap.valid);
 }
+extern "C" void twv_vgl_memory_now(uint64_t* heap_used,uint64_t* user_free,uint64_t* cdram_free) {
+    const auto heap=twv::gpu::cpu_heap_usage();
+    SceKernelFreeMemorySizeInfo info{};
+    info.size=sizeof info;
+    const bool known=sceKernelGetFreeMemorySize(&info)==0;
+    if(heap_used)*heap_used=heap.valid?heap.used:0;
+    if(user_free)*user_free=known?info.size_user:0;
+    if(cdram_free)*cdram_free=known?info.size_cdram:0;
+}

@@ -4,7 +4,12 @@
 #include "gfx/tex_palette_conv.hpp"
 #include "gx/texture.hpp"
 #include <algorithm>
+#include <atomic>
+#include <cstdio>
 #include <cstring>
+#include <map>
+#include <unordered_set>
+#include "runtime/telemetry.hpp"
 #include "bundle_options.h"
 #include "texture_upload.hpp"
 #include "texture_upload_api.h"
@@ -111,6 +116,96 @@ void upload(Texture& texture,aurora::ArrayRef<uint8_t> source) {
 }
 extern "C" void twv_vgl_texture_conversion_cache_clear(void) {
     twv::vgl::conversionCache.clear();
+}
+
+// --- Memory receipts at area changes ---
+// The GXM backend's pool (gfx_gxm/gxm_backend.cpp); absent in builds without it, 0 when vitaGL draws.
+extern "C" int twv_gxm_texture_pool(TwvGxmTexturePool*) __attribute__((weak));
+extern "C" uint32_t twv_gxm_texture_bytes(uint32_t) __attribute__((weak));
+namespace twv::vgl {
+namespace {
+// Game thread (runtime/scene_probe.cpp) -> GX worker: a new area started.
+std::atomic<uint32_t> areaChanges{0};
+uint32_t areaSeen=0,settleFrames=0;
+// After a change, one more set of receipts once the new area has been drawn for a while.
+constexpr uint32_t SettleFrames=300;
+uint64_t pool_bytes(const Texture& t) {
+    if(!t.gpu)return 0;
+    if(twv_gxm_texture_bytes)if(const uint32_t bytes=twv_gxm_texture_bytes(t.gpu))return bytes;
+    size_t size=0; // vitaGL: the RGBA chain the texture was created with
+    return rgba_chain_size(t.size.width,t.size.height,t.mipCount,size)?size:0;
+}
+struct Holder {uint32_t entries=0,textures=0,noStorage=0;uint64_t bytes=0;};
+struct Census {
+    static constexpr unsigned Count=aurora::gx::texture::HolderCount;
+    std::unordered_set<const Texture*> seen[Count+1]; // [Count]: any holder
+    Holder holders[Count+1];
+    std::map<std::pair<uint32_t,uint32_t>,uint32_t> copySizes; // EFB copy textures by size
+};
+void visit(const aurora::gfx::TextureRef* ref,unsigned holder,void* user) {
+    auto& c=*static_cast<Census*>(user);
+    const auto* t=static_cast<const Texture*>(ref);
+    if(holder>=Census::Count)return;
+    ++c.holders[holder].entries;
+    for(const unsigned slot:{holder,Census::Count}) {
+        if(!c.seen[slot].insert(t).second)continue;
+        auto& h=c.holders[slot];
+        ++h.textures;h.bytes+=pool_bytes(*t);
+        if(!t->gpu && !t->deferredUpload)++h.noStorage; // its allocation failed: drawn as the missing texture
+        if(slot==aurora::gx::texture::HolderCopy)++c.copySizes[{t->size.width,t->size.height}];
+    }
+}
+}
+// Three receipts (a line holds 250 characters): the pool, who keeps its textures, and the system's
+// memory. `tag` says when: at an area change, once the new area has settled.
+void texture_memory(const char* tag) noexcept {
+    char line[256];
+    TwvGxmTexturePool pool{};
+    if(twv_gxm_texture_pool && twv_gxm_texture_pool(&pool)) {
+        std::snprintf(line,sizeof line,"%s used_kib=%u size_kib=%u largest_kib=%u fragments=%u live=%u retired=%u "
+            "failures=%llu missing_binds=%llu resident_kib=%u resident_largest_kib=%u",tag,pool.used/1024,pool.size/1024,
+            pool.largest/1024,pool.fragments,pool.live,pool.retired,(unsigned long long)pool.allocFailures,
+            (unsigned long long)pool.missingBinds,pool.residentUsed/1024,pool.residentLargest/1024);
+        twv::vita::telemetryText("texture_pool",line);
+    }
+    Census census;
+    aurora::gx::texture::census(visit,&census);
+    static const char* const names[Census::Count+1]={"object","content","palette","copy","bound","all"};
+    int n=std::snprintf(line,sizeof line,"%s",tag);
+    for(unsigned i=0;i<=Census::Count && n>0 && size_t(n)<sizeof line;++i) {
+        const auto& h=census.holders[i];
+        n+=std::snprintf(line+n,sizeof line-size_t(n)," %s=%u/%u/%llu/%u",names[i],h.entries,h.textures,
+            (unsigned long long)(h.bytes/1024),h.noStorage);
+    }
+    twv::vita::telemetryText("texture_holders",line); // holder=entries/textures/KiB/without storage
+    n=std::snprintf(line,sizeof line,"%s",tag);
+    for(const auto& [size,count]:census.copySizes) {
+        if(n<=0 || size_t(n)>=sizeof line)break;
+        n+=std::snprintf(line+n,sizeof line-size_t(n)," %ux%u*%u",size.first,size.second,count);
+    }
+    twv::vita::telemetryText("texture_copies",line); // the EFB copy textures: width x height * how many
+    uint64_t heap=0,userFree=0,cdramFree=0;
+    twv_vgl_memory_now(&heap,&userFree,&cdramFree);
+    std::snprintf(line,sizeof line,"%s heap_kib=%llu user_free_kib=%llu cdram_free_kib=%llu",tag,
+        (unsigned long long)(heap/1024),(unsigned long long)(userFree/1024),(unsigned long long)(cdramFree/1024));
+    twv::vita::telemetryText("memory_system",line);
+}
+// GX worker, at each frame end (backend.cpp).
+void texture_memory_frame() noexcept {
+    const uint32_t changes=areaChanges.load(std::memory_order_acquire);
+    if(changes!=areaSeen) {
+        areaSeen=changes;
+        texture_memory("change");
+        settleFrames=SettleFrames;
+        return;
+    }
+    if(settleFrames && !--settleFrames)texture_memory("settled");
+}
+}
+// runtime/scene_probe.cpp (game thread): the stage, room, spawn point or layer the game started
+// from changed.
+extern "C" void twv_vgl_area_changed(void) {
+    twv::vgl::areaChanges.fetch_add(1,std::memory_order_release);
 }
 namespace aurora::gfx {
 uint64_t calc_texture_size(wgpu::TextureFormat,uint32_t width,uint32_t height,uint32_t mips) noexcept {

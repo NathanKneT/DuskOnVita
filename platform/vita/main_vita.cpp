@@ -49,6 +49,7 @@ extern "C" int twv_vita_gx_thread_select(int enabled) __attribute__((weak));
 extern "C" int twv_vita_shader_capture_select(int enabled) __attribute__((weak));
 extern "C" int twv_vita_neon_decode_select(int mode) __attribute__((weak));
 extern "C" int twv_vita_pipeline_fast_select(int mode) __attribute__((weak));
+extern "C" int twv_gxm_texture_pool_select(unsigned mib) __attribute__((weak));
 // Strong on purpose: it pulls runtime/gx_thread.o (and the worker's core hook) into the link.
 extern "C" int twv_vita_gx_thread_pin_main(void);
 // G0/G1 (gfx_vgl/gpu_dispatch.cpp): backend, draw digest and frame capture. Absent in null-graphics builds.
@@ -593,6 +594,9 @@ int main(int, char**) {
     for (int& c : fastPainterChoices) c = -1;
     int languageArg = twv::vita::LangNone, confirmArg = -1;
     long discReadTestMib = 0;
+    // --vita-gxm-texture-pool=MIB (test only, gfx_gxm/gxm_backend.cpp): the GXM texture pool's size
+    // instead of 32 MiB, so that an emulator run reaches a full pool in a few area changes.
+    long texturePoolMib = 0;
     bool inputScript = false;
     if (haveArgs) {
         for (char* token = std::strtok(extra, " \t\r\n"); token; token = std::strtok(nullptr, " \t\r\n")) {
@@ -679,6 +683,14 @@ int main(int, char**) {
                     argsExit();
                 }
                 confirmArg = int(choice);
+                continue;
+            }
+            if (std::strncmp(token, "--vita-gxm-texture-pool=", 24) == 0) {
+                if (texturePoolMib || !twv::vita::json_int(token + 24, texturePoolMib) || texturePoolMib < 4 ||
+                    texturePoolMib > 64) {
+                    argsError("--vita-gxm-texture-pool needs 4..64 MiB, once");
+                    argsExit();
+                }
                 continue;
             }
             if (std::strncmp(token, "--vita-disc-read-test=", 22) == 0) {
@@ -1052,6 +1064,13 @@ int main(int, char**) {
     if(!twv_vita_bundle_select(rendererOptions.bundle_features(),rendererOptions.memoryProfile)) {
         argsError("render bundle unavailable or selected after first use");
         argsExit();
+    }
+    if (texturePoolMib) {
+        if (!twv_gxm_texture_pool_select || !twv_gxm_texture_pool_select(unsigned(texturePoolMib))) {
+            argsError("--vita-gxm-texture-pool needs the GXM backend in this build");
+            argsExit();
+        }
+        twv::vita::telemetryEvent("gxm_texture_pool_requested_mib", texturePoolMib);
     }
     if (gpuOptions.any()) {
         if (!gpuOptions.consistent() || !twv_vita_gpu_select ||

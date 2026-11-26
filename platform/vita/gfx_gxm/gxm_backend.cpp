@@ -70,6 +70,7 @@ float renderScaleX=1.f,renderScaleY=1.f;
 // frame, texture pool 11.9 MiB; about twice the peak each. Resident geometry is new in G2.
 constexpr uint32_t RingSlotBytes=8u<<20;
 constexpr uint32_t TexturePoolBytes=32u<<20,ResidentPoolBytes=24u<<20;
+uint32_t texturePoolBytes=TexturePoolBytes; // --vita-gxm-texture-pool (test only) before init
 constexpr uint32_t TextureAlignment=256,ResidentAlignment=16;
 constexpr uint32_t QuadTableQuads=16384; // 65536 vertices
 constexpr const char* GxpRoot="ux0:data/twilight-vita/gxp_cache";
@@ -925,7 +926,7 @@ int gxm_init() {
     pp.fragmentUsseMem=patcherFragmentUsse.base;pp.fragmentUsseMemSize=patcherFragmentUsse.size;
     pp.fragmentUsseOffset=patcherFragmentUsseOffset;
     if(!ok(sceGxmShaderPatcherCreate(&pp,&patcher),"sceGxmShaderPatcherCreate"))return 0;
-    if(!gpu_block(texturePool,"twv_gxm_textures",SCE_KERNEL_MEMBLOCK_TYPE_USER_CDRAM_RW,TexturePoolBytes,SCE_GXM_MEMORY_ATTRIB_READ))return 0;
+    if(!gpu_block(texturePool,"twv_gxm_textures",SCE_KERNEL_MEMBLOCK_TYPE_USER_CDRAM_RW,texturePoolBytes,SCE_GXM_MEMORY_ATTRIB_READ))return 0;
     textureAllocator.reset(texturePool.size);
     // Resident geometry: written once by the CPU at a cache store, read by the GPU until a
     // release is retired by fence. CDRAM, never read back by the CPU outside the oracles.
@@ -1172,6 +1173,7 @@ void gxm_report() {
     twv::vita::telemetryEvent("gxm_texture_pool_used",textureAllocator.used());
     twv::vita::telemetryEvent("gxm_texture_pool_peak",textureAllocator.peak());
     twv::vita::telemetryEvent("gxm_texture_pool_fragments",textureAllocator.fragments());
+    twv::vita::telemetryEvent("gxm_texture_pool_largest_free",textureAllocator.largest());
     twv::vita::telemetryEvent("gxm_texture_alloc_failures",textureAllocFailures);
     twv::vita::telemetryEvent("gxm_texture_copies",textureCopies);
     twv::vita::telemetryEvent("gxm_texture_copy_bytes",textureCopyBytes);
@@ -1622,4 +1624,26 @@ extern "C" const TwvGpuBackend* twv_gpu_backend_gxm(void) {return &gxmBackend;}
 extern "C" int twv_gxm_fps_overlay(int on) {
     fpsOverlay.store(on?1:0,std::memory_order_relaxed);
     return ready?1:0;
+}
+// Memory receipts (gfx_vgl/textures.cpp, texture_memory): the texture pool as the GX worker sees it,
+// and the pool bytes one texture holds (0 when it has none). Same thread as the texture calls.
+extern "C" int twv_gxm_texture_pool(TwvGxmTexturePool* out) {
+    if(!ready || !out)return 0;
+    uint32_t live=0;
+    for(const auto& t:textures)if(t.live)++live;
+    *out=TwvGxmTexturePool{textureAllocator.size(),textureAllocator.used(),textureAllocator.largest(),
+        uint32_t(textureAllocator.fragments()),live,uint32_t(retiredTextureMemory.pending()),
+        textureAllocFailures,missingTextureBinds,residentAllocator.used(),residentAllocator.largest()};
+    return 1;
+}
+// --vita-gxm-texture-pool=MIB (main_vita.cpp, test only): another pool size, before init. A smaller
+// pool makes an emulator run reach a full pool within a few area changes, as long play does.
+extern "C" int twv_gxm_texture_pool_select(unsigned mib) {
+    if(ready || mib<4 || mib>64)return 0;
+    texturePoolBytes=uint32_t(mib)<<20;
+    return 1;
+}
+extern "C" uint32_t twv_gxm_texture_bytes(uint32_t id) {
+    const Texture* t=find_texture(id);
+    return t?t->bytes:0;
 }

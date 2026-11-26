@@ -113,6 +113,7 @@ Added from 10 to 13 Nov (the first seven rows are the defaults that came with 0.
 | `--vita-place=X,Y,Z,ANGLE` | none | bench lines only: puts Link at that position once the place has loaded |
 | `--vita-sync-loads=off\|on` | `off` | test only: the thread that queues a load request waits until the loader thread has finished it, so loading takes the same number of game ticks in every run and two emulator runs can be compared frame by frame |
 | `--vita-disc-read-test=MIB` | none | 1-1024: reads that much of the disc image through its container before the game starts and reports the read speed (log only) |
+| `--vita-gxm-texture-pool=MIB` | 32 | test only, 4-64: the GXM texture pool's size, so that an emulator run reaches a full pool within a few area changes, as hours of play do |
 
 The play profile also renders at 75 % (`--vita-gxm-scale=75`) unless the command line chooses a
 scale: drawn full width, Link's house needs about 67 ms of GPU per frame at 100 % and about 43 at 75 %.
@@ -199,6 +200,14 @@ Buffered lines are written by a low-priority thread on core 2, and drained at a 
   present and audio (`prof_*_us`), draws and compiled shader stages (`gfx_*`), shader stages
   prepared by the warm-up and compiled in play (`shader_warmup_*`, `gfx_shader_play_*`).
 - Scene probe (performance build): stage, room and whether Link exists, after each FIFO drain.
+- Area changes (performance build, every receipt mode): `area_change` (stage, room, spawn point,
+  layer), then on the GX worker `texture_pool` (the GXM texture pool: KiB used, its size, the largest
+  free block, free fragments, live textures, ranges waiting for the GPU, allocation failures,
+  missing-texture binds, the resident arena), `texture_holders` (who keeps the pool's textures:
+  Aurora's object cache, content cache, palette caches, EFB copies, the bound units and all of them,
+  each as entries/textures/KiB/textures without storage), `texture_copies` (the EFB copy textures by
+  size) and `memory_system` (the C heap, the kernel's free RAM and CDRAM); the same again 300 frames
+  later, tagged `settled`. `gxm_texture_pool_largest_free` comes with the other pool receipts.
 - Decode probe (performance build): on one frame in 30, the GX worker's FIFO time split exactly into
   kinds of work (`gfx_decode_probe_*`: BP, XF and CP register decode, static lists, draw parsing,
   pipeline lookup, draw setup, backend draws, the rest); `tools/vita_run_report.py` prints it per run.

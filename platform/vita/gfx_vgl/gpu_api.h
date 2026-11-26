@@ -164,3 +164,16 @@ int twv_gpu_resident_available(void);
 void* twv_gpu_resident_alloc(size_t bytes);
 void twv_gpu_resident_release(void* ptr);
 }
+// Memory receipts (textures.cpp, texture_memory): the GXM texture pool, from gfx_gxm/gxm_backend.cpp
+// (declared weak where it is used: absent without the GXM backend, 0 when GXM is not drawing).
+struct TwvGxmTexturePool {
+    uint32_t size, used, largest, fragments, live, retired;
+    uint64_t allocFailures, missingBinds;
+    uint32_t residentUsed, residentLargest;
+};
+extern "C" {
+int twv_gxm_texture_pool(TwvGxmTexturePool* out);
+uint32_t twv_gxm_texture_bytes(uint32_t texture); // pool bytes the texture holds, 0 when none
+// The C heap in use and the kernel's free user RAM and CDRAM, in bytes (gpu_common.cpp); 0 when unknown.
+void twv_vgl_memory_now(uint64_t* heap_used, uint64_t* user_free, uint64_t* cdram_free);
+}
