@@ -6,6 +6,14 @@ and complain about the most. One rule for everything here: the game has to behav
 original. Anything that changes the picture, or how random events roll, is a setting, and the
 default stays faithful.
 
+## Done on 26 Nov 2026 (emulator; the console check is next)
+
+- Areas losing their textures after several area changes, drawn plain grey until the game was
+  restarted (a player's report on 0.9.0): the GPU texture pool no longer fills up with textures
+  nothing draws, and a texture that finds no room gets its picture as soon as there is room again.
+- The log writes the texture pool and who holds it at every area change
+  (`tools/vita_memory_report.py`).
+
 ## Done on 14 Nov 2026
 
 - The map screens draw their map: dungeon map (rooms, doors) and field map (terrain, zoom), from
@@ -80,7 +88,7 @@ default stays faithful.
 | 1 | A steady 30 FPS in towns and fields | Open Hyrule Field 29 FPS, Castle Town 25.5-27, Snowpeak Ruins 19, Kakariko 18-19, Ordon village 14-16 and about 10 in its widest view, the Palace of Twilight entrance and the field's enemy areas around 14. The main thread is the limit in all of them. The villages come first: 24 to 25 FPS in the worst view is the bar | Find out where the GX worker's backend step spends its time (a console run), then move GXM submission to the third core or keep each material's decoded state; time the part of each game tick that no timer covers yet |
 | 2 | No shader stutter anywhere | Rare in the bench places once the warm-up file covers them | A warm-up file for the whole game. How it gets to players is still open, since it's derived from the game's materials |
 | 2b | Sound on time everywhere | Late buffers are gone except in the enemy areas of Hyrule Field (about a quarter late: the mixer needs 7 ms of a 10.7 ms buffer with 39 voices) | Make the mixer cheaper, or give the sound thread a core of its own there |
-| 3 | Long sessions without crashes | Test runs last minutes, not hours | Track memory use per area, long scripted runs in the emulator, a pass over the spots where other ports crash, then an hour of real play on the console |
+| 3 | Long sessions without crashes | Test runs last minutes, not hours; the log writes the texture pool and the C heap at every area change (26 Nov) | Long scripted runs in the emulator, a pass over the spots where other ports crash, then an hour of real play on the console with the memory receipts |
 | 4 | Your disc, your language | ISO, CISO, GCZ; the region, language and Enter button from the disc and the Vita (done, checked in the emulator) | A USA and a Japanese disc on the console |
 | 5 | Settings without editing files | The settings page, presets and Speed-ups are in | The HUD kept sharp while the 3D is scaled; shadow and bloom settings once those effects exist |
 | 6 | Minimap, then shadows and bloom | The map screens are drawn (14 Nov, on the CPU); the minimap, shadows and bloom are not: EFB copies aren't in | Copies and off-screen targets on GXM, the minimap first, redrawn only when it changes so the field keeps its speed; then shadows and bloom as settings |

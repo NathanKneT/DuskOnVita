@@ -1,0 +1,139 @@
+# Area changes in one boot, for the memory receipts (grey textures, 26 Nov): Ordon, Faron Woods and
+# the Forest Temple's door, Hyrule Field, Castle Town and the castle's sewers, then Ordon, Faron and
+# the field three times more. With --stage=F_SP103,1,0,-1. darkclear and warp are test fixtures:
+# the twilight is marked cleared so every stage loads in the light world. One step = one pad read.
+# About 16,000 reads (12 minutes in Vita3K). Then: tools/vita_memory_report.py runtime.jsonl
+wait 150
+darkclear 0
+darkclear 1
+darkclear 2
+darkclear 3
+warp R_SP01 4 0 -1
+wait 250
+stick 127 0 130
+stick 0 100 120
+warp F_SP103 0 0 -1
+wait 250
+stick 127 0 130
+stick 0 100 120
+warp R_SP01 0 0 -1
+wait 250
+stick 127 0 130
+stick 0 100 120
+warp F_SP00 0 0 -1
+wait 250
+stick 127 0 130
+stick 0 100 120
+warp F_SP104 1 0 -1
+wait 250
+stick 127 0 130
+stick 0 100 120
+warp F_SP108 1 0 -1
+wait 250
+stick 127 0 130
+stick 0 100 120
+warp F_SP108 0 0 -1
+wait 250
+stick 127 0 130
+stick 0 100 120
+warp R_SP108 0 0 -1
+wait 250
+stick 127 0 130
+stick 0 100 120
+warp F_SP108 2 0 -1
+wait 250
+stick 127 0 130
+stick 0 100 120
+warp F_SP108 3 0 -1
+wait 250
+stick 127 0 130
+stick 0 100 120
+warp D_SB10 0 0 -1
+wait 250
+stick 127 0 130
+stick 0 100 120
+warp F_SP108 4 0 -1
+wait 250
+stick 127 0 130
+stick 0 100 120
+warp F_SP108 5 0 -1
+wait 250
+stick 127 0 130
+stick 0 100 120
+warp F_SP108 6 0 -1
+wait 250
+stick 127 0 130
+stick 0 100 120
+warp F_SP108 8 0 -1
+wait 250
+stick 127 0 130
+stick 0 100 120
+warp D_MN05 0 0 -1
+wait 250
+stick 127 0 130
+stick 0 100 120
+warp F_SP121 0 0 -1
+wait 250
+stick 127 0 130
+stick 0 100 120
+warp F_SP121 4 0 -1
+wait 250
+stick 127 0 130
+stick 0 100 120
+warp F_SP116 0 0 -1
+wait 250
+stick 127 0 130
+stick 0 100 120
+warp F_SP116 1 0 -1
+wait 250
+stick 127 0 130
+stick 0 100 120
+warp R_SP107 0 0 -1
+wait 250
+stick 127 0 130
+stick 0 100 120
+warp R_SP107 1 0 -1
+wait 250
+stick 127 0 130
+stick 0 100 120
+warp R_SP107 2 0 -1
+wait 250
+stick 127 0 130
+stick 0 100 120
+warp F_SP103 0 0 -1
+wait 250
+stick 127 0 130
+stick 0 100 120
+warp F_SP108 1 0 -1
+wait 250
+stick 127 0 130
+stick 0 100 120
+warp F_SP121 4 0 -1
+wait 250
+stick 127 0 130
+stick 0 100 120
+warp F_SP103 0 0 -1
+wait 250
+stick 127 0 130
+stick 0 100 120
+warp F_SP108 1 0 -1
+wait 250
+stick 127 0 130
+stick 0 100 120
+warp F_SP121 4 0 -1
+wait 250
+stick 127 0 130
+stick 0 100 120
+warp F_SP103 0 0 -1
+wait 250
+stick 127 0 130
+stick 0 100 120
+warp F_SP108 1 0 -1
+wait 250
+stick 127 0 130
+stick 0 100 120
+warp F_SP121 4 0 -1
+wait 250
+stick 127 0 130
+stick 0 100 120
+wait 150

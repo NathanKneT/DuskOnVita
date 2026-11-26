@@ -122,6 +122,14 @@ switches below.
 - **Programs, textures, state:** the shader patcher builds a vertex program per vertex layout and a
   fragment program per blend state. Textures are RGBA8; a texture a frame in flight may read is never
   rewritten in place. Clears are drawn as rectangles that honour GX's colour mask.
+- **Texture pool:** 32 MiB of CDRAM, first fit. A texture gets its storage when it is first drawn and
+  Aurora's caches keep it until 600 frames unused (plus an 8 MiB cache by content). When the pool is
+  full, the textures not drawn in the last two frames go and the allocation is tried again (patch
+  `aurora/0010`); a texture that still finds no room is drawn as the missing texture and made again
+  30 frames later (`aurora/0029`). EFB copy textures get no storage until something writes them. A few
+  frames after an area change, with the pool more than half full, the textures nothing drew since
+  then go (`aurora/0030`). Every area change writes the pool's state to the receipts
+  ([PERFORMANCE.md](PERFORMANCE.md), "Receipts").
 - **G2 switches:** resident geometry (`--vita-gxm-resident`) keeps certified geometry and static-list
   indices in a GPU arena; packed formats (`--vita-gxm-compact`) keep 8- and 16-bit integer attributes,
   scaled exactly in the vertex shader; native primitives (`--vita-gxm-primitives`, patch

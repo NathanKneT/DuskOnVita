@@ -200,14 +200,19 @@ Buffered lines are written by a low-priority thread on core 2, and drained at a 
   present and audio (`prof_*_us`), draws and compiled shader stages (`gfx_*`), shader stages
   prepared by the warm-up and compiled in play (`shader_warmup_*`, `gfx_shader_play_*`).
 - Scene probe (performance build): stage, room and whether Link exists, after each FIFO drain.
-- Area changes (performance build, every receipt mode): `area_change` (stage, room, spawn point,
-  layer), then on the GX worker `texture_pool` (the GXM texture pool: KiB used, its size, the largest
-  free block, free fragments, live textures, ranges waiting for the GPU, allocation failures,
-  missing-texture binds, the resident arena), `texture_holders` (who keeps the pool's textures:
-  Aurora's object cache, content cache, palette caches, EFB copies, the bound units and all of them,
-  each as entries/textures/KiB/textures without storage), `texture_copies` (the EFB copy textures by
-  size) and `memory_system` (the C heap, the kernel's free RAM and CDRAM); the same again 300 frames
-  later, tagged `settled`. `gxm_texture_pool_largest_free` comes with the other pool receipts.
+- Area changes (every build and receipt mode): `area_change` (stage, room, spawn point, layer), then
+  on the GX worker `texture_pool` (the GXM texture pool: KiB used, its size, the largest free block,
+  free fragments, live textures, ranges waiting for the GPU, allocation failures, missing-texture
+  binds, the resident arena), `texture_holders` (who keeps the pool's textures: Aurora's object
+  cache, content cache, palette caches, EFB copies, the bound units and all of them, each as
+  entries/textures/KiB/textures without storage), `texture_copies` (the EFB copy textures by size),
+  `texture_retry` (textures that found no room, made again later: kept, retried, waiting) and
+  `memory_system` (the C heap, the kernel's free RAM and CDRAM); the same again 300 frames later,
+  tagged `settled`. `texture_release` is the pool before and after the textures nothing drew since
+  the change were let go (only when it was more than half full). A pool relief (the pool full)
+  writes the same receipts, tagged `relief` with the size asked for and whether it then fitted, at
+  most once in 300 frames. `gxm_texture_pool_largest_free` comes with the other pool receipts;
+  `tools/vita_memory_report.py` prints them as one table per boot.
 - Decode probe (performance build): on one frame in 30, the GX worker's FIFO time split exactly into
   kinds of work (`gfx_decode_probe_*`: BP, XF and CP register decode, static lists, draw parsing,
   pipeline lookup, draw setup, backend draws, the rest); `tools/vita_run_report.py` prints it per run.

@@ -283,6 +283,9 @@ port's own to `ux0:data/twilight-vita/vita_settings.json`.
 - The minimap in play is not drawn (the map screens are); neither are Link's real-time shadow,
   water effects, bloom, depth of field and heat haze.
 - Some textures flicker.
+- After several area changes an area can lose its textures and show plain grey surfaces; restarting
+  the game brings them back. Fixed for the next version (26 Nov, checked in the emulator, console
+  check pending): see [CHANGELOG.md](CHANGELOG.md).
 - The first visit to an area stalls while its shaders compile, about 0.4 s for each new one on the
   console (32 of them, 14 s in all, on a first visit to four areas of Hyrule Field); later visits
   don't. No prepared shader set ships with a release.

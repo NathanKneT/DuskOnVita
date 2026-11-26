@@ -3,6 +3,21 @@
 Dates are the days the work was checked on a PS Vita 1000. Frame rates are console measurements;
 [docs/benchmarks.csv](docs/benchmarks.csv) has the runs.
 
+## Next version (not released yet)
+
+Fixes
+- Areas that lost their textures after several area changes and stayed plain grey until the game
+  was restarted (a player's report on 0.9.0: past Faron Woods, then the twilight castle's sewers and
+  tower). The 32 MiB GPU texture pool kept up to 14 MiB of textures nothing drew: 6 MiB of EFB copy
+  textures this port never writes, and the earlier areas' textures, in pieces spread over the pool
+  (40 to 60 free fragments within a few area changes). A texture that then found no room was drawn
+  blank for as long as it was on screen. Now the copies take no memory, the textures nothing draws
+  any more go a few frames after an area change when the pool is more than half full, and a texture
+  that finds no room is made again as soon as there is room. Checked in the emulator, with a smaller
+  pool to force the case; the console check is still to do (26 Nov).
+- The log writes the texture pool and who holds it at every area change; `tools/vita_memory_report.py`
+  prints it as a table (26 Nov).
+
 ## 0.9.0 (November 2026)
 
 The first version with a release page. No game data is included: you need your own dump of the
