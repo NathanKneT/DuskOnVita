@@ -27,6 +27,9 @@ extern "C" int twv_gx_fast_static_dl_stats(uint32_t* counts, unsigned n) noexcep
     for (unsigned i = 0; i < n && i < 4; ++i) counts[i] = fakeStatic[i];
     return twv_gx_fast_static_dl_mode();
 }
+// gfx_vgl/backend.cpp: 1 while the backend drops off-screen draws (always, today).
+int fakeDropped = 1;
+extern "C" int twv_vita_offscreen_draws_dropped(void) { return fakeDropped; }
 
 int main() {
     using namespace twv::vita;
@@ -82,6 +85,24 @@ int main() {
     assert(events["fast_static_dl_cached"] == 100 && events["fast_static_dl_map"] == 7);
     twv_vita_fast_painter_frame();
     assert(receiptGroups == 3);
+    // unseen-map and the settings page's Minimap: on leaves the minimap's path out, off sends it;
+    // only sent paths are counted, and only then reported.
+    assert(twv_vita_fast_painter_select(FastUnseenMap, FastOn));
+    assert(twv_vita_unseen_map_skip() == 1 && twv_vita_unseen_map_skip() == 1);
+    for (unsigned i = 0; i < 300; ++i) twv_vita_fast_painter_frame();
+    assert(events["fast_unseen_map_maps"] == 2 && !events.count("minimap_passes_sent"));
+    assert(!twv_vita_minimap_choosable() && !twv_vita_minimap_select(1));
+    assert(twv_vita_fast_painter_mode(FastUnseenMap) == FastOn); // not choosable: left alone
+    twv_vita_minimap_choosable_set(1);
+    assert(twv_vita_minimap_choosable() && twv_vita_minimap_select(1));
+    assert(twv_vita_fast_painter_mode(FastUnseenMap) == FastOff && twv_vita_unseen_map_skip() == 0);
+    assert(twv_vita_minimap_select(0) && twv_vita_fast_painter_mode(FastUnseenMap) == FastOn);
+    assert(twv_vita_unseen_map_skip() == 1);
+    assert(twv_vita_fast_painter_select(FastUnseenMap, FastVerify) && twv_vita_unseen_map_skip() == 0);
+    fakeDropped = 0; // a backend that draws off-screen: never left out
+    assert(twv_vita_fast_painter_select(FastUnseenMap, FastOn) && twv_vita_unseen_map_skip() == 0);
+    for (unsigned i = 0; i < 300; ++i) twv_vita_fast_painter_frame();
+    assert(events["minimap_passes_sent"] == 3 && events["fast_unseen_map_maps"] == 4);
     std::puts("fast_painter_test: ok");
     return 0;
 }

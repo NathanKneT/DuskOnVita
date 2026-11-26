@@ -20,7 +20,10 @@
 // Painter work the backend throws away:
 //   unseen-map (patches/dusklight/0052): while the backend drops every draw into an offscreen
 //     framebuffer (it has none yet), the minimap's and the map screen's polygons and lines are not
-//     sent. verify counts the maps it would leave out and sends them.
+//     sent. verify counts the maps it would leave out and sends them. Since 0073 only the minimap's
+//     path is left out; the map screens' pass is drawn on the CPU (gfx_vgl/map_pass.cpp). The
+//     settings page's Minimap entry (off by default) turns it off with the play profile, so that
+//     the minimap's path is sent and drawn on the CPU too (twv_vita_minimap_select).
 // The geometry cache's shape:
 //   wide-cache (gfx_vgl/geometry_cache.hpp set_ways): a packet is looked for in a group of 8 entries
 //     instead of 4 (the same 512 entries), so a packet is no longer decoded every frame because
@@ -142,8 +145,15 @@ int twv_gx_fast_draw_runs(void) noexcept;
 // 2 verify found a joined list of an unexpected size.
 int twv_vita_fast_shadow_lists(void);
 void twv_vita_shadow_list_note(int what);
-// patches/dusklight/0052: 1 when the map's path is to be left out of this painter.
+// patches/dusklight/0052: 1 when the map's path is to be left out of this painter. Since 0073, asked
+// for the minimap's pass only; each pass whose path is sent is counted (minimap_passes_sent).
 int twv_vita_unseen_map_skip(void);
+// The settings page's Minimap entry (ui/settings_screen.cpp). main_vita.cpp makes it choosable when
+// the play profile chose unseen-map (args.txt did not). select: 1 sends the minimap's path
+// (unseen-map off), 0 leaves it out (on); 0 returned when not choosable. Game paused or game thread.
+void twv_vita_minimap_choosable_set(int choosable);
+int twv_vita_minimap_choosable(void);
+int twv_vita_minimap_select(int on);
 // After every painter (actor_profile.cpp): receipts once in ReceiptFrames painted frames.
 void twv_vita_fast_painter_frame(void);
 }

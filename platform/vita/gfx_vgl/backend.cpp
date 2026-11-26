@@ -443,6 +443,7 @@ void end_frame() noexcept {
   twv::vita::telemetryEvent("gfx_shadow_image_skip_enabled",vgl::shadowImageSkipControl.enabled());
   twv::vita::telemetryEvent("gfx_offscreen_draw_supported",vgl::OffscreenDrawSupported);
   vgl::geometry_cache_report();
+  vgl::map_pass_report(60);
   sCpuCostProbe.report(vgl::frame_count,[](const char* key,uint64_t value) {
    twv::vita::telemetryEvent(key,value);
   });

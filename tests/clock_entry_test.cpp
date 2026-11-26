@@ -298,6 +298,9 @@ extern "C" int twv_vita_crowd_select(int level) {
 extern "C" int twv_vita_fast_painter_select(unsigned option, int mode) {
     assert(option == state.fastPainter.size()); state.fastPainter.push_back(mode); return mode >= 0 && mode <= 2;
 }
+// The settings page's Minimap entry: choosable with the play profile when args.txt leaves unseen-map.
+int minimapChoosable = -1;
+extern "C" void twv_vita_minimap_choosable_set(int choosable) { minimapChoosable = choosable; }
 extern "C" int twv_vita_bundle_select(std::uint32_t features, std::uint32_t memory) {
     state.calls.emplace_back("bundle"); ++state.bundleCalls;
     state.bundleFeatures = features; state.memoryProfile = memory; return state.bundleAvailable;
@@ -609,6 +612,17 @@ int main() {
     // A renderer choice turns the profile off; the file's size waits for the profile.
     assert(run("--vita-gpu=vgl") == 7 && state.gpuBackend == 0 && state.inForce.renderScale == 100);
     assert(state.text.at("render_scale_source") == "default (vita_settings.json applies with the play profile only)");
+    // The minimap: the file's choice sends its path (unseen-map off) with the play profile; a typed
+    // unseen-map wins and the page cannot change it; without the file, the profile's default.
+    assert(run(nullptr) == 7 && minimapChoosable == 1 && !state.inForce.minimap &&
+           state.fastPainter[twv::vita::FastUnseenMap] == twv::vita::FastOn);
+    writeFile(SettingsFile, "{\"minimap\": true}");
+    assert(run(nullptr) == 7 && minimapChoosable == 1 && state.inForce.minimap && state.stored.minimapSet &&
+           state.fastPainter[twv::vita::FastUnseenMap] == twv::vita::FastOff);
+    assert(run("--vita-fast-unseen-map=on") == 7 && minimapChoosable == 0 && !state.inForce.minimap &&
+           state.fastPainter[twv::vita::FastUnseenMap] == twv::vita::FastOn);
+    assert(run("--vita-gpu=vgl") == 7 && minimapChoosable == 0 && !state.inForce.minimap &&
+           state.fastPainter[twv::vita::FastUnseenMap] == twv::vita::FastOff);
     writeFile(SettingsFile, "{\"renderScale\": 100, \"performance\": \"battery\"}");
     assert(run(nullptr) == 7 && state.gpuFeatures == 15u + PlayGxmAdditions && state.inForce.renderScale == 100);
     checkClocks(false, false);
@@ -622,6 +636,10 @@ int main() {
     assert(state.text.at("vita_settings") == "ignored (sequence run)" && state.text.at("render_scale_source") == "default");
     // None of them is in force, but the page gets the file's, so a change there keeps the others.
     assert(state.stored.any_set() && !state.inForce.showFps && state.inForce.renderScale == 75);
+    writeFile(SettingsFile, "{\"minimap\": true}");
+    std::filesystem::remove("ux0:data/twilight-vita/sequence_state.txt");
+    assert(run(nullptr) == 7 && state.stored.minimap && !state.inForce.minimap &&
+           state.fastPainter[twv::vita::FastUnseenMap] == twv::vita::FastOn);
     std::filesystem::remove("ux0:data/twilight-vita/sequence.txt");
     std::filesystem::remove("ux0:data/twilight-vita/sequence_state.txt");
     std::filesystem::remove(SettingsFile);

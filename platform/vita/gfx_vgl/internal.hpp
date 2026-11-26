@@ -60,6 +60,8 @@ void map_pass_begin(uint32_t w,uint32_t h) noexcept;
 bool map_pass_draw(const Pipeline&,const aurora::gx::DrawData&,float left,float top,float width,float height) noexcept;
 bool map_pass_resolve(Texture& into,uint32_t format) noexcept;
 bool map_palette_convert(Texture* source,Texture* target,Texture* palette,bool eightBit) noexcept;
+// The map passes' cost over the last `frames` frames (gfx_map_pass_window), then a new window.
+void map_pass_report(uint32_t frames) noexcept;
 bool gpu_vertex_supported(const Pipeline&) noexcept;
 void* build_gpu_vertices(const Pipeline&,const aurora::gx::DrawData&,unsigned& pnSlots,bool& culled) noexcept;
 TwvVitaVertexLayout gpu_vertex_layout(const Pipeline&) noexcept;

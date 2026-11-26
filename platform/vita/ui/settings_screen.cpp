@@ -4,6 +4,7 @@
 #include "ui/settings_screen.hpp"
 
 #include "gfx_vgl/frame_capture.hpp"
+#include "runtime/fast_painter.hpp"
 #include "runtime/player_settings.hpp"
 #include "runtime/telemetry.hpp"
 #include "runtime/visual_skips.hpp"
@@ -233,6 +234,9 @@ void load_values() {
     p.index[int(st::Id::RestingAnimals)] = s.inForce.restingAnimals ? 1 : 0;
     p.index[int(st::Id::Crowd)] = s.inForce.crowd;
     p.available[int(st::Id::ShowFps)] = twv_gxm_fps_overlay && twv_gxm_fps_overlay(s.inForce.showFps);
+    // Shown with the play profile, unless args.txt chose --vita-fast-unseen-map (main_vita.cpp).
+    p.index[int(st::Id::Minimap)] = s.inForce.minimap ? 1 : 0;
+    p.available[int(st::Id::Minimap)] = twv_vita_minimap_choosable() != 0;
     uint32_t mask = 1;
     int first = 0;
     language_choices(mask, first);
@@ -319,6 +323,12 @@ void apply(const st::Effect& e) {
             s.stored.crowd = s.inForce.crowd = e.index;
             s.stored.crowdSet = chosen;
             twv_vita_crowd_select(e.index);
+            break;
+        // The minimap's path (runtime/fast_painter.hpp): sent from the next frame on.
+        case st::Id::Minimap:
+            s.stored.minimap = s.inForce.minimap = e.index == 1;
+            s.stored.minimapSet = chosen;
+            twv_vita_minimap_select(e.index);
             break;
         default: break;
         }

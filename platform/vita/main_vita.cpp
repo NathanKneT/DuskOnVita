@@ -1100,18 +1100,24 @@ int main(int, char**) {
     if (particlePalette) twv::vita::telemetryText("fast_particle_palette", particlePaletteChoice == 1 ? "on" : "on (default)");
     if (presentBg) twv::vita::telemetryText("fast_present_bg", presentBgChoice == 1 ? "on" : "on (default)");
     if (syncLoadsChoice == 1) twv::vita::telemetryText("sync_loads", "on");
+    // The settings page's Minimap (vita_settings.json, off by default): with the play profile and no
+    // --vita-fast-unseen-map in args.txt, on turns unseen-map off, so the minimap's path is sent.
+    const bool minimapChoosable = playProfile && fastPainterChoices[twv::vita::FastUnseenMap] < 0;
     for (unsigned option = 0; option < twv::vita::FastPainterOptionCount; ++option) {
         const int choice = fastPainterChoices[option];
-        const int mode = choice >= 0 ? choice : playProfile ? twv::vita::FastPainterPlay[option] : int(twv::vita::FastOff);
+        const bool minimapSetting = option == twv::vita::FastUnseenMap && minimapChoosable && stored.minimap;
+        const int mode = choice >= 0 ? choice : minimapSetting ? int(twv::vita::FastOff) :
+                         playProfile ? twv::vita::FastPainterPlay[option] : int(twv::vita::FastOff);
         if (!twv_vita_fast_painter_select(option, mode)) {
             argsError("fast painter mode rejected");
             argsExit();
         }
         char receipt[64];
         std::snprintf(receipt, sizeof receipt, "%s=%s%s", twv::vita::FastPainterOptionNames[option],
-                      twv::vita::FastModeNames[mode], choice >= 0 ? "" : " (default)");
+                      twv::vita::FastModeNames[mode], choice >= 0 ? "" : minimapSetting ? " (settings)" : " (default)");
         twv::vita::telemetryText("fast_painter", receipt);
     }
+    twv_vita_minimap_choosable_set(minimapChoosable);
     // Quiet receipts with the implicit profile (free play); sequence runs, explicit profiles and
     // renderer choices keep every receipt, and --vita-receipts decides either way.
     twv::vita::telemetryQuiet(receiptsChoice >= 0 ? receiptsChoice == 1 : implicitProfile);
@@ -1203,6 +1209,7 @@ int main(int, char**) {
                               (f & twv::vita::GpuOptions::FeatureScale67) ? 67 :
                               (f & twv::vita::GpuOptions::FeatureScale50) ? 50 : 100;
         inForce.batterySaver = clockOptions.mode == twv::vita::ClockMode::System;
+        inForce.minimap = minimapChoosable && stored.minimap;
         twv::vita::settingsConfigure(inForce, start.page, disc.game_id);
     }
     // The first run of a player's own game (no args.txt, no sequence.txt): one screen that says

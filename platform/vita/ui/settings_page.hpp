@@ -20,7 +20,7 @@
 namespace twv::ui::settings {
 
 enum class Id : uint8_t {
-    Preset, RenderScale, Performance, SpeedUps, SkipUnseen, StillAnimals, RestingAnimals, Crowd, ShowFps, ButtonPrompts, HudButtons, ConfirmButton, Language, GyroAim, GyroSensitivity,
+    Preset, RenderScale, Performance, SpeedUps, SkipUnseen, StillAnimals, RestingAnimals, Crowd, ShowFps, Minimap, ButtonPrompts, HudButtons, ConfirmButton, Language, GyroAim, GyroSensitivity,
     GyroInvertYaw, GyroInvertPitch, GyroRecentre, GyroRollgoal, FreeCamera, CameraInvertX, CameraInvertY, AimInvertX,
     AimInvertY,
     AutoSave, InstantText, HoldToMash, QuickTransform, FastClimbing, FastIronBoots, FastTears, FastTransitions,
@@ -126,6 +126,10 @@ constexpr Entry Entries[EntryCount] = {
      Applies::NextArea, text::Crowd, 3, 0},
     {Id::ShowFps, Kind::Choice, "Show FPS", "Frames per second in the top-left corner.", Applies::Now,
      text::OffOn, 2, 0},
+    // The minimap's path is drawn on the CPU (runtime/fast_painter.hpp unseen-map, gfx_vgl/map_pass.cpp).
+    {Id::Minimap, Kind::Choice, "Minimap",
+     "The map in the corner of the screen while you play, as in the original. It costs speed, "
+     "most of all in Hyrule Field.", Applies::Now, text::OffOn, 2, 0},
     {Id::ButtonPrompts, Kind::Choice, "Button prompts",
      "Button icons in the HUD and in texts. HUD icons change at the next door or area.", Applies::NextArea,
      text::Prompts, 2, 0},
@@ -237,7 +241,7 @@ constexpr Entry Entries[EntryCount] = {
     {Id::Close, Kind::Action, "Close and resume", "Back to the game. Changes are saved now.", Applies::Now,
      nullptr, 0, 0},
 };
-static_assert(EntryCount == 52);
+static_assert(EntryCount == 53);
 static_assert(SectionFirst[0] == Id::Preset, "the first section starts at the first entry");
 static_assert(Presets[1].renderScale == 2 && Presets[1].performance == 0, "Balanced is the default size and clock");
 constexpr const Entry& entry(Id id) { return Entries[int(id)]; }

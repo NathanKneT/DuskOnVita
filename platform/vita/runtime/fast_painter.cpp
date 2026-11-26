@@ -33,6 +33,8 @@ extern "C" int twv_vita_offscreen_draws_dropped(void) __attribute__((weak));
 
 namespace {
 uint32_t sUnseenMaps = 0; // maps left out (on) or that would have been (verify)
+uint32_t sMinimapsSent = 0; // minimap passes whose path was sent (the minimap drawn)
+int sMinimapChoosable = 0; // the settings page's Minimap entry may change unseen-map
 int sModes[twv::vita::FastPainterOptionCount] = {};
 constexpr unsigned ReceiptFrames = 300;
 unsigned sFrames = 0;
@@ -65,6 +67,8 @@ void receipts() {
         twv::vita::telemetryEvent("fast_unseen_map_mode", sModes[twv::vita::FastUnseenMap]);
         twv::vita::telemetryEvent("fast_unseen_map_maps", sUnseenMaps);
     }
+    // Only once a minimap was drawn: with it left out, the receipts stay as they were.
+    if (sMinimapsSent) twv::vita::telemetryEvent("minimap_passes_sent", sMinimapsSent);
     if (twv_gx_fast_gen_mode_stats) {
         uint32_t g[5] = {};
         const int mode = twv_gx_fast_gen_mode_stats(g, 5);
@@ -181,10 +185,21 @@ extern "C" void twv_vita_fast_hud_note(int what) {
 }
 extern "C" int twv_vita_unseen_map_skip(void) {
     const int mode = sModes[twv::vita::FastUnseenMap];
-    if (mode == twv::vita::FastOff || !twv_vita_offscreen_draws_dropped || !twv_vita_offscreen_draws_dropped())
+    if (mode == twv::vita::FastOff || !twv_vita_offscreen_draws_dropped || !twv_vita_offscreen_draws_dropped()) {
+        ++sMinimapsSent;
         return 0;
+    }
     ++sUnseenMaps;
-    return mode == twv::vita::FastOn;
+    if (mode == twv::vita::FastOn) return 1;
+    ++sMinimapsSent;
+    return 0;
+}
+extern "C" void twv_vita_minimap_choosable_set(int choosable) { sMinimapChoosable = choosable != 0; }
+extern "C" int twv_vita_minimap_choosable(void) { return sMinimapChoosable; }
+extern "C" int twv_vita_minimap_select(int on) {
+    if (!sMinimapChoosable) return 0;
+    sModes[twv::vita::FastUnseenMap] = on ? twv::vita::FastOff : twv::vita::FastOn;
+    return 1;
 }
 
 extern "C" void twv_vita_fast_painter_frame(void) {

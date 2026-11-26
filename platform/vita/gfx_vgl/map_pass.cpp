@@ -23,9 +23,18 @@
 //
 // Everything here runs where Aurora processes the GX stream (the GX worker thread in the play
 // profile), in stream order: no lock.
+//
+// Cost receipt (map_pass_report, every 60 frames from backend.cpp end_frame, with the counters):
+// gfx_map_pass_window, only for a window in which a pass had a path (the map screens, or the
+// minimap with the settings page's Minimap on): the frames, those passes, the draws they took
+// after the back quad (path, icons, not drawn), the most in one pass, the CPU time spent drawing
+// them, copying and converting the pictures, and the size of the pass with the most draws. A pass
+// without a path (the minimap left out) is not timed: nothing changes for it.
 #include "internal.hpp"
 #include "map_raster.hpp"
+#include "runtime/telemetry.hpp"
 #include <cmath>
+#include <cstdio>
 
 namespace twv::vgl {
 namespace {
@@ -37,6 +46,19 @@ unsigned pathDraws = 0;
 MapPicture picture;
 std::vector<float> positions, coordinates;
 std::vector<uint8_t> colours;
+
+// The cost receipt's window (see the top of the file) and the pass being drawn.
+struct CostWindow {
+    uint32_t passes = 0, draws = 0, maxDraws = 0, w = 0, h = 0;
+    uint64_t us = 0;
+};
+CostWindow window;
+uint32_t passDraws = 0; // draws after the back quad in this pass
+// Adds the time since it was made to the window when it goes.
+struct Timed {
+    uint64_t start = twv_vgl_time_us();
+    ~Timed() { window.us += twv_vgl_time_us() - start; }
+};
 
 bool flat_colour(const Pipeline& p) noexcept { return p.info.sampledTextures.none(); }
 // The red byte of a TEV colour register (1 = GX_TEVREG0): the game sets {index, 0, 0, 0}.
@@ -84,6 +106,7 @@ void map_pass_begin(uint32_t w, uint32_t h) noexcept {
     passW = w;
     passH = h;
     pathDraws = 0;
+    passDraws = 0;
 }
 
 bool map_pass_draw(const Pipeline& p, const aurora::gx::DrawData& data, float left, float top, float width, float height) noexcept {
@@ -97,6 +120,9 @@ bool map_pass_draw(const Pipeline& p, const aurora::gx::DrawData& data, float le
     }
     if (pass != Pass::Map) return false;
     if (!data.vtxCount) return true;
+    ++passDraws;
+    ++window.draws;
+    const Timed timed;
     if (!flat_colour(p) || c.shaderConfig.lineMode == 3) {
         // A square on a picture that has no path yet would start it: only on one that has.
         if (pathDraws && icon_squares(p, data, left, top, width, height)) count("map_icons_drawn");
@@ -129,8 +155,15 @@ bool map_pass_resolve(Texture& into, uint32_t format) noexcept {
         into.cpu.clear(); // no picture this time: a conversion asked for later must not show an old one
         return false;
     }
+    const Timed timed;
     into.cpu = picture.px;
     count("map_pictures_copied");
+    ++window.passes;
+    if (passDraws >= window.maxDraws) {
+        window.maxDraws = passDraws;
+        window.w = passW;
+        window.h = passH;
+    }
     return true;
 }
 
@@ -145,11 +178,29 @@ bool map_palette_convert(Texture* source, Texture* target, Texture* palette, boo
         target->efbCopy = true; // nothing to show: draws that sample it are left out, as before
         return false;
     }
+    const Timed timed;
     colours.resize(pixels * 4);
     map_colours(source->cpu.data(), pixels, palette->cpu.data(), palette->cpu.size() / 4, colours.data());
     twv_vgl_texture_write(target->gpu, 0, target->size.width, target->size.height, colours.data());
     target->efbCopy = false;
     count("map_pictures_shown");
     return true;
+}
+
+void map_pass_report(uint32_t frames) noexcept {
+    if (window.passes && frames) {
+        // Per frame: draws and CPU time over the window's frames (one decimal; ms with two).
+        const uint64_t drawsX10 = uint64_t(window.draws) * 10 / frames, us = window.us / frames;
+        char text[192];
+        std::snprintf(text, sizeof text,
+                      "frames=%lu;passes=%lu;draws=%lu;draws_per_frame=%lu.%lu;max_pass_draws=%lu;cpu_us=%llu;"
+                      "cpu_ms_per_frame=%llu.%02llu;size=%lux%lu",
+                      (unsigned long)frames, (unsigned long)window.passes, (unsigned long)window.draws,
+                      (unsigned long)(drawsX10 / 10), (unsigned long)(drawsX10 % 10), (unsigned long)window.maxDraws,
+                      (unsigned long long)window.us, (unsigned long long)(us / 1000),
+                      (unsigned long long)(us % 1000 / 10), (unsigned long)window.w, (unsigned long)window.h);
+        twv::vita::telemetryText("gfx_map_pass_window", text);
+    }
+    window = {};
 }
 }

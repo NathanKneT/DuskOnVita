@@ -570,6 +570,20 @@ void storage() {
         spBack = parse_vita_settings("{\"restingAnimals\": 2, \"crowd\": \"all\", \"stillAnimals\": true}", &problems);
         assert(problems == 2 && spBack.stillAnimals && !spBack.restingAnimalsSet && !spBack.crowdSet);
     }
+    // The minimap: off by default and not written; a choice both ways; a bad value counted.
+    {
+        VitaSettings mm;
+        assert(!mm.minimap && !mm.any_set());
+        mm.minimap = true; mm.minimapSet = true;
+        char mmText[128];
+        assert(format_vita_settings(mm, mmText, sizeof mmText) > 0 && std::strstr(mmText, "\"minimap\": true"));
+        VitaSettings mmBack = parse_vita_settings(mmText, &problems);
+        assert(problems == 0 && mmBack.minimap && mmBack.minimapSet && mmBack.any_set() && !mmBack.showFpsSet);
+        mmBack = parse_vita_settings("{\"minimap\": false}", &problems);
+        assert(problems == 0 && !mmBack.minimap && mmBack.minimapSet);
+        mmBack = parse_vita_settings("{\"minimap\": \"on\"}", &problems);
+        assert(problems == 1 && !mmBack.minimap && !mmBack.minimapSet);
+    }
     back = parse_vita_settings("not json", &problems);
     assert(problems == 1 && !back.any_set());
     back = parse_vita_settings("", &problems);

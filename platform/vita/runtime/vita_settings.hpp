@@ -18,6 +18,8 @@
 //                                     battery: the console's own clocks (--vita-clocks=system)
 //   showFps      true | false         a frames-per-second counter (GXM renderer), default false
 //   openGesture  "rear" | "front" | "both"   default rear
+//   minimap      true | false         the minimap in play (--vita-fast-unseen-map=off with the play
+//                                     profile), default false
 // SDK-free; host-tested (tests/settings_page_test.cpp, tests/clock_entry_test.cpp).
 #include <cstdint>
 #include <cstdio>
@@ -43,13 +45,16 @@ struct VitaSettings {
     // off-screen animals, resting animals far away, Castle Town's crowd (0 full, 1 half, 2 low).
     bool skipUnseen = false, stillAnimals = false, restingAnimals = false;
     int crowd = 0;
+    // The minimap in play (runtime/fast_painter.hpp, unseen-map): off by default, as before.
+    bool minimap = false;
     // Chosen by the player (written to the file); the others follow the built-in defaults.
     bool renderScaleSet = false, performanceSet = false, showFpsSet = false, gestureSet = false;
     bool skipUnseenSet = false, stillAnimalsSet = false, restingAnimalsSet = false, crowdSet = false;
+    bool minimapSet = false;
 
     bool any_set() const {
         return renderScaleSet || performanceSet || showFpsSet || gestureSet || skipUnseenSet || stillAnimalsSet ||
-               restingAnimalsSet || crowdSet;
+               restingAnimalsSet || crowdSet || minimapSet;
     }
 };
 
@@ -167,6 +172,10 @@ inline VitaSettings parse_vita_settings(const char* text, int* problems = nullpt
             if (c >= 0) { s.crowd = c; s.crowdSet = true; }
             else ++bad;
         }
+        if (const char* v = json_value(p, "minimap")) {
+            if (json_bool(v, b)) { s.minimap = b; s.minimapSet = true; }
+            else ++bad;
+        }
     }
     if (problems) *problems = bad;
     return s;
@@ -215,6 +224,7 @@ inline std::size_t format_vita_settings(const VitaSettings& s, char* out, std::s
         put(CrowdNames[s.crowd]);
         put("\"");
     }
+    if (s.minimapSet) { key("minimap"); put(s.minimap ? "true" : "false"); }
     put(first ? "{}\n" : "\n}\n");
     return used >= size ? 0 : used;
 }
