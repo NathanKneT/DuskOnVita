@@ -125,11 +125,11 @@ switches below.
 - **Texture pool:** 32 MiB of CDRAM, first fit. A texture gets its storage when it is first drawn and
   Aurora's caches keep it until 600 frames unused (plus an 8 MiB cache by content). When the pool is
   full, the textures not drawn in the last two frames go and the allocation is tried again (patch
-  `aurora/0010`); a texture that still finds no room is drawn as the missing texture and made again
-  30 frames later (`aurora/0029`). EFB copy textures get no storage until something writes them. A few
-  frames after an area change, with the pool more than half full, the textures nothing drew since
-  then go (`aurora/0030`). Every area change writes the pool's state to the receipts
-  ([PERFORMANCE.md](PERFORMANCE.md), "Receipts").
+  `aurora/0010`, at most once a frame); a texture that still finds no room is drawn as the missing
+  texture and made again later, 30 frames at first, then up to 240 (`aurora/0029`). EFB copy
+  textures get no storage until something writes them. A few frames after an area change, with the
+  pool more than half full, the textures nothing drew since then go (`aurora/0030`). Every area
+  change writes the pool's state to the receipts ([PERFORMANCE.md](PERFORMANCE.md), "Receipts").
 - **G2 switches:** resident geometry (`--vita-gxm-resident`) keeps certified geometry and static-list
   indices in a GPU arena; packed formats (`--vita-gxm-compact`) keep 8- and 16-bit integer attributes,
   scaled exactly in the vertex shader; native primitives (`--vita-gxm-primitives`, patch

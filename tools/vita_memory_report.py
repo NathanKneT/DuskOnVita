@@ -18,7 +18,8 @@ import sys
 
 POOL, HOLDERS, RETRY, SYSTEM, RELEASE = 'texture_pool', 'texture_holders', 'texture_retry', 'memory_system', \
     'texture_release'
-COUNTERS = ('gfx_texture_pool_relief', 'gfx_texture_pool_relief_failed', 'gfx_texture_allocation_failure',
+COUNTERS = ('gfx_texture_pool_relief', 'gfx_texture_pool_relief_failed', 'gfx_texture_pool_relief_skipped',
+            'gfx_texture_allocation_failure',
             'gfx_texture_area_release', 'gxm_texture_alloc_failures', 'gfx_missing_texture_storage_draw')
 
 

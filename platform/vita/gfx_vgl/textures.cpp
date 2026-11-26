@@ -29,6 +29,8 @@ static std::atomic<uint32_t> framesEnded{0};
 // (texture_memory_frame opens the next window): what a relief freed, and whether the texture fitted.
 static std::atomic<bool> reliefReceiptDue{true};
 constexpr uint32_t ReliefReceiptFrames=300;
+// The frame of the last relief (the thread that makes textures only), shared by every call site.
+static uint32_t reliefFrame=UINT32_MAX;
 // GXM texture pool full: Aurora drops the textures only its caches still hold (earlier stages:
 // not bound in the last two frames), which frees their pool memory, then the allocation is tried
 // once more (patches/aurora/0010). Without this the pool stayed full of earlier stages' textures.
@@ -37,7 +39,6 @@ constexpr uint32_t ReliefReceiptFrames=300;
 // A texture that still gets no storage is drawn as the missing texture until Aurora makes it again
 // (patches/aurora/0029, storage_missing below).
 template<class Allocate> uint32_t allocate_or_relieve(Allocate allocate,uint32_t w,uint32_t h,uint32_t mips) {
-    static uint32_t reliefFrame=UINT32_MAX; // GX worker only
     uint32_t id=allocate();
     if(id)return id;
     const uint32_t frame=framesEnded.load(std::memory_order_relaxed);
