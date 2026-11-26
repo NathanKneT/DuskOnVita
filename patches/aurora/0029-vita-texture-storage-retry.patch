@@ -1,0 +1,172 @@
+Vita: a texture the GPU pool had no room for is made again later instead of staying blank.
+
+When the platform cannot give a new texture GPU storage, even after release_idle (0010), the
+texture is drawn as the missing texture (1x1 transparent black). It was then cached like any other:
+every draw refreshed its object cache entry, so it never went idle, and the content cache gave it
+to the next visit as well. A whole area could stay untextured until the game was restarted (a
+player's report on 0.9.0, after several area changes; Faron Woods, then Hyrule Castle).
+
+Now such a texture (texture::storage_missing, platform/vita/gfx_vgl/textures.cpp) is never put in
+the content cache, and its object cache entry carries a retry frame, StorageRetryFrames (30) later.
+Until then a resolve returns it as before (the unit is bound with generation 0, so every draw that
+samples it looks it up again, one hash map lookup); from then on the next resolve makes it again,
+and it gets its picture as soon as the pool has room. A texture that has storage is cached and
+bound exactly as before. storage_retry_stats() feeds the memory receipts. Nothing changes outside
+__vita__.
+
+--- a/lib/gx/texture.hpp
++++ b/lib/gx/texture.hpp
+@@ -56,6 +56,17 @@
+ constexpr unsigned HolderObject = 0, HolderContent = 1, HolderPalette = 2, HolderCopy = 3, HolderBound = 4,
+                    HolderCount = 5;
+ void census(void (*visit)(const gfx::TextureRef* texture, unsigned holder, void* user), void* user) noexcept;
++// Platform (platform/vita/gfx_vgl/textures.cpp): the texture got no GPU storage, its allocation
++// having failed even after release_idle; it is drawn as the missing texture. Such a texture is
++// kept only until StorageRetryFrames later, then made again (texture.cpp, patches/aurora/0029).
++bool storage_missing(const gfx::TextureRef& texture) noexcept;
++constexpr uint64_t StorageRetryFrames = 30;
++struct StorageRetryStats {
++  uint64_t kept = 0;    // textures without storage put in the object cache to be made again
++  uint64_t retried = 0; // made again at their retry frame
++  uint64_t waiting = 0; // object cache entries without storage now
++};
++StorageRetryStats storage_retry_stats() noexcept;
+ #endif
+ 
+ // Internal resolvers exposed for cache tests.
+--- a/lib/gx/texture.cpp
++++ b/lib/gx/texture.cpp
+@@ -51,6 +51,11 @@
+   u32 tlutDataVersion = 0;
+   uint64_t replacementId = 0;
+   uint64_t lastUsedFrame = 0;
++#if defined(__vita__)
++  // Vita (patches/aurora/0029): not 0 for a texture without GPU storage; from this frame on the
++  // next resolve makes it again instead of returning it.
++  uint64_t retryFrame = 0;
++#endif
+ };
+ 
+ struct CachedTlutTextureEntry {
+@@ -129,6 +134,22 @@
+ std::atomic<uint64_t> s_pendingInvalidations = 0;
+ std::atomic<uint64_t> s_pendingCacheClears = 0;
+ TextureStats s_stats;
++#if defined(__vita__)
++uint64_t s_storageKept = 0, s_storageRetried = 0;
++
++// Vita (patches/aurora/0029): a texture whose GPU allocation failed (texture::storage_missing) is
++// drawn as the missing texture. Cached like any other, it stayed so for as long as it was drawn:
++// every draw refreshes its object cache entry, so it never went idle, and its content cache entry
++// gave it to the next visit too. It is never put in the content cache, and its object cache entry
++// carries a retry frame: until then resolves return it (one lookup per draw, as for a hit), from
++// then on the next resolve makes it again, which succeeds once memory is back.
++bool keep_until_retry(const gfx::TextureHandle& handle) noexcept {
++  return handle && texture::storage_missing(*handle);
++}
++bool retry_due(const CachedTextureEntry& entry) noexcept {
++  return entry.retryFrame != 0 && s_frameCount >= entry.retryFrame;
++}
++#endif
+ 
+ #if DEBUG
+ constexpr bool BuildSourceKeyForDebug = true;
+@@ -211,6 +232,12 @@
+   entry.tlutDataVersion = tlutDataVersion;
+   entry.replacementId = replacementId;
+   entry.lastUsedFrame = s_frameCount;
++#if defined(__vita__)
++  entry.retryFrame = keep_until_retry(entry.handle) ? s_frameCount + texture::StorageRetryFrames : 0;
++  if (entry.retryFrame != 0) {
++    ++s_storageKept;
++  }
++#endif
+ 
+   if (tlutObjId != 0) {
+     auto& cache = s_tlutObjectCaches[tlutObjId];
+@@ -249,6 +276,11 @@
+   if (!handle || bytes == 0 || bytes > s_contentCacheBudgetBytes) {
+     return;
+   }
++#if defined(__vita__)
++  if (keep_until_retry(handle)) {
++    return; // patches/aurora/0029: a later visit makes it again instead
++  }
++#endif
+ 
+   s_contentLru.push_front(key);
+   const auto [it, inserted] = s_contentCache.emplace(
+@@ -598,11 +630,20 @@
+   if (obj.texObjId != 0) {
+     if (const auto it = s_textureObjectCaches.find(obj.texObjId); it != s_textureObjectCaches.end()) {
+       auto& entry = it->second;
+-      if (entry.handle && entry.texDataVersion == obj.texDataVersion && entry.tlutObjId == 0) {
++      if (entry.handle && entry.texDataVersion == obj.texDataVersion && entry.tlutObjId == 0
++#if defined(__vita__)
++          && !retry_due(entry)
++#endif
++      ) {
+         entry.lastUsedFrame = s_frameCount;
+         ++s_stats.objectHits;
+         return entry.handle;
+       }
++#if defined(__vita__)
++      if (retry_due(entry)) {
++        ++s_storageRetried;
++      }
++#endif
+     }
+   }
+ 
+@@ -649,7 +690,11 @@
+     if (const auto it = s_textureObjectCaches.find(obj.texObjId); it != s_textureObjectCaches.end()) {
+       auto& entry = it->second;
+       if (entry.handle && entry.texDataVersion == obj.texDataVersion && entry.tlutObjId == tlut.tlutObjId &&
+-          entry.tlutDataVersion == tlut.tlutDataVersion) {
++          entry.tlutDataVersion == tlut.tlutDataVersion
++#if defined(__vita__)
++          && !retry_due(entry)
++#endif
++      ) {
+         entry.lastUsedFrame = s_frameCount;
+         if (auto tlutIt = s_tlutObjectCaches.find(tlut.tlutObjId); tlutIt != s_tlutObjectCaches.end()) {
+           tlutIt->second.lastUsedFrame = s_frameCount;
+@@ -773,6 +818,16 @@
+     if (bind.ref) visit(bind.ref.get(), HolderBound, user);
+   }
+ }
++
++StorageRetryStats storage_retry_stats() noexcept {
++  StorageRetryStats stats{.kept = s_storageKept, .retried = s_storageRetried};
++  for (const auto& [_, entry] : s_textureObjectCaches) {
++    if (entry.retryFrame != 0) {
++      ++stats.waiting;
++    }
++  }
++  return stats;
++}
+ #endif
+ 
+ void set_content_cache_budget_for_testing(uint64_t bytes) noexcept {
+@@ -908,7 +963,21 @@
+     }
+ 
+     obj.mFormat = resolved_format_for_handle(handle);
++#if defined(__vita__)
++    // patches/aurora/0029: a texture without storage that waits in the object cache for its retry
++    // is bound with generation 0, which never matches: the next draw that samples this unit
++    // resolves it again (an object cache hit until its retry frame, then made again).
++    uint64_t generation = s_bindGeneration;
++    if (keep_until_retry(handle)) {
++      const auto it = s_textureObjectCaches.find(obj.texObjId);
++      if (it != s_textureObjectCaches.end() && it->second.retryFrame != 0 && it->second.handle == handle) {
++        generation = 0;
++      }
++    }
++    textureBind = gfx::TextureBind{obj, std::move(handle), generation};
++#else
+     textureBind = gfx::TextureBind{obj, std::move(handle), s_bindGeneration};
++#endif
+   }
+ }
+ } // namespace aurora::gx

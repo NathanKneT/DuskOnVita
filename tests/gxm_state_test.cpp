@@ -80,8 +80,10 @@ static void memory() {
     assert(a.allocate(1000,256,y) && y==1024);
     assert(a.allocate(1000,256,z) && z==2048);
     assert(a.used()==3000 && a.fragments()==3); // 24-byte alignment gaps before y and z, then the tail
+    assert(a.largest()==1048); // the tail, 3048..4096
     uint32_t big=0;assert(!a.allocate(2000,256,big));
     a.release(y,1000);a.release(x,1000);
+    assert(a.largest()==2048); // x, its gap and y coalesced
     assert(a.allocate(2000,256,big) && big==0); // coalesced head
     a.release(big,2000);a.release(z,1000);
     assert(a.used()==0 && a.fragments()==1 && a.peak()==3000);

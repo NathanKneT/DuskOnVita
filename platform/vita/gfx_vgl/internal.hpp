@@ -31,6 +31,9 @@ struct Pipeline {
 struct Texture : aurora::gfx::TextureRef {
     uint32_t gpu = 0;
     bool deferredUpload = false;
+    // The pool had no room for it, even after a relief: drawn as the missing texture until Aurora
+    // makes it again (patches/aurora/0029, textures.cpp storage_missing).
+    bool storageFailed = false;
     // Destination of an EFB copy (or of its palette conversion). Nothing writes it while
     // resolve_pass_into is unsupported: its storage stays as created (zero on GXM).
     bool efbCopy = false;
@@ -61,6 +64,8 @@ TwvVitaVertexLayout gpu_vertex_layout(const Pipeline&) noexcept;
 // texture_memory_frame (GX worker, every frame end) writes them at each area change.
 void texture_memory(const char* tag) noexcept;
 void texture_memory_frame() noexcept;
+// textures.cpp: pool storage for a texture, with a relief when the pool is full; 0 when none.
+uint32_t allocate_storage(uint32_t w,uint32_t h,uint32_t mips) noexcept;
 void geometry_cache_end_frame() noexcept;
 void geometry_cache_clear() noexcept;
 void geometry_cache_report() noexcept;

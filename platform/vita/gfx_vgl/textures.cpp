@@ -22,24 +22,41 @@ bool g_bcTexturesSupported=false;
 namespace twv::vgl {
 static TextureConversionCache conversionCache;
 static bool relieving=false;
+// The first pool relief in each window of ReliefReceiptFrames frames writes the memory receipts
+// (texture_memory_frame opens the next window): what a relief freed, and whether the texture fitted.
+static bool reliefReceiptDue=true;
+constexpr uint32_t ReliefReceiptFrames=300;
 // GXM texture pool full: Aurora drops the textures only its caches still hold (earlier stages:
 // not bound in the last two frames), which frees their pool memory, then the allocation is tried
 // once more (patches/aurora/0010). Without this the pool stayed full of earlier stages' textures.
-template<class Allocate> uint32_t allocate_or_relieve(Allocate allocate) {
+// A texture that still gets no storage is drawn as the missing texture until Aurora makes it again
+// (patches/aurora/0029, storage_missing below).
+template<class Allocate> uint32_t allocate_or_relieve(Allocate allocate,uint32_t w,uint32_t h,uint32_t mips) {
     uint32_t id=allocate();
     if(id)return id;
     relieving=true;
     aurora::gx::texture::release_idle(2);
     relieving=false;
     count("texture_pool_relief");
-    return allocate();
+    id=allocate();
+    if(!id)count("texture_pool_relief_failed");
+    if(reliefReceiptDue) {
+        reliefReceiptDue=false;
+        char tag[64];
+        std::snprintf(tag,sizeof tag,"relief request=%ux%u/%u result=%s",w,h,mips,id?"placed":"failed");
+        texture_memory(tag);
+    }
+    return id;
+}
+uint32_t allocate_storage(uint32_t w,uint32_t h,uint32_t mips) noexcept {
+    return allocate_or_relieve([&]{return twv_vgl_texture(w,h,mips);},w,h,mips);
 }
 Texture::Texture(uint32_t w,uint32_t h,uint32_t mips,uint32_t format,bool deferred)
  :TextureRef({}, {}, {}, wgpu::Extent3D{w,h,1},wgpu::TextureFormat::RGBA8Unorm,mips,format) {
     deferredUpload=deferred;
     if(!deferred) {
-        gpu=allocate_or_relieve([&]{return twv_vgl_texture(w,h,mips);});
-        if(!gpu) count("texture_allocation_failure");
+        gpu=allocate_storage(w,h,mips);
+        if(!gpu) {storageFailed=true;count("texture_allocation_failure");}
     }
 }
 Texture::~Texture() {
@@ -93,17 +110,17 @@ void upload(Texture& texture,aurora::ArrayRef<uint8_t> source) {
     texture.hasArbitraryMips=arbitrary;
     if(!texture.gpu&&optimized&&texture.deferredUpload) {
         texture.gpu=allocate_or_relieve([&]{return twv_vgl_texture_static_rgba(texture.size.width,
-            texture.size.height,texture.mipCount,data,size);});
+            texture.size.height,texture.mipCount,data,size);},texture.size.width,texture.size.height,texture.mipCount);
         if(texture.gpu) {
-            texture.deferredUpload=false;
+            texture.deferredUpload=false;texture.storageFailed=false;
             count("texture_static_direct_upload");count("textures_uploaded");
             count("texture_upload_bytes",uint32_t(required));return;
         }
     }
-    if(!texture.gpu)texture.gpu=allocate_or_relieve([&]{
-        return twv_vgl_texture(texture.size.width,texture.size.height,texture.mipCount);});
+    if(!texture.gpu)texture.gpu=allocate_storage(texture.size.width,texture.size.height,texture.mipCount);
     texture.deferredUpload=false;
-    if(!texture.gpu){count("texture_allocation_failure");return;}
+    if(!texture.gpu){texture.storageFailed=true;count("texture_allocation_failure");return;}
+    texture.storageFailed=false;
     size_t offset=0;
     for(uint32_t level=0;level<texture.mipCount;++level) {
         const uint32_t w=std::max(texture.size.width>>level,1u), h=std::max(texture.size.height>>level,1u);
@@ -151,7 +168,7 @@ void visit(const aurora::gfx::TextureRef* ref,unsigned holder,void* user) {
         if(!c.seen[slot].insert(t).second)continue;
         auto& h=c.holders[slot];
         ++h.textures;h.bytes+=pool_bytes(*t);
-        if(!t->gpu && !t->deferredUpload)++h.noStorage; // its allocation failed: drawn as the missing texture
+        if(!t->gpu && t->storageFailed)++h.noStorage; // its allocation failed: drawn as the missing texture
         if(slot==aurora::gx::texture::HolderCopy)++c.copySizes[{t->size.width,t->size.height}];
     }
 }
@@ -184,6 +201,10 @@ void texture_memory(const char* tag) noexcept {
         n+=std::snprintf(line+n,sizeof line-size_t(n)," %ux%u*%u",size.first,size.second,count);
     }
     twv::vita::telemetryText("texture_copies",line); // the EFB copy textures: width x height * how many
+    const auto retry=aurora::gx::texture::storage_retry_stats();
+    std::snprintf(line,sizeof line,"%s kept=%llu retried=%llu waiting=%llu",tag,(unsigned long long)retry.kept,
+        (unsigned long long)retry.retried,(unsigned long long)retry.waiting);
+    twv::vita::telemetryText("texture_retry",line); // textures without storage, made again later
     uint64_t heap=0,userFree=0,cdramFree=0;
     twv_vgl_memory_now(&heap,&userFree,&cdramFree);
     std::snprintf(line,sizeof line,"%s heap_kib=%llu user_free_kib=%llu cdram_free_kib=%llu",tag,
@@ -192,6 +213,8 @@ void texture_memory(const char* tag) noexcept {
 }
 // GX worker, at each frame end (backend.cpp).
 void texture_memory_frame() noexcept {
+    static uint32_t frames=0;
+    if(++frames%ReliefReceiptFrames==0)reliefReceiptDue=true;
     const uint32_t changes=areaChanges.load(std::memory_order_acquire);
     if(changes!=areaSeen) {
         areaSeen=changes;
@@ -206,6 +229,12 @@ void texture_memory_frame() noexcept {
 // from changed.
 extern "C" void twv_vgl_area_changed(void) {
     twv::vgl::areaChanges.fetch_add(1,std::memory_order_release);
+}
+// patches/aurora/0029: Aurora keeps a texture without storage only until its retry frame (every
+// texture handle on this port is a twv::vgl::Texture).
+bool aurora::gx::texture::storage_missing(const aurora::gfx::TextureRef& ref) noexcept {
+    const auto& texture=static_cast<const twv::vgl::Texture&>(ref);
+    return !texture.gpu && texture.storageFailed;
 }
 namespace aurora::gfx {
 uint64_t calc_texture_size(wgpu::TextureFormat,uint32_t width,uint32_t height,uint32_t mips) noexcept {
@@ -235,8 +264,13 @@ TextureHandle new_static_texture_2d(uint32_t w,uint32_t h,uint32_t mips,u32 fmt,
         } else twv::vgl::count("tlut_upload_failure");
     }
     // Deferred ownership never escapes without initialized storage, including
-    // unsupported formats, truncated sources, and bridge allocation failures.
-    if(deferred&&!texture->gpu)texture->gpu=twv::vgl::allocate_or_relieve([&]{return twv_vgl_texture(w,h,mips);});
+    // unsupported formats and truncated sources. A texture the pool had no room for stays without
+    // storage instead (an empty one would be drawn black for good): Aurora makes it again later
+    // (patches/aurora/0029, storage_missing below).
+    if(deferred&&!texture->gpu&&!texture->storageFailed) {
+        texture->gpu=twv::vgl::allocate_storage(w,h,mips);
+        if(!texture->gpu)texture->storageFailed=true;
+    }
     texture->deferredUpload=false;
     return texture;
 }

@@ -49,24 +49,28 @@ size_t texture_source_size(uint32_t,uint32_t w,uint32_t h,uint32_t m){size_t n=0
 }
 }
 static unsigned zeros=0,directs=0,writes=0;
-static bool bridgeFail=false,enabled=true;
+static bool bridgeFail=false,enabled=true,poolFull=false;
 #define TWV_BUNDLE_TEXTURE_UPLOAD 4u
 int twv_vita_bundle_feature(uint32_t){return enabled;}
 uint32_t twv_vgl_texture_cache_budget(uint32_t){return 2*1024*1024;}
-uint32_t twv_vgl_texture(uint32_t,uint32_t,uint32_t){++zeros;return 11;}
-uint32_t twv_vgl_texture_static_rgba(uint32_t w,uint32_t h,uint32_t m,const void* p,size_t n){assert(twv::vgl::complete_rgba_chain(w,h,m,p,n));++directs;return bridgeFail?0:12;}
+uint32_t twv_vgl_texture(uint32_t,uint32_t,uint32_t){++zeros;return poolFull?0:11;}
+uint32_t twv_vgl_texture_static_rgba(uint32_t w,uint32_t h,uint32_t m,const void* p,size_t n){assert(twv::vgl::complete_rgba_chain(w,h,m,p,n));++directs;return bridgeFail||poolFull?0:12;}
 void twv_vgl_texture_write(uint32_t gpu,uint32_t,uint32_t,uint32_t,const void*){assert(gpu);++writes;}
 namespace twv::vgl {
+// textures.cpp's pool relief (patches/aurora/0010) is outside the extracted functions: one attempt.
+uint32_t allocate_storage(uint32_t w,uint32_t h,uint32_t m){return twv_vgl_texture(w,h,m);}
+template<class Allocate> uint32_t allocate_or_relieve(Allocate allocate,uint32_t,uint32_t,uint32_t){return allocate();}
 struct Texture {
-    uint32_t gpu=0;bool deferredUpload=false,hasArbitraryMips=false,efbCopy=false;std::vector<uint8_t> cpu;
+    uint32_t gpu=0;bool deferredUpload=false,storageFailed=false,hasArbitraryMips=false,efbCopy=false;
+    std::vector<uint8_t> cpu;
     struct {uint32_t width,height;} size;
     uint32_t mipCount,gxFormat;
-    Texture(uint32_t w,uint32_t h,uint32_t m,uint32_t f,bool defer=false):deferredUpload(defer),size{w,h},mipCount(m),gxFormat(f){if(!defer)gpu=twv_vgl_texture(w,h,m);}
+    Texture(uint32_t w,uint32_t h,uint32_t m,uint32_t f,bool defer=false):deferredUpload(defer),size{w,h},mipCount(m),gxFormat(f){
+        if(!defer){gpu=allocate_storage(w,h,m);storageFailed=!gpu;}
+    }
 };
 static TextureConversionCache conversionCache;
 void count(const char*,uint32_t=1){}
-// textures.cpp's pool relief (patches/aurora/0010) is outside the extracted functions: one attempt.
-template<class Allocate> uint32_t allocate_or_relieve(Allocate allocate){return allocate();}
 }
 namespace aurora::gfx {using TextureHandle=std::shared_ptr<twv::vgl::Texture>;}
 #include "texture_upload_functions.inc"
@@ -85,5 +89,12 @@ static void lifecycle_test(){
     auto h=new_static_texture_2d(4,4,3,1,full,false,"");assert(h->gpu==11&&zeros==7&&directs==2&&writes==4);
     enabled=false;bridgeFail=false;
     auto i=new_static_texture_2d(4,4,3,1,full,false,"");assert(i->gpu==11&&zeros==8&&directs==2&&writes==7);
+    // No room in the pool: the texture stays without storage (Aurora makes it again later,
+    // patches/aurora/0029) instead of getting empty storage, which would be drawn black for good.
+    enabled=true;poolFull=true;
+    auto j=new_static_texture_2d(4,4,3,1,full,false,"");
+    assert(!j->gpu&&j->storageFailed&&!j->deferredUpload&&zeros==9&&directs==3&&writes==7);
+    poolFull=false;
+    auto k=new_static_texture_2d(4,4,3,1,full,false,"");assert(k->gpu==12&&!k->storageFailed&&directs==4);
 }
 #endif
