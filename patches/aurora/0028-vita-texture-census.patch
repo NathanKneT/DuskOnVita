@@ -8,14 +8,15 @@ log says what fills the pool. Reads only; nothing changes outside __vita__.
 
 --- a/lib/gx/texture.hpp
 +++ b/lib/gx/texture.hpp
-@@ -49,6 +49,13 @@
+@@ -49,6 +49,14 @@
  // idleFrames frames and the whole content cache, so textures only these caches still hold
  // (earlier stages) are destroyed and their pool memory returns. Bound textures stay.
  void release_idle(uint64_t idleFrames) noexcept;
 +// Memory receipts (Vita): visits every texture handle Aurora keeps, with who keeps it: 0 the
 +// object cache, 1 the content cache, 2 the palette caches (TLUTs and their conversions), 3 the
 +// EFB copy caches, 4 the units bound for the next draw. A handle kept in several places is visited
-+// once for each. Reads only; GX worker thread, between draws.
++// once for each. Reads only; from the thread that uses the caches when they are idle (the frame end,
++// once the GX worker has finished the frame) or on the GX worker itself.
 +constexpr unsigned HolderObject = 0, HolderContent = 1, HolderPalette = 2, HolderCopy = 3, HolderBound = 4,
 +                   HolderCount = 5;
 +void census(void (*visit)(const gfx::TextureRef* texture, unsigned holder, void* user), void* user) noexcept;

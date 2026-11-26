@@ -22,26 +22,37 @@ bool g_bcTexturesSupported=false;
 namespace twv::vgl {
 static TextureConversionCache conversionCache;
 static bool relieving=false;
+// Frames ended (texture_memory_frame, at each frame end once the GX worker has finished the frame),
+// read by the worker's allocations below.
+static std::atomic<uint32_t> framesEnded{0};
 // The first pool relief in each window of ReliefReceiptFrames frames writes the memory receipts
 // (texture_memory_frame opens the next window): what a relief freed, and whether the texture fitted.
-static bool reliefReceiptDue=true;
+static std::atomic<bool> reliefReceiptDue{true};
 constexpr uint32_t ReliefReceiptFrames=300;
 // GXM texture pool full: Aurora drops the textures only its caches still hold (earlier stages:
 // not bound in the last two frames), which frees their pool memory, then the allocation is tried
 // once more (patches/aurora/0010). Without this the pool stayed full of earlier stages' textures.
+// One relief per frame at most: a second one in the same frame would find nothing more to drop (only
+// textures made since, all in use), so a later allocation that does not fit fails at once.
 // A texture that still gets no storage is drawn as the missing texture until Aurora makes it again
 // (patches/aurora/0029, storage_missing below).
 template<class Allocate> uint32_t allocate_or_relieve(Allocate allocate,uint32_t w,uint32_t h,uint32_t mips) {
+    static uint32_t reliefFrame=UINT32_MAX; // GX worker only
     uint32_t id=allocate();
     if(id)return id;
+    const uint32_t frame=framesEnded.load(std::memory_order_relaxed);
+    if(reliefFrame==frame) {
+        count("texture_pool_relief_skipped");
+        return 0;
+    }
+    reliefFrame=frame;
     relieving=true;
     aurora::gx::texture::release_idle(2);
     relieving=false;
     count("texture_pool_relief");
     id=allocate();
     if(!id)count("texture_pool_relief_failed");
-    if(reliefReceiptDue) {
-        reliefReceiptDue=false;
+    if(reliefReceiptDue.exchange(false,std::memory_order_relaxed)) {
         char tag[64];
         std::snprintf(tag,sizeof tag,"relief request=%ux%u/%u result=%s",w,h,mips,id?"placed":"failed");
         texture_memory(tag);
@@ -141,7 +152,8 @@ extern "C" int twv_gxm_texture_pool(TwvGxmTexturePool*) __attribute__((weak));
 extern "C" uint32_t twv_gxm_texture_bytes(uint32_t) __attribute__((weak));
 namespace twv::vgl {
 namespace {
-// Game thread (runtime/area_probe.cpp) -> GX worker: a new area started.
+// runtime/area_probe.cpp (game thread, during the game step) -> texture_memory_frame (the frame
+// end, once the GX worker has finished the frame): a new area started.
 std::atomic<uint32_t> areaChanges{0};
 uint32_t areaSeen=0,settleFrames=0;
 // After a change, one more set of receipts once the new area has been drawn for a while.
@@ -173,8 +185,10 @@ void visit(const aurora::gfx::TextureRef* ref,unsigned holder,void* user) {
     }
 }
 }
-// Three receipts (a line holds 250 characters): the pool, who keeps its textures, and the system's
-// memory. `tag` says when: at an area change, once the new area has settled.
+// Receipts (a line holds 250 characters): the pool, who keeps its textures, and the system's memory.
+// `tag` says when: at an area change, once the new area has settled, at a pool relief. Called where
+// Aurora's caches are used: at the frame end once the GX worker has finished the frame, or on the
+// worker itself during a relief.
 void texture_memory(const char* tag) noexcept {
     char line[256];
     TwvGxmTexturePool pool{};
@@ -213,19 +227,19 @@ void texture_memory(const char* tag) noexcept {
 }
 namespace {
 // A few frames after an area change, when the pool is more than half full, the textures no frame
-// drew since the change are let go: the previous area's, and the content cache's (kept only for a
-// texture loaded again). The new area's textures then go into one free space instead of the holes
-// between the previous ones, which is what had split the pool into 40 to 60 fragments within a few
-// area changes (memory receipts, 26 Nov). Exact: a texture drawn again is made again, the same.
-// The delay lets the GPU finish the frames that drew the previous area, so the memory is free at
-// once. Receipt: texture_release (before -> after).
+// drew in the last AreaReleaseDelay-2 frames are let go: the previous area's, and the content
+// cache's that nothing else holds (kept only for a texture loaded again). The new area's textures
+// then go into one free space instead of the holes between the previous ones, which is what had
+// split the pool into 40 to 60 fragments within a few area changes (memory receipts, 26 Nov). Exact:
+// a texture drawn again is made again, the same. The delay lets the GPU finish the frames that drew
+// the previous area, so the memory is free at once. Receipt: texture_release (before -> after).
 constexpr uint32_t AreaReleaseDelay=8,AreaReleasePercent=50;
 uint32_t releaseFrames=0;
 void release_after_area_change() noexcept {
     TwvGxmTexturePool before{},after{};
     if(!twv_gxm_texture_pool || !twv_gxm_texture_pool(&before) ||
        uint64_t(before.used)*100<=uint64_t(before.size)*AreaReleasePercent)return;
-    // Idle for more than AreaReleaseDelay-2 frames: not drawn since the frame the change was seen.
+    // Idle for more than AreaReleaseDelay-2 frames: not drawn since about the frame the change was seen.
     aurora::gx::texture::release_unused(AreaReleaseDelay-2);
     count("texture_area_release");
     if(!twv_gxm_texture_pool(&after))return;
@@ -236,10 +250,11 @@ void release_after_area_change() noexcept {
     twv::vita::telemetryText("texture_release",line);
 }
 }
-// GX worker, at each frame end (backend.cpp).
+// Every frame end (backend.cpp end_frame), once the GX worker has finished the frame: Aurora's own
+// texture sweep runs at the same point.
 void texture_memory_frame() noexcept {
-    static uint32_t frames=0;
-    if(++frames%ReliefReceiptFrames==0)reliefReceiptDue=true;
+    const uint32_t frames=framesEnded.fetch_add(1,std::memory_order_relaxed)+1;
+    if(frames%ReliefReceiptFrames==0)reliefReceiptDue.store(true,std::memory_order_relaxed);
     const uint32_t changes=areaChanges.load(std::memory_order_acquire);
     if(changes!=areaSeen) {
         areaSeen=changes;
@@ -283,11 +298,14 @@ TextureHandle new_static_texture_2d(uint32_t w,uint32_t h,uint32_t mips,u32 fmt,
             twv::vgl::count("tlut_upload_failure");return texture;
         }
         const auto converted=convert_tlut(fmt,w,data);
-        if(texture->gpu && converted.data.size()==size_t(w)*4) {
-            // Kept on the CPU too: the map screens' pictures are coloured there (map_pass.cpp).
+        if(converted.data.size()==size_t(w)*4) {
+            // Kept on the CPU too: the map screens' pictures are coloured there (map_pass.cpp), which
+            // does not need the TLUT's own storage, so it works even when the pool had no room for it.
             texture->cpu.assign(converted.data.data(),converted.data.data()+converted.data.size());
-            twv_vgl_texture_write(texture->gpu,0,w,1,converted.data.data());
-            twv::vgl::count("tluts_uploaded");
+            if(texture->gpu) {
+                twv_vgl_texture_write(texture->gpu,0,w,1,converted.data.data());
+                twv::vgl::count("tluts_uploaded");
+            } else twv::vgl::count("tlut_upload_failure");
         } else twv::vgl::count("tlut_upload_failure");
     }
     // Deferred ownership never escapes without initialized storage, including
@@ -307,7 +325,7 @@ TextureHandle new_dynamic_texture_2d(uint32_t w,uint32_t h,uint32_t mips,u32 fmt
 // Aurora creates these only for GXCopyTex destinations and their conversions. Nothing writes or
 // samples them while resolve_pass_into is unsupported (a draw that samples a copy is left out,
 // backend.cpp), so they get no pool storage until something writes one: the map screens' palette
-// conversion (map_pass.cpp). They used to take 4 to 6 MiB of the 32 MiB pool for the whole session.
+// conversion (map_pass.cpp). They used to take about 6 MiB of the 32 MiB pool for the whole session.
 namespace {
 TextureHandle new_copy_texture(uint32_t w,uint32_t h,u32 fmt) noexcept {
     auto texture=std::make_shared<twv::vgl::Texture>(w,h,1,fmt,true);

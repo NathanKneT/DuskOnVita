@@ -61,7 +61,8 @@ bool gpu_vertex_supported(const Pipeline&) noexcept;
 void* build_gpu_vertices(const Pipeline&,const aurora::gx::DrawData&,unsigned& pnSlots,bool& culled) noexcept;
 TwvVitaVertexLayout gpu_vertex_layout(const Pipeline&) noexcept;
 // textures.cpp: the texture pool, who keeps its textures, and the system's memory, as receipts;
-// texture_memory_frame (GX worker, every frame end) writes them at each area change.
+// texture_memory_frame (every frame end, once the GX worker has finished the frame) writes them at
+// each area change.
 void texture_memory(const char* tag) noexcept;
 void texture_memory_frame() noexcept;
 // textures.cpp: pool storage for a texture, with a relief when the pool is full; 0 when none.

@@ -201,7 +201,7 @@ Buffered lines are written by a low-priority thread on core 2, and drained at a 
   prepared by the warm-up and compiled in play (`shader_warmup_*`, `gfx_shader_play_*`).
 - Scene probe (performance build): stage, room and whether Link exists, after each FIFO drain.
 - Area changes (every build and receipt mode): `area_change` (stage, room, spawn point, layer), then
-  on the GX worker `texture_pool` (the GXM texture pool: KiB used, its size, the largest free block,
+  at the frame end `texture_pool` (the GXM texture pool: KiB used, its size, the largest free block,
   free fragments, live textures, ranges waiting for the GPU, allocation failures, missing-texture
   binds, the resident arena), `texture_holders` (who keeps the pool's textures: Aurora's object
   cache, content cache, palette caches, EFB copies, the bound units and all of them, each as

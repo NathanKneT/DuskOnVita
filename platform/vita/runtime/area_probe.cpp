@@ -6,12 +6,12 @@
 #include <cstdio>
 #include <cstring>
 
-// gfx_vgl/textures.cpp: the GX worker writes the memory receipts at its next frame end and lets go
-// of the textures no frame drew since (absent in a build without that renderer).
+// gfx_vgl/textures.cpp: the memory receipts at the next frame end, and the textures no frame drew
+// since let go a few frames later (absent in a build without that renderer).
 extern "C" void twv_vgl_area_changed(void) __attribute__((weak));
 
 // A new place the game started from (stage, room, spawn point, layer) is an area change: one
-// receipt here, then the texture pool's on the GX worker (texture_pool, texture_holders, ...).
+// receipt here, then the texture pool's at the frame end (texture_pool, texture_holders, ...).
 extern "C" void twv_vita_area_probe(unsigned frame) {
     static char lastStage[8] = {};
     static int lastRoom = -1000, lastPoint = -1000, lastLayer = -1000;

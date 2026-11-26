@@ -5,8 +5,9 @@ the previous area's textures for up to ObjectCacheIdleFrames (600) frames and th
 MiB of textures no longer drawn; the new area's textures went into the holes between them, and once
 those went too the pool was split into 40 to 60 free fragments, its largest free block down from
 22 to 8 MiB with 17 MiB free. release_unused(idleFrames), called by the platform a few frames after
-an area change when the pool is more than half full (platform/vita/gfx_vgl/textures.cpp), drops the
-object-cache entries not bound in the last idleFrames frames, then the content-cache entries no one
+an area change when the pool is more than half full (platform/vita/gfx_vgl/textures.cpp), runs the
+object cache sweep with that idle limit (the texture objects, the TLUTs and their palette
+conversions not bound in the last idleFrames frames), then drops the content-cache entries no one
 else holds. A texture still in use keeps its content-cache entry (release_idle, 0010, clears them
 all), so another texture object with the same content still shares it. A texture drawn again is made
 again from the same data: the picture is unchanged. Nothing changes outside __vita__.
@@ -27,7 +28,7 @@ again from the same data: the picture is unchanged. Nothing changes outside __vi
  // EFB copy caches, 4 the units bound for the next draw. A handle kept in several places is visited
 --- a/lib/gx/texture.cpp
 +++ b/lib/gx/texture.cpp
-@@ -795,6 +795,24 @@
+@@ -807,6 +807,24 @@
    s_stats.contentCacheEntries = 0;
  }
  
