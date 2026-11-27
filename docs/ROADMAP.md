@@ -6,13 +6,18 @@ and complain about the most. One rule for everything here: the game has to behav
 original. Anything that changes the picture, or how random events roll, is a setting, and the
 default stays faithful.
 
-## Done on 26-27 Nov 2026, version 0.9.1
+## Done on 26-28 Nov 2026, version 0.9.1
 
 - Areas drawn plain grey after a while in one session, until the game was restarted (a player's
-  report on 0.9.0). Found on the console: the Vita's shader compiler broke after some minutes of
-  play (it needs 16-byte aligned memory and got 8) and every later shader failed. It now has a heap
-  of its own, is reloaded when that heap runs low or when it fails, and a draw whose shader failed is
-  asked for again. Checked in scripted sessions on a PS Vita 1000, at the same frame rates as 0.9.0.
+  report on 0.9.0). Found on the console: the game leaked kernel semaphores, hundreds at every area
+  change, through the tables behind its mutexes, conditions and message queues (`dusk/OSMutex.cpp`,
+  `dusk/stubs.cpp`), which kept an entry for every heap and file that ever existed. Around the 24th
+  area change the process could make no more kernel objects, the shader compiler failed, and every
+  later shader with it. Now an entry goes when the heap or file that held it goes (patch
+  `dusklight/0079`), found in a sorted index, its objects kept for reuse; the log writes the tables'
+  size at every area change. A shader the compiler really fails on is not compiled again in the
+  session, and the compiler is no longer reloaded after such a failure. The compiler keeps 0.9.0's
+  allocator.
 - The GPU texture pool no longer fills up with textures nothing draws, and a texture that finds no
   room gets its picture as soon as there is room again (checked on the console with the pool cut to
   12 MiB: 41 area changes, no texture without room).
@@ -35,11 +40,21 @@ default stays faithful.
   core 3 to applications (`0x80028025`, an illegal CPU affinity mask) unless the CapUnlocker kernel
   plugin is installed. Moving the submission or the sound there is for players with that plugin.
 - **vitaGL updated** (59 commits past the pinned one; the fallback renderer only).
-- **The shader compiler's recovery, the rare cases** found in review: a module whose stop ran but
-  whose unload failed is kept in use; repeated unload failures use up the 64 heap reloads and then
-  turn the compiler off; past both caps a stage that runs short is retried with back-off for the
-  rest of the session; the 12 MiB heap could be made at the first compile instead of at start; the
-  cost of reading the heap's statistics after every compile is to be timed on the console.
+- **The rest of the kernel-object leak.** Two more tables behind the game's threads
+  (`GetQueueCvMap`, `GetThreadDataMap` in Dusklight's `OSThread.cpp`) still keep entries that are
+  never released, except a joined thread's join queue; they grow far more slowly (the log counts
+  them at every area change). Objects in memory from `fallback_alloc` (malloc when a game heap is
+  full) are not covered either. The longer-term fix is the design without such tables: the
+  GameCube's own mutex, condition and message algorithms under one lock, with sleeping and waking
+  threads (as SwitchWaker's OS layer does), so no host object stands for a guest one.
+- **The cost of each draw.** About 51 µs per draw on the GPU path, measured by the WakeOnVita work
+  on a renderer copied from this one; it is measuring this port's start-up switches one by one and
+  keeps a list of the generic changes that would come back here, each with its measured gain.
+- **The shader compiler's own heap, a test option** (`--vita-shader-compiler-heap=MIB`): at 12 MiB
+  it made every compile 3 to 6 times slower on the console (27-28 Nov), so it stays off. If it is
+  ever used again: a module whose stop ran but whose unload failed is kept in use, repeated unload
+  failures use up the heap reloads, and past both caps a stage that runs short is retried with
+  back-off for the rest of the session.
 - **Settings in a test sequence:** a `sequence.txt` run ignores `vita_settings.json` at start, but a
   change made on the settings page during that run then saves the file from the defaults, losing the
   player's own settings. The page should not save in a sequence run.

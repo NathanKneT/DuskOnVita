@@ -15,7 +15,7 @@ Vita side of things: a renderer that turns Aurora's GX commands into GXM (or
 [vitaGL](https://github.com/Rinnegatamante/vitaGL)), audio, input, memory, a lot of logging, and a
 small stack of patches on top of the pinned upstreams.
 
-## Where it's at (27 Nov 2026, version 0.9.1)
+## Where it's at (28 Nov 2026, version 0.9.1)
 
 - **You can install it and play, but it's not comfy yet.** On my PS Vita 1000 it boots from your
   disc image to the title screen, a new game starts, the opening in Ordon plays, and saving works.
@@ -23,10 +23,11 @@ small stack of patches on top of the pinned upstreams.
   the original runs at 30. The villages are the slowest: Ordon 14 to 16 FPS and about 10 when you
   stand in the middle and look across the whole village, Kakariko 18 to 19. The game keeps its
   normal speed down to 15 FPS; below that, everything slows down with it.
-- **New in 0.9.1 (27 Nov):** the grey areas some players got after a while are fixed. The shader
-  compiler the game loads from the Vita stopped working after some minutes of play, and every area
-  entered after that lost what needed a new shader; it now has memory of its own and is reloaded if
-  it fails. The GPU texture memory no longer fills up over area changes either.
+- **New in 0.9.1 (28 Nov):** the grey areas some players got after a while are fixed. The game
+  leaked a few hundred of the console's kernel objects at every area change; around the 24th change
+  there were none left, the shader compiler the game loads from the Vita failed, and every area
+  entered after that lost what needed a new shader. The leak is closed, and the GPU texture memory
+  no longer fills up over area changes either.
 - **New on 14 Nov:** the map screens draw their map (the dungeon map with its rooms and doors, the
   field map with its terrain and zoom; the minimap in play is still off), and a crash at area
   changes is fixed (the game could stop when entering an area or restarting after a fall).
@@ -290,6 +291,8 @@ port's own to `ux0:data/twilight-vita/vita_settings.json`.
 - The first visit to an area stalls while its shaders compile, about 0.4 s for each new one on the
   console (32 of them, 14 s in all, on a first visit to four areas of Hyrule Field); later visits
   don't. No prepared shader set ships with a release.
+- If the shader compiler still fails on a shader, that shader is not compiled again until the game
+  restarts, so what needs it stays undrawn; the log (`runtime.jsonl`) says which and why.
 - A button with nothing on it is faded on the HUD, as in the original, and is hard to see on a
   bright background.
 - Not tested: dungeons beyond loading them, the story past Ordon, a full playthrough, sleep and
