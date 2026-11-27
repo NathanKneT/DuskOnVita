@@ -637,6 +637,10 @@ ${CXX:-g++} -std=c++20 -O1 -g -Wall -Wextra -Werror -fsanitize=address,undefined
 ${CXX:-g++} -std=c++20 -O1 -g -Wall -Wextra -Werror -fsanitize=address,undefined \
   -I "$repo/platform/vita" "$repo/tests/gxm_timing_test.cpp" -o "$out/gxm_timing_test"
 "$out/gxm_timing_test"
+# Shader compiler recovery: compile verdicts, the reload cap and forced reloads, the program retry back-off.
+${CXX:-g++} -std=c++20 -O1 -g -Wall -Wextra -Werror -fsanitize=address,undefined \
+  -I "$repo/platform/vita" "$repo/tests/shader_recovery_test.cpp" -o "$out/shader_recovery_test"
+"$out/shader_recovery_test"
 # Vita fixed game ticks (patches/dusklight/0015) on the pinned game clock and Aurora's clock.
 mkdir -p "$out/clock/src/dusk" "$out/clock/src/m_Do"
 cp "$repo/external/dusklight/src/dusk/game_clock.cpp" "$repo/external/dusklight/src/dusk/game_clock.h" "$out/clock/src/dusk/"
