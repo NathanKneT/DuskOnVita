@@ -248,11 +248,23 @@ SceShaccCgSourceFile compileSource{};
 SceShaccCgSourceFile* open_source(const char*,const SceShaccCgSourceLocation*,const SceShaccCgCompileOptions*,const char**) {
     return &compileSource;
 }
-// What the compiler holds between compiles (malloc'd through these callbacks, usable sizes).
+// What the compiler holds between compiles (allocated through these callbacks, usable sizes).
+// 16-byte aligned, sizes rounded up to 16: newlib's malloc aligns to 8, and TuizaVita's console
+// builds crashed inside libshacccg right after an allocation (16-byte NEON accesses) until they
+// used memalign(16). Console, 27 Nov: the first compile of a session failed ("fatal internal
+// error") after 6.6 minutes of play from the GXP cache, while a fresh launch compiled the same
+// stages: a young heap may hand out 16-aligned blocks by chance, an old one does not (and Vita3K
+// does not fault on aligned NEON accesses). A NULL is counted (gxm_compiler_alloc_failures). Each
+// compile logs its allocations and how many were not 16-aligned (0).
 uint64_t compilerLiveBytes=0,compilerPeakBytes=0,compilerReleasedBytes=0;
+uint64_t compilerAllocFailures=0,compilerUnalignedAllocs=0;
+uint32_t compileAllocs=0,compileUnalignedAllocs=0; // in the compile running now
 void* compiler_malloc(unsigned int size) {
-    void* p=std::malloc(size);
-    if(p){compilerLiveBytes+=malloc_usable_size(p);if(compilerLiveBytes>compilerPeakBytes)compilerPeakBytes=compilerLiveBytes;}
+    void* p=size<=UINT32_MAX-15?memalign(16,(size+15u)&~15u):nullptr;
+    if(!p){++compilerAllocFailures;return nullptr;}
+    ++compileAllocs;
+    if(reinterpret_cast<uintptr_t>(p)&15u){++compileUnalignedAllocs;++compilerUnalignedAllocs;}
+    compilerLiveBytes+=malloc_usable_size(p);if(compilerLiveBytes>compilerPeakBytes)compilerPeakBytes=compilerLiveBytes;
     return p;
 }
 void compiler_free(void* p) {
@@ -299,7 +311,16 @@ std::vector<unsigned char> compile_gxp(uint32_t stage,const char* source) {
     SceShaccCgCallbackList callbacks;
     sceShaccCgInitializeCallbackList(&callbacks,SCE_SHACCCG_TRIVIAL);
     callbacks.openFile=open_source;
+    compileAllocs=0;compileUnalignedAllocs=0;
+    const uint64_t allocFailuresBefore=compilerAllocFailures;
     const SceShaccCgCompileOutput* out=sceShaccCgCompileProgram(&options,&callbacks,0);
+    {   // Allocator sanity check, once per compile (compiles are rare: hundreds of ms each).
+        char text[96];
+        std::snprintf(text,sizeof text,"%s: %u allocations, %u not 16-byte aligned, %u NULL",
+                      stage==StageVertex?"vertex":"fragment",unsigned(compileAllocs),unsigned(compileUnalignedAllocs),
+                      unsigned(compilerAllocFailures-allocFailuresBefore));
+        twv::vita::telemetryText("shader_compiler_allocs",text);
+    }
     std::vector<unsigned char> blob;
     if(out) {
         for(int i=0;i<out->diagnosticCount;++i)if(out->diagnostics[i].level==SCE_SHACCCG_DIAGNOSTIC_LEVEL_ERROR) {
@@ -1189,6 +1210,8 @@ void gxm_report() {
     twv::vita::telemetryEvent("gxm_compiler_live_bytes",compilerLiveBytes);
     twv::vita::telemetryEvent("gxm_compiler_peak_bytes",compilerPeakBytes);
     twv::vita::telemetryEvent("gxm_compiler_released_bytes",compilerReleasedBytes);
+    twv::vita::telemetryEvent("gxm_compiler_alloc_failures",compilerAllocFailures);
+    twv::vita::telemetryEvent("gxm_compiler_unaligned_allocs",compilerUnalignedAllocs);
     twv::vita::telemetryEvent("gxm_vertex_programs",vertexVariants);
     twv::vita::telemetryEvent("gxm_fragment_programs",fragmentVariants);
     twv::vita::telemetryEvent("gxm_generic_attribute_programs",genericAttributeVariants);
