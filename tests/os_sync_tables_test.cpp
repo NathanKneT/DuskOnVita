@@ -1,8 +1,9 @@
 // Dusklight's OS side tables (src/dusk/OSMutex.cpp, src/dusk/stubs.cpp) with patch
 // dusklight/0079: OSForgetSyncObjects erases the entries whose guest object lies in [begin, end)
 // and nothing else, OSCountSyncObjects counts the live ones, an erased object gets a new entry on
-// its next use, and erasing ranges on one thread never touches an entry another thread is using
-// (run under AddressSanitizer). With patch 0080 (src/dusk/OSThread.cpp): OSCountThreadObjects
+// its next use (with an erased entry's object from the pool, up to 256 kept per table), the test
+// switch's count and off modes, and erasing ranges on one thread never touches an entry another
+// thread is using (run under AddressSanitizer). With patch 0080 (src/dusk/OSThread.cpp): OSCountThreadObjects
 // counts the thread tables, and OSJoinThread erases a joined thread's join queue, never a detached
 // thread's. The functions are the patched files' own, extracted by tools/host_tests.sh into
 // os_sync_tables.inc and os_thread_tables.inc; the guest types are stand-ins of the game's sizes.
@@ -230,9 +231,72 @@ size_t erase_range(std::set<uintptr_t>& keys, uintptr_t lo, uintptr_t hi) {
     keys.erase(first, last);
     return n;
 }
+// OSTakeSyncForgetStats's values, in its order.
+struct Forget {unsigned mode, calls, skipped, erased, hits, misses, destroyed, us, destroyUs;};
+Forget take() {
+    unsigned v[9] = {};
+    OSTakeSyncForgetStats(v, 9);
+    return {v[0], v[1], v[2], v[3], v[4], v[5], v[6], v[7], v[8]};
+}
+
+// The pools: an erased entry's object goes to its table's pool and comes back for the next new
+// entry (a hit), the pool keeps 256 and destroys the rest (counted), and each kind has its own.
+// The modes: count finds and counts without erasing, off does nothing but count the call, and an
+// unknown mode is refused.
+void pools() {
+    GetMutexPool().free.clear();GetCondPool().free.clear();GetMsgQueuePool().free.clear();
+    take();
+    const Counts base = counts();
+    static OSMutex first[10], second[10], many[300];
+    std::set<PCMutexData*> objects;
+    for (auto& m : first) objects.insert(&GetMutexData(&m));
+    Forget f = take();
+    assert(f.misses == 10 && f.hits == 0);
+    OSForgetSyncObjects(first, first + 10);
+    f = take();
+    assert(f.erased == 10 && f.destroyed == 0 && GetMutexPool().free.size() == 10 && counts().mutexes == base.mutexes);
+    for (auto& m : second) {
+        PCMutexData& data = GetMutexData(&m);
+        assert(objects.count(&data)); // one of the erased ones, as good as new
+        data.nativeMutex.lock();data.nativeMutex.lock();data.nativeMutex.unlock();data.nativeMutex.unlock();
+    }
+    f = take();
+    assert(f.hits == 10 && f.misses == 0 && GetMutexPool().free.empty());
+    // Past 256 the rest is destroyed, after the lock.
+    for (auto& m : many) GetMutexData(&m);
+    OSForgetSyncObjects(many, many + 300);
+    f = take();
+    assert(f.misses == 300 && f.erased == 300 && f.destroyed == 300 - 256 && GetMutexPool().free.size() == 256);
+    // Conds and queues: their own pools.
+    static OSCond cond, cond2;static OSMessageQueue queue, queue2;
+    PCCondData* condData = &GetCondData(&cond);
+    PCMessageQueueData* queueData = &GetMsgQueueData(&queue);
+    OSForgetSyncObjects(&cond, &cond + 1);OSForgetSyncObjects(&queue, &queue + 1);
+    assert(GetCondPool().free.size() == 1 && GetMsgQueuePool().free.size() == 1 && GetMutexPool().free.size() == 256);
+    assert(&GetCondData(&cond2) == condData && &GetMsgQueueData(&queue2) == queueData);
+    // count: found and counted, nothing erased or pooled; off: the call counted, nothing else.
+    take();
+    assert(OSSetSyncForgetMode(1) == 1);
+    OSForgetSyncObjects(second, second + 10);
+    f = take();
+    assert(f.mode == 1 && f.calls == 1 && f.erased == 10 && f.destroyed == 0 && counts().mutexes == base.mutexes + 10);
+    assert(GetMutexPool().free.size() == 256);
+    assert(OSSetSyncForgetMode(2) == 1);
+    OSForgetSyncObjects(second, second + 10);
+    f = take();
+    assert(f.mode == 2 && f.calls == 1 && f.erased == 0 && f.skipped == 0 && counts().mutexes == base.mutexes + 10);
+    assert(OSSetSyncForgetMode(3) == 0 && OSSetSyncForgetMode(-1) == 0 && take().mode == 2);
+    assert(OSSetSyncForgetMode(0) == 1);
+    OSForgetSyncObjects(second, second + 10);
+    OSForgetSyncObjects(&cond2, &cond2 + 1);OSForgetSyncObjects(&queue2, &queue2 + 1);
+    f = take();
+    assert(f.mode == 0 && f.erased == 12 && f.destroyed == 10); // the mutex pool was full
+    const Counts c = counts();
+    assert(c.mutexes == base.mutexes && c.conds == base.conds && c.queues == base.queues);
+}
+
 void index_and_cost() {
-    unsigned calls = 0, skipped = 0, erased = 0, us = 0;
-    OSTakeSyncForgetStats(&calls, &skipped, &erased, &us); // from zero
+    take(); // from zero
     const Counts base = counts();
     const uintptr_t arena = uintptr_t(0x81000000u);
     std::set<uintptr_t> mutexes, queues;
@@ -249,10 +313,11 @@ void index_and_cost() {
     // Below and above every key: no lock taken.
     OSForgetSyncObjects(reinterpret_cast<const void*>(arena - 4096), reinterpret_cast<const void*>(arena));
     OSForgetSyncObjects(reinterpret_cast<const void*>(arena + (65u << 20)), reinterpret_cast<const void*>(arena + (66u << 20)));
-    OSTakeSyncForgetStats(&calls, &skipped, &erased, &us);
-    assert(calls == 202 && skipped >= 2 && erased == expected && expected > 0);
-    OSTakeSyncForgetStats(&calls, &skipped, &erased, &us);
-    assert(calls == 0 && skipped == 0 && erased == 0 && us == 0); // taken: reset
+    Forget f = take();
+    assert(f.calls == 202 && f.skipped >= 2 && f.erased == expected && expected > 0 && f.mode == 0);
+    assert(f.hits + f.misses == 650 + 57); // fill's new entries
+    f = take();
+    assert(f.calls == 0 && f.skipped == 0 && f.erased == 0 && f.us == 0 && f.hits == 0 && f.destroyed == 0); // reset
     // The cost, back at 650 and 57.
     fill(mutexes, queues, arena);
     uintptr_t gapLo = 0, gapHi = 0; // a gap between two mutex keys with no queue in it
@@ -273,7 +338,7 @@ void index_and_cost() {
                 "%.0f ns skipped by the bounds, %.0f ns the first version's walk\n",
                 mutexes.size(), queues.size(), indexed, rejected, walked);
     OSForgetSyncObjects(reinterpret_cast<const void*>(arena), reinterpret_cast<const void*>(arena + (65u << 20)));
-    OSTakeSyncForgetStats(&calls, &skipped, &erased, &us);
+    take();
     const Counts c = counts();
     assert(c.mutexes == base.mutexes && c.queues == base.queues);
 }
@@ -292,11 +357,13 @@ int main() {
     ranges();
     threads();
     thread_tables();
+    pools();
     index_and_cost();
     clears();
     std::puts("os_sync_tables_test: OSForgetSyncObjects erases [begin, end) and nothing else (objects, heaps, "
-              "JKRDvdFile, 200 random ranges at the console's sizes), counts, forget counters, new entries after "
-              "an erase, erases beside a thread in use, thread tables counted and a joined thread's join queue "
-              "erased (not a detached one's), clears passed");
+              "JKRDvdFile, 200 random ranges at the console's sizes), counts, forget counters, pooled objects "
+              "reused and the rest destroyed past 256, count and off modes, new entries after an erase, erases "
+              "beside a thread in use, thread tables counted and a joined thread's join queue erased (not a "
+              "detached one's), clears passed");
     return 0;
 }

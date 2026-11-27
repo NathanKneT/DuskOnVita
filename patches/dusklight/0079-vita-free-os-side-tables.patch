@@ -26,10 +26,17 @@ that address gets a new entry on first use, as before. Nothing changes outside T
 
 Cost: it runs at every heap destroy and freeAll, so each table keeps its keys sorted beside the map
 (src/dusk/os_side_table.hpp): a table whose lowest and highest key cannot meet the range is skipped
-without its lock, the others are searched by binary search, O(log n + k). The first version walked
-every node of the three maps (about 600 on the console) and made the game 2 to 3 times slower
-(rc4, 28 Nov). OSTakeSyncForgetStats gives the calls, the calls skipped, the entries erased and the
-time spent since its last call, for a receipt.
+without its lock, the others are searched by binary search, O(log n + k). The host objects of
+erased entries go to a pool per table (256 each) and are given to the next new entries, so that
+heaps, files and commands made again at every area load do not make and delete kernel objects each
+time, as they did not before this patch (an entry at a reused address was reused); what the pool
+cannot keep is destroyed after the table's lock is released. The first version walked every node
+of the three maps (about 600) under their locks and destroyed there; rc4, which did, ran 2 to 3
+times slower on the console (28 Nov), for a cause not yet measured. To measure it:
+OSTakeSyncForgetStats (calls, calls skipped, entries erased, pool hits and misses, objects
+destroyed, time spent and time in destroys, for a receipt), and OSSetSyncForgetMode for a test
+switch: on (the default), count (the entries found and counted, none erased: the tables grow as
+before), or off (nothing done).
 
 --- a/src/dusk/OSMutex.cpp
 +++ b/src/dusk/OSMutex.cpp
@@ -43,15 +50,20 @@ time spent since its last call, for a receipt.
  
  // ============================================================================
  // Side-table: native mutex per OSMutex
-@@ -31,12 +34,22 @@
+@@ -31,13 +34,30 @@
      static std::unordered_map<OSMutex*, std::unique_ptr<PCMutexData>> map;
      return map;
  }
 +#if TARGET_VITA
-+// Vita (patches/dusklight/0079): the map's keys, sorted (os_side_table.hpp).
++// Vita (patches/dusklight/0079): the map's keys, sorted, and the objects of erased entries kept
++// for new ones (os_side_table.hpp).
 +static dusk::os::KeyIndex& GetMutexIndex() {
 +    static dusk::os::KeyIndex index;
 +    return index;
++}
++static dusk::os::Pool<PCMutexData>& GetMutexPool() {
++    static dusk::os::Pool<PCMutexData> pool;
++    return pool;
 +}
 +#endif
  
@@ -62,11 +74,14 @@ time spent since its last call, for a receipt.
      if (it == map.end()) {
 +#if TARGET_VITA
 +        GetMutexIndex().add(reinterpret_cast<uintptr_t>(mutex));
-+#endif
++        auto result = map.emplace(mutex, GetMutexPool().take());
++#else
          auto result = map.emplace(mutex, std::make_unique<PCMutexData>());
++#endif
          return *result.first->second;
      }
-@@ -60,12 +73,21 @@
+     return *it->second;
+@@ -60,13 +80,28 @@
      static std::unordered_map<OSCond*, std::unique_ptr<PCCondData>> map;
      return map;
  }
@@ -74,6 +89,10 @@ time spent since its last call, for a receipt.
 +static dusk::os::KeyIndex& GetCondIndex() {
 +    static dusk::os::KeyIndex index;
 +    return index;
++}
++static dusk::os::Pool<PCCondData>& GetCondPool() {
++    static dusk::os::Pool<PCCondData> pool;
++    return pool;
 +}
 +#endif
  
@@ -84,11 +103,14 @@ time spent since its last call, for a receipt.
      if (it == map.end()) {
 +#if TARGET_VITA
 +        GetCondIndex().add(reinterpret_cast<uintptr_t>(cond));
-+#endif
++        auto result = map.emplace(cond, GetCondPool().take());
++#else
          auto result = map.emplace(cond, std::make_unique<PCCondData>());
++#endif
          return *result.first->second;
      }
-@@ -79,7 +101,51 @@
+     return *it->second;
+@@ -79,7 +114,58 @@
          pair.second->cv.notify_all();
      }
      map.clear();
@@ -106,24 +128,31 @@ time spent since its last call, for a receipt.
 +// in the range are dead, so no thread is inside OSLockMutex, OSWaitCond or the like on one of them
 +// and nobody holds a PCMutexData& to it; entries outside the range are untouched (their
 +// PCMutexData does not move: the maps hold unique_ptrs). A guest object made again at a released
-+// address gets a new entry from GetMutexData or GetCondData, as on first use. Each table is skipped
-+// without its lock when its bounds cannot meet the range, else searched in its sorted index:
-+// O(log n + k) (a walk of every node, about 600 on the console, made the game 2 to 3 times slower).
-+// Returns the number of entries erased.
++// address gets a new entry from GetMutexData or GetCondData, as on first use, with an object from
++// the pool when it has one. Each table is skipped without its lock when its bounds cannot meet the
++// range, else searched in its sorted index, O(log n + k); the objects the pools cannot keep are
++// destroyed after the locks are released. countOnly (--vita-os-forget=count, a test switch): the
++// entries are found and counted, not erased. Returns the number of entries erased (or found).
 +bool MutexCondMayHold(uintptr_t begin, uintptr_t end) {
 +    return GetMutexIndex().may_hold(begin, end) || GetCondIndex().may_hold(begin, end);
 +}
 +
-+unsigned ForgetMutexCondRange(uintptr_t begin, uintptr_t end) {
++unsigned ForgetMutexCondRange(uintptr_t begin, uintptr_t end, bool countOnly) {
 +    unsigned erased = 0;
++    std::vector<std::unique_ptr<PCMutexData>> deadMutexes;
++    std::vector<std::unique_ptr<PCCondData>> deadConds;
 +    if (GetMutexIndex().may_hold(begin, end)) {
 +        std::lock_guard<std::mutex> lock(GetMutexMapMutex());
-+        erased += GetMutexIndex().forget(GetMutexMap(), begin, end);
++        erased += countOnly ? GetMutexIndex().count(begin, end) :
++                              GetMutexIndex().forget(GetMutexMap(), begin, end, GetMutexPool(), deadMutexes);
 +    }
 +    if (GetCondIndex().may_hold(begin, end)) {
 +        std::lock_guard<std::mutex> lock(GetCondMapMutex());
-+        erased += GetCondIndex().forget(GetCondMap(), begin, end);
++        erased += countOnly ? GetCondIndex().count(begin, end) :
++                              GetCondIndex().forget(GetCondMap(), begin, end, GetCondPool(), deadConds);
 +    }
++    dusk::os::destroy(deadMutexes);
++    dusk::os::destroy(deadConds);
 +    return erased;
 +}
 +
@@ -142,27 +171,33 @@ time spent since its last call, for a receipt.
  // C API functions
 --- a/src/dusk/stubs.cpp
 +++ b/src/dusk/stubs.cpp
-@@ -9,6 +9,11 @@
+@@ -9,6 +9,12 @@
  #include <memory>
  #include <mutex>
  #include <unordered_map>
 +#if TARGET_VITA
 +#include <atomic>
 +#include <chrono>
++#include <vector>
 +#include "dusk/os_side_table.hpp"
 +#endif
  
  #ifndef _WIN32
  #include <sys/time.h>
-@@ -69,12 +74,22 @@
+@@ -69,13 +75,30 @@
      static std::unordered_map<OSMessageQueue*, std::unique_ptr<PCMessageQueueData>> map;
      return map;
  }
 +#if TARGET_VITA
-+// Vita (patches/dusklight/0079): the map's keys, sorted (os_side_table.hpp).
++// Vita (patches/dusklight/0079): the map's keys, sorted, and the objects of erased entries kept
++// for new ones (os_side_table.hpp).
 +static dusk::os::KeyIndex& GetMsgQueueIndex() {
 +    static dusk::os::KeyIndex index;
 +    return index;
++}
++static dusk::os::Pool<PCMessageQueueData>& GetMsgQueuePool() {
++    static dusk::os::Pool<PCMessageQueueData> pool;
++    return pool;
 +}
 +#endif
  
@@ -173,11 +208,14 @@ time spent since its last call, for a receipt.
      if (it == map.end()) {
 +#if TARGET_VITA
 +        GetMsgQueueIndex().add(reinterpret_cast<uintptr_t>(mq));
-+#endif
++        auto result = map.emplace(mq, GetMsgQueuePool().take());
++#else
          auto result = map.emplace(mq, std::make_unique<PCMessageQueueData>());
++#endif
          return *result.first->second;
      }
-@@ -89,7 +104,86 @@
+     return *it->second;
+@@ -89,8 +112,116 @@
          value->cvSend.notify_all();
      }
      map.clear();
@@ -199,86 +237,185 @@ time spent since its last call, for a receipt.
 +// reference to the entry after the lookup). The messages themselves live in the guest queue, not
 +// here, so nothing is lost; an object made again at a released address gets a new entry.
 +//
-+// Cost: it runs at every heap destroy and freeAll (Link's animation heaps at each animation load), so a
-+// table whose bounds cannot meet the range is skipped without its lock, and the others are searched
-+// in their sorted index, O(log n + k). The first version walked every node of the three maps (about
-+// 600 on the console) and made the game 2 to 3 times slower. The tables keep their own locks:
-+// OSLockMutex and OSUnlockMutex look the mutex table up at every heap allocation, on several
-+// threads, and one lock shared with the queue and cond tables would only add contention there.
++// Cost: it runs at every heap destroy and freeAll (Link's animation heaps at each animation load).
++// A table whose bounds cannot meet the range is skipped without its lock, the others are searched
++// in their sorted index, O(log n + k), and the objects of erased entries go to a pool for the next
++// new entries, so that they are not made and deleted again (kernel objects, a system call each);
++// what the pool cannot keep is destroyed after the lock is released, since every thread's
++// OSLockMutex waits on the mutex table's lock. The first version walked every node of the three
++// maps (about 600 on the console) under their locks and destroyed under them; rc4, which did, ran
++// 2 to 3 times slower on the console, for a cause not yet measured: os_sync_forget and the test
++// switch --vita-os-forget (OSSetSyncForgetMode) are there to measure it. The tables keep their own
++// locks: OSLockMutex and OSUnlockMutex look the mutex table up at every heap allocation, on
++// several threads, and one lock shared with the queue and cond tables would only add contention.
 +bool MutexCondMayHold(uintptr_t begin, uintptr_t end);
-+unsigned ForgetMutexCondRange(uintptr_t begin, uintptr_t end);
++unsigned ForgetMutexCondRange(uintptr_t begin, uintptr_t end, bool countOnly);
 +void CountMutexCondEntries(unsigned* mutexes, unsigned* conds);
 +
 +namespace {
-+// What OSForgetSyncObjects cost since the last OSTakeSyncForgetStats: calls, calls skipped without a
-+// lock, entries erased, and the time spent in the others (steady_clock).
-+struct ForgetStats {
-+    std::atomic<uint32_t> calls{0}, skipped{0}, erased{0};
-+    std::atomic<uint64_t> ns{0};
-+};
-+ForgetStats& GetForgetStats() {
-+    static ForgetStats stats;
-+    return stats;
-+}
++// --vita-os-forget (twilight-vita: main_vita.cpp, test only): on (the default) erases; count finds
++// the entries and counts them but erases nothing (the tables then grow as before this patch); off
++// returns at once, counting the call only.
++enum ForgetMode { ForgetOn = 0, ForgetCount = 1, ForgetOff = 2 };
++std::atomic<int> sForgetMode{ForgetOn};
 +}  // namespace
++
++extern "C" int OSSetSyncForgetMode(int mode) {
++    if (mode < ForgetOn || mode > ForgetOff) {
++        return 0;
++    }
++    sForgetMode.store(mode, std::memory_order_relaxed);
++    return 1;
++}
 +
 +extern "C" void OSForgetSyncObjects(const void* begin, const void* end) {
 +    const uintptr_t lo = reinterpret_cast<uintptr_t>(begin), hi = reinterpret_cast<uintptr_t>(end);
-+    ForgetStats& stats = GetForgetStats();
++    dusk::os::ForgetStats& stats = dusk::os::forget_stats();
 +    stats.calls.fetch_add(1, std::memory_order_relaxed);
++    const int mode = sForgetMode.load(std::memory_order_relaxed);
++    if (mode == ForgetOff) {
++        return;
++    }
 +    const bool queues = GetMsgQueueIndex().may_hold(lo, hi);
 +    if (!queues && !MutexCondMayHold(lo, hi)) {
 +        stats.skipped.fetch_add(1, std::memory_order_relaxed);
 +        return;
 +    }
 +    const auto start = std::chrono::steady_clock::now();
-+    unsigned erased = ForgetMutexCondRange(lo, hi);
++    const bool countOnly = mode == ForgetCount;
++    unsigned erased = ForgetMutexCondRange(lo, hi, countOnly);
++    std::vector<std::unique_ptr<PCMessageQueueData>> dead;
 +    if (queues) {
 +        std::lock_guard<std::mutex> lock(GetMsgQueueMapMutex());
-+        erased += GetMsgQueueIndex().forget(GetMsgQueueMap(), lo, hi);
++        erased += countOnly ? GetMsgQueueIndex().count(lo, hi) :
++                              GetMsgQueueIndex().forget(GetMsgQueueMap(), lo, hi, GetMsgQueuePool(), dead);
 +    }
++    dusk::os::destroy(dead);
 +    const auto spent = std::chrono::steady_clock::now() - start;
 +    stats.erased.fetch_add(erased, std::memory_order_relaxed);
 +    stats.ns.fetch_add((uint64_t)std::chrono::duration_cast<std::chrono::nanoseconds>(spent).count(),
 +                       std::memory_order_relaxed);
 +}
 +
-+// The counters since the last call, which resets them (the os_sync_forget receipt at each area
-+// change and 300 frames later). us: microseconds, rounded down.
-+extern "C" void OSTakeSyncForgetStats(unsigned* calls, unsigned* skipped, unsigned* erased, unsigned* us) {
-+    ForgetStats& stats = GetForgetStats();
-+    *calls = stats.calls.exchange(0, std::memory_order_relaxed);
-+    *skipped = stats.skipped.exchange(0, std::memory_order_relaxed);
-+    *erased = stats.erased.exchange(0, std::memory_order_relaxed);
-+    *us = (unsigned)(stats.ns.exchange(0, std::memory_order_relaxed) / 1000);
-+}
-+
++// The counters since the last call, which resets them (twilight-vita: runtime/area_probe.cpp, the
++// os_sync_forget receipt at each area change and 300 frames later), in this order: mode (0 on,
++// 1 count, 2 off), calls, calls skipped, entries erased (count mode: found), pool hits, pool misses,
++// objects destroyed, microseconds in the calls not skipped (destroys included), microseconds in
++// the destroys. Fills the first `count` of them.
++extern "C" void OSTakeSyncForgetStats(unsigned* values, unsigned count) {
++    dusk::os::ForgetStats& stats = dusk::os::forget_stats();
++    const unsigned taken[] = {
++        (unsigned)sForgetMode.load(std::memory_order_relaxed),
++        stats.calls.exchange(0, std::memory_order_relaxed),
++        stats.skipped.exchange(0, std::memory_order_relaxed),
++        stats.erased.exchange(0, std::memory_order_relaxed),
++        stats.poolHits.exchange(0, std::memory_order_relaxed),
++        stats.poolMisses.exchange(0, std::memory_order_relaxed),
++        stats.destroyed.exchange(0, std::memory_order_relaxed),
++        (unsigned)(stats.ns.exchange(0, std::memory_order_relaxed) / 1000),
++        (unsigned)(stats.destroyNs.exchange(0, std::memory_order_relaxed) / 1000),
++    };
++    for (unsigned i = 0; i < count && i < sizeof(taken) / sizeof(taken[0]); ++i) {
++        values[i] = taken[i];
++    }
+ }
+ 
 +// The live entries of the three maps (twilight-vita: platform/vita/runtime/area_probe.cpp, the
 +// os_sync_entries receipt at each area change).
 +extern "C" void OSCountSyncObjects(unsigned* mutexes, unsigned* conds, unsigned* queues) {
 +    CountMutexCondEntries(mutexes, conds);
 +    std::lock_guard<std::mutex> lock(GetMsgQueueMapMutex());
 +    *queues = (unsigned)GetMsgQueueMap().size();
- }
++}
 +#endif
- 
++
  void OSInitMessageQueue(OSMessageQueue* mq, OSMessage* msgArray, s32 msgCount) {
      if (!mq) return;
+     mq->queueSend.head = mq->queueSend.tail = nullptr;
 --- /dev/null
 +++ b/src/dusk/os_side_table.hpp
-@@ -0,0 +1,61 @@
-+// os_side_table.hpp - Vita (patches/dusklight/0079): the guest addresses of one OS side table
-+// (OSMutex.cpp, stubs.cpp), kept sorted beside its map so that the entries of a released range are
-+// found by binary search, O(log n + k), instead of a walk of every node. Every member is used under
-+// the table's own lock, except may_hold, which reads the bounds without it.
+@@ -0,0 +1,140 @@
++// os_side_table.hpp - Vita (patches/dusklight/0079): what the OS side tables (OSMutex.cpp,
++// stubs.cpp) share to release entries cheaply.
++//
++// KeyIndex: a table's guest addresses, kept sorted beside its map, so that the entries of a
++// released range are found by binary search, O(log n + k), instead of a walk of every node.
++// Pool: the host objects of erased entries, kept (up to 256 per table) and given to the next new
++// entry, because each one holds kernel objects (on the Vita a pthread mutex makes one semaphore,
++// a condition variable two or three) that are expensive to make and delete, and the same kinds of
++// guest objects are made again at every area load. ForgetStats: what releasing cost, for a receipt.
++// Every member is used under the table's own lock, except may_hold and the counters.
 +#pragma once
 +
 +#include <algorithm>
 +#include <atomic>
++#include <chrono>
++#include <cstddef>
 +#include <cstdint>
++#include <memory>
 +#include <vector>
 +
 +namespace dusk::os {
++
++// Since the last OSTakeSyncForgetStats (stubs.cpp): OSForgetSyncObjects calls, calls skipped
++// without a lock, entries erased (or, in count mode, that would have been), new entries given a
++// pooled object or a new one, objects destroyed (the pool was full), and the time spent in the
++// calls that were not skipped, destroys included, and in the destroys alone.
++struct ForgetStats {
++    std::atomic<uint32_t> calls{0}, skipped{0}, erased{0}, poolHits{0}, poolMisses{0}, destroyed{0};
++    std::atomic<uint64_t> ns{0}, destroyNs{0};
++};
++inline ForgetStats& forget_stats() {
++    static ForgetStats stats;
++    return stats;
++}
++
++// Erased objects of one kind, kept for reuse. An object goes back to the pool only when its guest
++// object is dead, which the callers of OSForgetSyncObjects guarantee: no thread is inside an OS
++// call on it, so its mutex is unlocked with no waiter and its condition variables have no waiter
++// (a notify leaves no state behind). Such an object is as good as a new one; the host types hold
++// nothing else. Past the bound the object is destroyed, outside the table's lock (destroy).
++template <typename Value>
++struct Pool {
++    static constexpr std::size_t Capacity = 256;
++    std::vector<std::unique_ptr<Value>> free;
++
++    std::unique_ptr<Value> take() {
++        if (free.empty()) {
++            forget_stats().poolMisses.fetch_add(1, std::memory_order_relaxed);
++            return std::make_unique<Value>();
++        }
++        forget_stats().poolHits.fetch_add(1, std::memory_order_relaxed);
++        std::unique_ptr<Value> value = std::move(free.back());
++        free.pop_back();
++        return value;
++    }
++    // dead: destroyed by the caller once the table's lock is released.
++    void give(std::unique_ptr<Value> value, std::vector<std::unique_ptr<Value>>& dead) {
++        if (free.size() < Capacity) {
++            free.push_back(std::move(value));
++        } else {
++            dead.push_back(std::move(value));
++        }
++    }
++};
++
++// Destroys what a forget could not pool, after the table's lock is released: deleting the kernel
++// objects is a system call each, and every thread's OSLockMutex waits on that lock.
++template <typename Value>
++void destroy(std::vector<std::unique_ptr<Value>>& dead) {
++    if (dead.empty()) {
++        return;
++    }
++    const auto start = std::chrono::steady_clock::now();
++    const std::size_t count = dead.size();
++    dead.clear();
++    const auto spent = std::chrono::steady_clock::now() - start;
++    forget_stats().destroyed.fetch_add(static_cast<uint32_t>(count), std::memory_order_relaxed);
++    forget_stats().destroyNs.fetch_add(
++        static_cast<uint64_t>(std::chrono::duration_cast<std::chrono::nanoseconds>(spent).count()),
++        std::memory_order_relaxed);
++}
 +
 +struct KeyIndex {
 +    std::vector<uintptr_t> keys;              // sorted, one per map entry
@@ -299,13 +436,23 @@ time spent since its last call, for a receipt.
 +               begin <= high.load(std::memory_order_acquire);
 +    }
 +
-+    // Erases from `map` every entry whose key lies in [begin, end); returns how many.
-+    template <typename Map>
-+    unsigned forget(Map& map, uintptr_t begin, uintptr_t end) {
++    // How many keys lie in [begin, end) (count mode: nothing is erased).
++    unsigned count(uintptr_t begin, uintptr_t end) const {
++        const auto first = std::lower_bound(keys.begin(), keys.end(), begin);
++        return static_cast<unsigned>(std::lower_bound(first, keys.end(), end) - first);
++    }
++
++    // Erases from `map` every entry whose key lies in [begin, end), its object to `pool` or, when
++    // the pool is full, to `dead`; returns how many.
++    template <typename Map, typename Value>
++    unsigned forget(Map& map, uintptr_t begin, uintptr_t end, Pool<Value>& pool,
++                    std::vector<std::unique_ptr<Value>>& dead) {
 +        const auto first = std::lower_bound(keys.begin(), keys.end(), begin);
 +        const auto last = std::lower_bound(first, keys.end(), end);
 +        for (auto it = first; it != last; ++it) {
-+            map.erase(reinterpret_cast<typename Map::key_type>(*it));
++            const auto found = map.find(reinterpret_cast<typename Map::key_type>(*it));
++            pool.give(std::move(found->second), dead);
++            map.erase(found);
 +        }
 +        const unsigned erased = static_cast<unsigned>(last - first);
 +        if (erased != 0) {
