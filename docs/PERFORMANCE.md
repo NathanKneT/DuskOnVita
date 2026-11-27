@@ -116,6 +116,7 @@ Added from 10 to 13 Nov (the first seven rows are the defaults that came with 0.
 | `--vita-gxm-texture-pool=MIB` | 32 | test only, 4-64: the GXM texture pool's size, so that an emulator run reaches a full pool within a few area changes, as hours of play do |
 | `--vita-shader-compiler-reload=N\|fail:N` | off | test only, N 1-1000, GXM backend only (refused with vitaGL). `N`: the GXM backend unloads and reloads `libshacccg` before every Nth compile that runs the compiler (GXP cache misses). `fail:N`: every Nth such compile is reported as an internal error, in turn on its first result only (the compile run again after the reload is real: `shader_compiler_retry`; if it fails for real, it counts as any real failure) and on both (the stage fails and its pipeline is tried again: `gfx_pipeline_retry`, `gfx_pipeline_recovered`); injected failures are never remembered, and stop while fewer than two reloads remain. At most 16 reloads per process, forced and injected ones included (the `heap full` ones apart). Keeps the play profile; `shader_compiler_reload_requested` or `shader_compiler_fail_requested` at boot |
 | `--vita-shader-compiler-heap=MIB` | 12 | test only, MIB 4-64 (digits only, once), GXM backend only (refused with vitaGL). The GXM shader compiler's private heap is MIB MiB instead of 12, so a short run reaches its `heap full` reloads: the reload comes when less than the reserve is left, 4 MiB but at most the heap less 1 MiB (4 MiB: 3 MiB, after about 35 compiles; 6 MiB: after about 65). Combines with `--vita-shader-compiler-reload`. Keeps the play profile; `shader_compiler_heap_requested` at boot |
+| `--vita-os-forget=on\|count\|off` | on | test only, once, any renderer. How Dusklight's OS side tables release the entries of dead guest objects (patch `dusklight/0079`): `on` erases them (their objects pooled for reuse); `count` finds and counts them but erases nothing, so the tables grow as before 0079 and the process runs out of kernel objects after about 24 area changes; `off` does nothing. For comparing the release's cost on the console, one session per mode (`os_sync_forget`). Keeps the play profile; `os_forget_requested` at boot |
 
 The play profile also renders at 75 % (`--vita-gxm-scale=75`) unless the command line chooses a
 scale: drawn full width, Link's house needs about 67 ms of GPU per frame at 100 % and about 43 at 75 %.
@@ -221,10 +222,14 @@ Buffered lines are written by a low-priority thread on core 2, and drained at a 
   objects ([ARCHITECTURE.md](ARCHITECTURE.md), "Kernel objects"); with patch `dusklight/0079` the
   first three stay level from area to area instead of growing by hundreds (rc4 on the console:
   mutex 535-557, cond 1, mq 57-58 at the changes), the two thread tables (patch `0080`) are counted
-  only. `os_sync_forget` (`change calls=N skipped=N erased=N us=N`): what releasing entries cost
-  since the previous one of these receipts: calls, calls skipped without a lock (no table's keys
-  can be in the range), entries erased, and the microseconds spent in the others (the first version
-  of the release made the game 2 to 3 times slower). At the same points one semaphore is made and
+  only. `os_sync_forget` (`change mode=on calls=N skipped=N erased=N pool_hits=N pool_misses=N
+  destroyed=N us=N destroy_us=N`): what releasing entries cost since the previous one of these
+  receipts: the `--vita-os-forget` mode, calls, calls skipped without a lock (no table's keys can be
+  in the range), entries erased (with `count`: found), new entries given a pooled object or a new
+  one (a miss makes kernel objects), objects destroyed because the pool was full, the microseconds
+  spent in the calls not skipped (destroys included) and in the destroys alone. rc4, whose release
+  walked every entry and destroyed under the tables' locks, ran 2 to 3 times slower, for a cause
+  these figures are there to measure. At the same points one semaphore is made and
   deleted; only when that fails, `os_sync_probe_failure` (`change create 0x8002....`, the kernel's
   error, or `delete` when the deletion failed): the process is running out of kernel objects, and a
   real shader compiler failure from then on turns the compiler off.

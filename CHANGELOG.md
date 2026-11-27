@@ -23,10 +23,15 @@ Fixes
   heap or file that held it goes (patch `dusklight/0079`), and every area change writes the tables'
   size to the log, with a check that the process can still make a semaphore. On the console the
   tables stayed level from one area change to the next, with no failed check and no compiler
-  failure in 123 compiles, but the first version of the fix made the game 2 to 3 times slower,
-  because it searched the whole tables each time a heap was freed (rc4, 28 Nov); the entries are
-  now found in a sorted index, and the log writes what releasing them costs. The console check of
-  this version is pending ⟨rc5: speed back to 0.9.0's, tables level past the 24th area change⟩.
+  failure in 123 compiles, but the game ran 2 to 3 times slower with the first version of the fix
+  (rc4, 28 Nov). The cause is not yet measured. The leading suspects are that version's search of
+  the whole tables each time a heap was freed, and the kernel objects it then deleted and made
+  again for every new heap and file. So now the entries are found in a sorted index, their objects
+  are kept for reuse (up to 256 of each kind) instead of deleted and made again, and what is deleted
+  is deleted outside the tables' lock. The log writes what releasing them costs, and a test switch
+  (`--vita-os-forget=on|count|off`) compares the cost on the console without a rebuild. The console
+  check of this version is pending ⟨rc6: speed back to 0.9.0's, tables level past the 24th area
+  change, os_sync_forget's figures⟩.
   Hardening, made before the cause was known and kept: the compiler has a heap of its own (12 MiB,
   16-byte aligned), so its allocations, about 163,000 for each shader, never touch the game's; when
   that heap runs low it is unloaded and loaded again; and a draw whose shader ran short of that

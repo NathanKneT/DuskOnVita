@@ -90,11 +90,22 @@ are destroyed first and erase their own; no other object with an OS sync member 
 heap that is reset this way); it stays as a cheap safety net. Cost: these calls run at every heap
 destroy and `freeAll`, Link's animation heaps among them, so each table keeps its keys sorted beside
 its map (`src/dusk/os_side_table.hpp`): a table whose lowest and highest key cannot meet the range is
-skipped without its lock, the others are searched by binary search. The first version walked every
-node of the three maps (about 600) under their locks and made the game 2 to 3 times slower on the
-console (rc4, 28 Nov); on a PC the walk cost 1.6 µs a call against 78 ns for the search and 11 ns for
-a skip. Every area change writes the tables' sizes, what releasing entries cost, and checks that
-the process can still make a semaphore ([PERFORMANCE.md](PERFORMANCE.md), "Receipts").
+skipped without its lock, the others are searched by binary search. The host objects of erased
+entries go to a pool per table (256 each) and are given to the next new entries: before patch 0079
+an object made again at a reused address reused its entry, so heaps, files and JKernel commands made
+again at every area load did not make and delete kernel objects each time, and with the pool they
+mostly do not either. Only a mutex unlocked with no waiter and condition variables with no waiter
+can be pooled, which holds because their guest objects are dead. What the pool cannot keep is
+destroyed after the table's lock is released, since every allocation's `OSLockMutex` waits on that
+lock. The game ran 2 to 3 times slower on the console with the first version, which walked every
+node of the three maps (about 600) and destroyed under their locks (rc4, 28 Nov). The cause is not
+yet measured: that walk and the kernel objects deleted and made again are the leading suspects.
+On a PC the walk cost 1.6 µs a call against 78 ns for the search and 11 ns for a skip. The test
+switch `--vita-os-forget=on|count|off` measures it on the console without a rebuild ("count" finds
+the entries but erases none, so the tables grow as before; "off" does nothing). Every area change
+writes the tables' sizes, what releasing entries cost (calls, erases, pool hits and misses,
+destroys, time), and checks that the process can still make a semaphore
+([PERFORMANCE.md](PERFORMANCE.md), "Receipts").
 
 Known gaps, slower leaks, counted but not cleaned: `src/dusk/OSThread.cpp` keeps two more tables, a
 condition variable per thread queue (`OSSleepThread`, `OSWakeupThread`) and the native thread data
