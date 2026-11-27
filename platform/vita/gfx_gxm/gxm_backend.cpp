@@ -527,20 +527,32 @@ CompileResult compile_once(uint32_t stage,bool injected) {
     if(r.verdict!=CompileVerdict::Program)r.gxp.clear();
     return r;
 }
+// A real compiler failure (CompilerReloads::after_failure, Skip): no reload, the compiler is off for
+// the session. Console, 27 Nov: the reload after such a failure aborted the process in the module's
+// own start (sceKernelCreateLwMutex "SceShaccMutex" failed, then sceClibAbort); the process was out
+// of kernel objects (patches/dusklight/0079 fixes the leak that did it). The module stays loaded,
+// unused; the stages that need it fail and are not asked for again (gxm_stage_failures_skipped).
+void skip_compiler_reload(const char* why,const char* kind) {
+    compilerReloads.skip_reload();compilerReady=false;
+    char text[160];
+    std::snprintf(text,sizeof text,"%u/%u %s, %s: reload skipped after a real failure; compiler off",
+                  unsigned(compilerReloads.done),unsigned(MaxCompilerReloads),why,kind);
+    twv::vita::telemetryText("shader_compiler_reload",text);
+}
 // One stage, one compile at a time. The heap grows about 43 KB per compiled stage (Vita3K: 390 -> 510
 // warm-up stages cost 5.3 MB for 1.06 KB of GXP each); the compiler is not released between
 // compiles (reload_compiler), gxm_compiler_live_bytes shows what it holds. A compiler failure
-// (gxm_compiler_policy.hpp) reloads the module and runs the same compile once more; after an
-// allocator NULL it does not (memory is still short): on the private heap a "heap full" reload comes
-// before the next compile, apart from the failure reloads, and a stage that ran short on a fresh heap
-// is remembered (it cannot fit); on the newlib fallback a failure reload, with whatever is free by
-// then. So that no compile runs short in the first place, the module is reloaded with a new heap
-// before a compile when its private heap has less than one compile's room left (also "heap full",
-// compiler_heap_low): the compiler keeps about 30 KB per compile. `remember` is set when the stage
-// is not to be compiled again this session: a source error, a compiler failure right after a reload
-// (a source that breaks a fresh compiler; injected ones excepted), a NULL on a fresh heap, or any
-// failure once the compiler is off. Past the reload cap a compiler failure turns the compiler off:
-// once broken it stayed broken (console, TuizaVita), and failing at once is cheaper.
+// (gxm_compiler_policy.hpp, after_failure) that is real turns the compiler off at once, without a
+// reload (skip_compiler_reload); an injected one (fail:N) reloads the module and runs the same compile
+// once more. After an allocator NULL there is no compile again at once (memory is still short): on
+// the private heap a "heap full" reload comes before the next compile, apart from the failure
+// reloads, and a stage that ran short on a fresh heap is remembered (it cannot fit); on the newlib
+// fallback a failure reload, with whatever is free by then. So that no compile runs short in the
+// first place, the module is reloaded with a new heap before a compile when its private heap has
+// less than one compile's room left (also "heap full", compiler_heap_low): the compiler keeps about
+// 30 KB per compile. `remember` is set when the stage is not to be compiled again this session: a
+// source error, a NULL on a fresh heap, or any failure once the compiler is off (a real one turns it
+// off). Past the reload cap an injected failure turns the compiler off too.
 std::vector<unsigned char> compile_gxp(uint32_t stage,const char* source,bool& remember) {
     std::lock_guard<std::mutex> lock(compileMutex);
     remember=false;
@@ -565,14 +577,21 @@ std::vector<unsigned char> compile_gxp(uint32_t stage,const char* source,bool& r
     if(r.verdict==CompileVerdict::CompilerFailure) {
         const char* kind=stage==StageVertex?"vertex":"fragment";
         char text[120];
-        if(compileAllocFailed && inject==CompilerReloads::NoInjection) {
+        switch(compilerReloads.after_failure(inject!=CompilerReloads::NoInjection,compileAllocFailed)) {
+        case CompilerReloads::AllocatorNull:
             remember=compilerReloads.allocator_null(privateHeap,freshHeap);
-        } else if(!compilerReloads.available()) {
+            break;
+        case CompilerReloads::Skip:
+            skip_compiler_reload(r.why,kind);remember=true;
+            break;
+        case CompilerReloads::UsedUp:
             compilerReady=false;compilerReloads.off=true;remember=true;
             std::snprintf(text,sizeof text,"%u/%u %s, %s: reloads used up; compiler off",unsigned(compilerReloads.done),
                           unsigned(MaxCompilerReloads),r.why,kind);
             twv::vita::telemetryText("shader_compiler_reload",text);
-        } else if(reload_compiler(r.why)) {
+            break;
+        case CompilerReloads::Reload: {
+            if(!reload_compiler(r.why)){remember=compilerReloads.off;break;} // the unload failed: off
             privateHeap=compilerHeap!=nullptr;freshHeap=privateHeap && !compilerHeapCompiles;
             r=compile_once(stage,inject==CompilerReloads::InjectBoth);
             const bool compiled=r.verdict==CompileVerdict::Program;
@@ -580,15 +599,16 @@ std::vector<unsigned char> compile_gxp(uint32_t stage,const char* source,bool& r
             std::snprintf(text,sizeof text,"%s %s",kind,compiled?"compiled":
                           r.verdict==CompileVerdict::SourceError?"source error":r.why);
             twv::vita::telemetryText("shader_compiler_retry",text);
-            if(r.verdict==CompileVerdict::CompilerFailure) {
-                if(compileAllocFailed && inject==CompilerReloads::NoInjection) {
-                    remember=compilerReloads.allocator_null(privateHeap,freshHeap);
-                } else {
-                    compilerReloads.pending=true;
-                    remember=inject==CompilerReloads::NoInjection;
-                }
+            if(r.verdict!=CompileVerdict::CompilerFailure)break;
+            // InjectFirst: the compile run once more was real, and failed for real (or ran short).
+            switch(compilerReloads.after_failure(inject==CompilerReloads::InjectBoth,compileAllocFailed)) {
+            case CompilerReloads::AllocatorNull:remember=compilerReloads.allocator_null(privateHeap,freshHeap);break;
+            case CompilerReloads::Skip:skip_compiler_reload(r.why,kind);remember=true;break;
+            default:compilerReloads.pending=true;break; // injected again: reload before the next compile
             }
-        } else remember=compilerReloads.off; // the unload failed: off
+            break;
+        }
+        }
     }
     if(r.verdict==CompileVerdict::SourceError)remember=true;
     return std::move(r.gxp);
@@ -1479,6 +1499,7 @@ void gxm_report() {
     // reloads left unreturned (newlib fallback only), whether the compiler is in use, and stages
     // failed without compiling; the private heaps' peak in use, frees of pointers it never gave.
     twv::vita::telemetryEvent("gxm_compiler_reloads",compilerReloads.done);
+    twv::vita::telemetryEvent("gxm_compiler_reloads_skipped",compilerReloads.skipped);
     twv::vita::telemetryEvent("gxm_compiler_retry_successes",compilerRetrySuccesses);
     twv::vita::telemetryEvent("gxm_compiler_retry_failures",compilerRetryFailures);
     twv::vita::telemetryEvent("gxm_compiler_alloc_failures",compilerAllocFailures);

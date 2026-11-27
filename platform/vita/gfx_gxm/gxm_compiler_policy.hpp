@@ -6,8 +6,13 @@
 // internal error" and so did every compile after it, until the process ended; the areas entered
 // afterwards drew grey. In another run the first compile of the session, after 6.6 minutes on the
 // GXP cache, failed the same way. A fresh launch compiled the same stages, and Vita3K never failed.
-// The allocator's alignment is the likely cause (compiler_malloc, gxm_compiler_heap.hpp); this is
-// the safety net.
+// The cause (console, 27 Nov, a build that counted kernel objects): the process had run out of
+// them. Dusklight's OS side tables leaked hundreds of semaphores per area change (fixed by patch
+// dusklight/0079), and around the 24th the compiler could not make what it needed; loading it again
+// then aborted the process in the module's own start (its sceKernelCreateLwMutex failed). So a real
+// compiler failure turns the compiler off for the session, without a reload (after_failure); the
+// 16-byte private heap (gxm_compiler_heap.hpp) and the heap-full and injected-failure reloads below
+// are hardening, kept as proven on the console.
 // TuizaVita (a 3DS emulator on the Vita, same libshacccg) saw the compiler stay broken after one
 // internal error, and recovers by unloading and reloading the module.
 #include <cstdint>
@@ -49,12 +54,15 @@ struct CompilerReloads {
     uint32_t failEvery=0;    // --vita-shader-compiler-reload=fail:N (test only): 0 off
     uint64_t realCompiles=0; // compiles that ran the compiler (GXP cache misses)
     uint32_t injected=0;     // compiles given an injected failure so far (fail:N)
+    uint32_t skipped=0;      // real compiler failures, each turned the compiler off without a reload
+                             // (after_failure: 0 or 1 per process)
     bool pending=false;      // reload before the next compile: it failed again after a reload, a
                              // load failed or loaded it differently, or an allocation on the newlib
                              // fallback returned NULL
     bool heapPending=false;  // heap reload before the next compile: an allocation on the private
                              // heap returned NULL, or a heap reload could not unload the module
-    bool off=false;          // given up (an unload failed, or a failure with no reload left): for good
+    bool off=false;          // given up (a real compiler failure, an unload that failed, or a failure
+                             // with no reload left): for good
     bool available() const {return !off && done<MaxCompilerReloads;}
     bool heap_reload_available() const {return !off && heapReloads<MaxHeapReloads;}
     // Before each real compile: Pending to reload first, Forced on every forceEvery-th compile (test
@@ -84,6 +92,20 @@ struct CompilerReloads {
         heapPending=true;
         return freshHeap;
     }
+    // After a compile that failed in the compiler (CompileVerdict::CompilerFailure), and again after
+    // the compile run once more following a reload. injected: this result was replaced by fail:N;
+    // allocatorNull: the allocator returned NULL during it. AllocatorNull: allocator_null decides (a
+    // real compile only). Skip: any other real failure, no reload, the compiler off for the session
+    // (skip_reload): the console's real failures came from a process out of kernel objects, and
+    // loading the module again then aborted it in the module's start. An injected one: Reload (and
+    // compile once more), or UsedUp when no reload is left; after the compile run once more, the
+    // caller reloads before the next compile instead.
+    enum AfterFailure {AllocatorNull,Skip,UsedUp,Reload};
+    AfterFailure after_failure(bool injected,bool allocatorNull) const {
+        if(!injected)return allocatorNull?AllocatorNull:Skip;
+        return available()?Reload:UsedUp;
+    }
+    void skip_reload() {++skipped;off=true;pending=false;heapPending=false;}
     // fail:N, after before_compile: every Nth real compile is reported as an internal error, whatever
     // the compiler gave, in turn on its first result only (InjectFirst: the compile run again after
     // the reload is real, so shader_compiler_retry shows a recovery) and on both results (InjectBoth:

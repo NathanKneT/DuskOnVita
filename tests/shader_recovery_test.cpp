@@ -182,6 +182,60 @@ static void injections() {
     assert(injected==run.injected && injected>=8 && run.done<=MaxCompilerReloads && run.available());
 }
 
+static void real_failures() {
+    // A real failure (not injected, no allocator NULL): no reload, off for the session. A NULL in a
+    // real compile goes to allocator_null; an injected failure reloads while reloads remain.
+    CompilerReloads r;
+    assert(r.after_failure(false,false)==CompilerReloads::Skip);
+    assert(r.after_failure(false,true)==CompilerReloads::AllocatorNull);
+    assert(r.after_failure(true,false)==CompilerReloads::Reload && r.after_failure(true,true)==CompilerReloads::Reload);
+    r.done=MaxCompilerReloads;
+    assert(r.after_failure(true,false)==CompilerReloads::UsedUp && r.after_failure(false,false)==CompilerReloads::Skip);
+    // Whatever was pending, once skipped nothing reloads again: not pending, forced, heap full or
+    // injected, and the failure reloads left are not spent.
+    CompilerReloads s;s.forceEvery=1;s.failEvery=1;s.pending=true;s.heapPending=true;
+    s.skip_reload();
+    assert(s.off && !s.pending && !s.heapPending && s.skipped==1 && s.done==0 && !s.available());
+    for(int i=0;i<10;++i) {
+        assert(s.before_compile(true)==CompilerReloads::None);
+        assert(s.injection()==CompilerReloads::NoInjection);
+    }
+    assert(s.after_failure(true,false)==CompilerReloads::UsedUp);
+    // fail:2 as a console run spends it, with one real failure among the injected ones: the
+    // injections reload as before until the real one, then the compiler is off and nothing more
+    // runs (compile_gxp returns before compiling once off).
+    CompilerReloads run;run.failEvery=2;
+    uint32_t reloads=0,injectedReloads=0;
+    for(int i=1;i<=40 && !run.off;++i) {
+        if(run.before_compile()!=CompilerReloads::None){run.attempted();++reloads;}
+        const auto k=run.injection();
+        const bool real=i==21; // the 21st compile fails in the compiler for real
+        if(k==CompilerReloads::NoInjection && !real)continue;
+        switch(run.after_failure(k!=CompilerReloads::NoInjection,false)) {
+        case CompilerReloads::Reload:
+            run.attempted();++reloads;++injectedReloads;
+            if(k==CompilerReloads::InjectBoth)run.pending=true; // failed again: reload before the next
+            break;
+        case CompilerReloads::Skip:run.skip_reload();break;
+        default:assert(false);
+        }
+    }
+    assert(run.off && run.skipped==1 && run.realCompiles==21 && injectedReloads==10 && reloads==run.done);
+    // InjectFirst whose compile run once more fails for real: off, as any real failure.
+    CompilerReloads first;first.failEvery=1;
+    first.before_compile();
+    assert(first.injection()==CompilerReloads::InjectFirst);
+    assert(first.after_failure(true,false)==CompilerReloads::Reload);
+    first.attempted();
+    assert(first.after_failure(false,false)==CompilerReloads::Skip);
+    first.skip_reload();
+    assert(first.off && first.done==1 && first.before_compile()==CompilerReloads::None);
+    // A NULL in that compile run once more: allocator_null, a heap reload on the private heap.
+    CompilerReloads null;
+    assert(null.after_failure(false,true)==CompilerReloads::AllocatorNull);
+    assert(!null.allocator_null(true,false) && null.heapPending && !null.off);
+}
+
 static void program_retries() {
     ProgramRetryStagger stagger;
     // Never failed: due at once, whatever the frame and the stored retry frame.
@@ -333,9 +387,11 @@ int main() {
     heap_reloads();
     allocator_nulls();
     injections();
+    real_failures();
     compiler_heap();
     program_retries();
-    std::puts("shader_recovery_test: compile verdicts, reload cap, forced and injected failures, off for good, "
+    std::puts("shader_recovery_test: compile verdicts, reload cap, forced and injected failures, real failures off "
+              "without a reload, off for good, "
               "heap full reloads and their own cap, allocator NULLs on the private heap, compiler heap sizes, range, room and aligned fallback header, "
               "program retry back-off, stagger and lasting failures passed");
     return 0;
