@@ -85,10 +85,28 @@ the objects made and deleted again and again in long-lived heaps: `JKRDvdFile`, 
 ARAM transfer and ARAM stream commands. Each call comes after the guest objects are dead (the game
 uses neither a destroyed heap nor anything in it, and each command is deleted after its answer was
 received), so no thread is inside an OS call on an erased entry; an object made again at that address
-gets a new entry on first use, as before. Every area change writes the tables' size and checks that
-the process can still make a semaphore ([PERFORMANCE.md](PERFORMANCE.md), "Receipts"). The
-alternative, should a call point ever prove unsafe, is to drop the host objects altogether and run the
-GameCube algorithms under one OS lock with thread sleep and wake-up, which needs no table per object.
+gets a new entry on first use, as before. The `freeAll` call normally erases nothing (the heaps inside
+are destroyed first and erase their own; no other object with an OS sync member is known to live in a
+heap that is reset this way); it stays as a cheap safety net. Cost: these calls run at every heap
+destroy and `freeAll`, Link's animation heaps among them, so each table keeps its keys sorted beside
+its map (`src/dusk/os_side_table.hpp`): a table whose lowest and highest key cannot meet the range is
+skipped without its lock, the others are searched by binary search. The first version walked every
+node of the three maps (about 600) under their locks and made the game 2 to 3 times slower on the
+console (rc4, 28 Nov); on a PC the walk cost 1.6 µs a call against 78 ns for the search and 11 ns for
+a skip. Every area change writes the tables' sizes, what releasing entries cost, and checks that
+the process can still make a semaphore ([PERFORMANCE.md](PERFORMANCE.md), "Receipts").
+
+Known gaps, slower leaks, counted but not cleaned: `src/dusk/OSThread.cpp` keeps two more tables, a
+condition variable per thread queue (`OSSleepThread`, `OSWakeupThread`) and the native thread data
+per `OSThread` (a thread, a mutex, a condition variable). They grow only with threads made and ended,
+which this game does rarely; patch `dusklight/0080` counts them in the same receipt and erases one
+entry where that is plainly safe: in `OSJoinThread`, after the native join, the joined thread's join
+queue (made when `OSExitThread` woke it). The thread data is erased by upstream on join only, so a
+detached thread's stays. And an object that Dusklight's `fallback_alloc` places in newlib memory
+(a JKR heap was full) is never covered by a heap's range; only the destructors above release its
+entries. The alternative, should a call point ever prove unsafe or these leaks matter, is to drop
+the host objects altogether and run the GameCube algorithms under one OS lock with thread sleep and
+wake-up, which needs no table per object.
 
 ## Threads
 
@@ -158,22 +176,26 @@ switches below.
   or the mspace cannot be made, that module allocates from newlib's `malloc` instead, aligned by
   a header of its own rather than `memalign`. A compile that fails inside the compiler for real (no
   output, an internal error or any error at line 0, no program without a source error; not an
-  allocation that returned NULL) turns the compiler off for the session, without a reload. On the
-  console such failures ("fatal internal error" on a compile after minutes of play, then on every
-  compile) came from a process that had run out of kernel objects ("Kernel objects" under Memory),
-  and loading the module again then aborted the process in the module's own start (its
-  `sceKernelCreateLwMutex` failed). The private heap, its alignment and the reloads are hardening.
-  A failure injected with `--vita-shader-compiler-reload=fail:N` still unloads and loads the module
-  again, with its extensions and allocator set again, and that compile runs once more (if that one
-  fails for real, the compiler is off too); after any unload the heap is destroyed, with whatever the old module
+  allocation that returned NULL) is never followed by a reload: on the console such failures
+  ("fatal internal error" on a compile after minutes of play, then on every compile) came from a
+  process that had run out of kernel objects ("Kernel objects" under Memory), and loading the
+  module again then aborted the process in the module's own start (its `sceKernelCreateLwMutex`
+  failed). That stage is not compiled again in the session, and the compiler stays on: that it
+  stays broken was seen only in a process out of kernel objects, and one internal error on one
+  shader, or a limit reported at line 0, must not grey every later stage. It goes off for the
+  session at the third real failure in a row (no compile gave a program in between), or at a real
+  failure once the area-change semaphore probe has failed. The private heap, its alignment and the
+  reloads are hardening. A failure injected with `--vita-shader-compiler-reload=fail:N` still
+  unloads and loads the module again, with its extensions and allocator set again, and that
+  compile runs once more (if that one fails for real, it counts as a real failure); after any unload the heap is destroyed, with whatever the old module
   still held, and a new one is made for the new module. A reload whose extensions come back
   otherwise than at the first load counts as a failed load, so no stage is compiled or cached
   without them. On the newlib fallback, after an allocation that returned NULL the compile is not
   run again at once: the module is reloaded before the next compile. At most 16 failure reloads
   per process (on the newlib fallback each leaves the old module's memory unreturned); past them,
   or when the unload of a failure reload fails (the module and its heap stay), the compiler is off
-  for the session. A stage with a source error, one that cannot fit in a fresh heap, or any once
-  the compiler is off, is not compiled again in the session; any other failed
+  for the session. A stage with a source error, a real compiler failure, one that cannot fit in a
+  fresh heap, or any once the compiler is off, is not compiled again in the session; any other failed
   stage is kept nowhere. A pipeline whose program failed in the compiler asks again 30 frames later,
   then twice as long each time up to 1920 frames (failures of one frame spread 3 frames apart), so
   its surfaces come back without a restart; one with a source error, or on the vitaGL backend, is

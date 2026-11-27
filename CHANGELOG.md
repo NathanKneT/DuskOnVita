@@ -21,16 +21,23 @@ Fixes
   area change. Around the 24th area change the process could make no more kernel objects, and the
   shader compiler was the first thing to fail. 0.9.0 has the same leak. Now an entry goes when the
   heap or file that held it goes (patch `dusklight/0079`), and every area change writes the tables'
-  size to the log, with a check that the process can still make a semaphore. This fix is not yet
-  checked on the console ⟨rc4: the console check, past the 24th area change, is pending⟩.
+  size to the log, with a check that the process can still make a semaphore. On the console the
+  tables stayed level from one area change to the next, with no failed check and no compiler
+  failure in 123 compiles, but the first version of the fix made the game 2 to 3 times slower,
+  because it searched the whole tables each time a heap was freed (rc4, 28 Nov); the entries are
+  now found in a sorted index, and the log writes what releasing them costs. The console check of
+  this version is pending ⟨rc5: speed back to 0.9.0's, tables level past the 24th area change⟩.
   Hardening, made before the cause was known and kept: the compiler has a heap of its own (12 MiB,
   16-byte aligned), so its allocations, about 163,000 for each shader, never touch the game's; when
-  that heap runs low it is unloaded and loaded again; and a draw whose shader failed is asked for
-  again a moment later. If the compiler fails for real anyway, it is now turned off for the rest of
-  the session instead of loaded again: with the kernel's objects used up, loading it again stopped
-  the game. On the console: 225 compiles from an empty shader cache with no failure, 15 reloads
-  after injected failures and 5 after a full heap, all clean, the sewers and the castle roof drawn,
-  and the same frame rates as 0.9.0 in every area measured (27 Nov).
+  that heap runs low it is unloaded and loaded again; and a draw whose shader ran short of that
+  heap is asked for again a moment later. A shader the compiler really fails on is no longer
+  followed by loading the compiler again (with the kernel's objects used up, that stopped the
+  game): that shader is not compiled again in the session, so what needs it stays undrawn, and
+  after three such failures in a row, or once the process can no longer make kernel objects, the
+  compiler is turned off for the rest of the session. On the console: 225 compiles from an empty
+  shader cache with no failure, 15 reloads after injected failures and 5 after a full heap, all
+  clean, the sewers and the castle roof drawn, and the same frame rates as 0.9.0 in every area
+  measured (27 Nov).
 - The GPU texture memory filled up over area changes. The 32 MiB texture pool kept up to 14 MiB of
   textures nothing drew: 6 MiB of EFB copy textures this port never writes, and the earlier areas'
   textures, in pieces spread over the pool (40 to 60 free fragments within a few area changes). A
