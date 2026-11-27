@@ -648,9 +648,11 @@ template<> void push_draw_command<gx::DrawData>(gx::DrawData data) {
  // G2 (GXM, --vita-gxm-compact): packed formats are fixed before the first decode and shader.
  if(!p.packedConfigured) configure_packed_formats(p);
  const unsigned variant=lights.count;
- if(!p.attempted[variant]) {
+ // A variant whose program failed is asked for again later (program_retry.hpp): no backend keeps a
+ // failed stage, so a stage the compiler failed on comes back once the compiler works again.
+ if(!p.programs[variant] && program_retry_due(p.programFailures[variant],p.programRetryFrame[variant],frame_count)) {
   ProfileScope timer(TWV_PROFILE_SHADER);
-  p.attempted[variant]=true;
+  if(p.programFailures[variant]) twv::vita::telemetryEvent("gfx_pipeline_retry",data.pipeline);
   twv::vita::telemetryEvent("gfx_pipeline_compile",data.pipeline);
   twv::vita::telemetryEvent("gfx_vertex_stride",p.vertexLayout.stride);
   twv::vita::telemetryEvent("gfx_gpu_texgen_enabled",p.gpuTexgen);
@@ -671,7 +673,11 @@ template<> void push_draw_command<gx::DrawData>(gx::DrawData data) {
   }
   twv::vita::telemetryEvent("gfx_vertex_uniform_vectors",twv::vgl::vertex_uniform_vectors(p.info.lightingEnabled,p.gpuTexgen?p.texgenVectors:0,variant));
   p.programs[variant]=twv_vgl_program(vertex_shader(p,variant).c_str(),fragment_shader(p).c_str());
-  if(!p.programs[variant]) {twv::vita::telemetryEvent("gfx_pipeline_failure",data.pipeline);return;}
+  if(!p.programs[variant]) {
+   p.programRetryFrame[variant]=program_retry_frame(p.programFailures[variant],frame_count);
+   twv::vita::telemetryEvent("gfx_pipeline_failure",data.pipeline);return;
+  }
+  if(p.programFailures[variant]) twv::vita::telemetryEvent("gfx_pipeline_recovered",data.pipeline);
  }
  if(!p.programs[variant]) return;
  if(data.indexCount && !data.idxRange.size) {count("missing_indices");return;}

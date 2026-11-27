@@ -372,9 +372,30 @@ TEXTURE_MEMORY = [
      ' vgl::texture_memory_frame();\n'),
 ]
 
+# Shader compiler recovery (console, 27 Nov: grey surfaces after a compile failed): a pipeline
+# variant whose program failed is asked for again later (program_retry.hpp) instead of never.
+# Outside the sampled-texture loop.
+PROGRAM_RETRY = [
+    (' if(!p.attempted[variant]) {\n'
+     '  ProfileScope timer(TWV_PROFILE_SHADER);\n'
+     '  p.attempted[variant]=true;\n',
+     ' // A variant whose program failed is asked for again later (program_retry.hpp): no backend keeps a\n'
+     ' // failed stage, so a stage the compiler failed on comes back once the compiler works again.\n'
+     ' if(!p.programs[variant] && program_retry_due(p.programFailures[variant],p.programRetryFrame[variant],frame_count)) {\n'
+     '  ProfileScope timer(TWV_PROFILE_SHADER);\n'
+     '  if(p.programFailures[variant]) twv::vita::telemetryEvent("gfx_pipeline_retry",data.pipeline);\n'),
+    ('  if(!p.programs[variant]) {twv::vita::telemetryEvent("gfx_pipeline_failure",data.pipeline);return;}\n',
+     '  if(!p.programs[variant]) {\n'
+     '   p.programRetryFrame[variant]=program_retry_frame(p.programFailures[variant],frame_count);\n'
+     '   twv::vita::telemetryEvent("gfx_pipeline_failure",data.pipeline);return;\n'
+     '  }\n'
+     '  if(p.programFailures[variant]) twv::vita::telemetryEvent("gfx_pipeline_recovered",data.pipeline);\n'),
+]
+
 def audited(original):
     """The baseline with the C03 replacement, the G2 insertions (each after its anchor line), the
-    off-screen edits, the pipeline memo, the g4 console fixes and the fast info check."""
+    off-screen edits, the pipeline memo, the g4 console fixes, the fast info check and the program
+    retry."""
     expected = original.replace(OLD, NEW, 1)
     for anchor, inserted in G2_INSERTIONS:
         if expected.count(anchor) != 1:
@@ -415,6 +436,10 @@ def audited(original):
     for old, new in TEXTURE_MEMORY:
         if expected.count(old) != 1:
             raise SystemExit('Audited texture-memory edit no longer matches the baseline: ' + old[:60])
+        expected = expected.replace(old, new, 1)
+    for old, new in PROGRAM_RETRY:
+        if expected.count(old) != 1:
+            raise SystemExit('Audited program-retry edit no longer matches the baseline: ' + old[:60])
         expected = expected.replace(old, new, 1)
     return expected
 

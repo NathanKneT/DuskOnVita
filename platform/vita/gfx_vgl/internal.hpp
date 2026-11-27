@@ -5,6 +5,7 @@
 #include "gpu_api.h"
 #include "vertex_contract.hpp"
 #include "light_plan.hpp"
+#include "program_retry.hpp"
 #include "counter_batch.hpp"
 #include <string>
 #include <vector>
@@ -14,7 +15,9 @@ struct Pipeline {
     aurora::gx::PipelineConfig config{};
     aurora::gx::ShaderInfo info{};
     uint32_t programs[9]{};
-    bool attempted[9]{};
+    // A variant whose program failed is asked for again from programRetryFrame on (program_retry.hpp).
+    uint16_t programFailures[9]{};
+    uint32_t programRetryFrame[9]{};
     bool drawn = false;
     bool vertexTraced = false;
     bool gpuVertex = false;
