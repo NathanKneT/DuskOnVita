@@ -121,13 +121,19 @@ switches below.
   compiler, checked with `sceGxmProgramCheck` before use). The warm-up bundle fills the same cache.
   The compiler's allocations are 16-byte aligned (newlib's `malloc` gives 8; on the console the
   first compile after minutes of play could fail with "fatal internal error", and every compile
-  after it). If a compile still fails inside the compiler (an internal error, no program without a
-  source error, an allocation that returned NULL), the module is unloaded and loaded again, with its
-  extensions and allocator set again, and that compile runs once more; at most 16 reloads per
-  process, since each leaves the old module's memory unreturned. A stage with a source error, or
-  one that breaks a fresh compiler, is not compiled again in the session; any other failed stage is
-  kept nowhere, and a pipeline whose program failed asks again 30 frames later, then twice as long
-  each time up to 1920 frames, so its surfaces come back without a restart.
+  after it). If a compile still fails inside the compiler (no output, an internal error or any error
+  at line 0, no program without a source error), the module is unloaded and loaded again, with its
+  extensions and allocator set again, and that compile runs once more; a reload whose extensions
+  come back otherwise than at the first load counts as a failed load, so no stage is compiled or
+  cached without them. After an allocation that returned NULL the compile is not run again at once
+  (memory is still short): the module is reloaded before the next compile. At most 16 reloads per
+  process, since each leaves the old module's memory unreturned; past them, or when an unload
+  fails, the compiler is off for the session. A stage with a source error, one that breaks a fresh
+  compiler, or any once the compiler is off, is not compiled again in the session; any other failed
+  stage is kept nowhere. A pipeline whose program failed in the compiler asks again 30 frames later,
+  then twice as long each time up to 1920 frames (failures of one frame spread 3 frames apart), so
+  its surfaces come back without a restart; one with a source error, or on the vitaGL backend, is
+  tried once, as before.
 - **Programs, textures, state:** the shader patcher builds a vertex program per vertex layout and a
   fragment program per blend state. Textures are RGBA8; a texture a frame in flight may read is never
   rewritten in place. Clears are drawn as rectangles that honour GX's colour mask.
