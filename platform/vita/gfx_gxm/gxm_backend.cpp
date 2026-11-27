@@ -18,6 +18,7 @@
 #include "gfx_vgl/staging_policy.hpp"
 #include "gfx_vgl/texture_upload.hpp"
 #include "gfx_vgl/texture_upload_api.h"
+#include "gxm_compiler_policy.hpp"
 #include "gxm_memory.hpp"
 #include "gxm_shader_cache.hpp"
 #include "gxm_state.hpp"
@@ -44,6 +45,7 @@
 #include <mutex>
 #include <string>
 #include <unordered_map>
+#include <unordered_set>
 #include <vector>
 
 namespace {
@@ -243,25 +245,30 @@ void display_callback(const void* data) {
 // --- Cg compiler (SceShaccCg, the user's module) ---
 std::mutex compileMutex; // the compiler keeps global state: one compile at a time
 uint64_t compilerFingerprint=0;
-bool compilerReady=false;
+const char* compilerPath=nullptr; // the module file, once loaded; stage keys hold its fingerprint
+SceUID compilerModule=-1;
+bool compilerReady=false; // loaded and in use: false while unloaded, or once it is given up
+CompilerReloads compilerReloads; // gxm_compiler_policy.hpp
+uint64_t compilerRetrySuccesses=0,compilerRetryFailures=0;
 SceShaccCgSourceFile compileSource{};
 SceShaccCgSourceFile* open_source(const char*,const SceShaccCgSourceLocation*,const SceShaccCgCompileOptions*,const char**) {
     return &compileSource;
 }
-// What the compiler holds between compiles (allocated through these callbacks, usable sizes).
-// 16-byte aligned, sizes rounded up to 16: newlib's malloc aligns to 8, and TuizaVita's console
-// builds crashed inside libshacccg right after an allocation (16-byte NEON accesses) until they
-// used memalign(16). Console, 27 Nov: the first compile of a session failed ("fatal internal
-// error") after 6.6 minutes of play from the GXP cache, while a fresh launch compiled the same
-// stages: a young heap may hand out 16-aligned blocks by chance, an old one does not (and Vita3K
-// does not fault on aligned NEON accesses). A NULL is counted (gxm_compiler_alloc_failures). Each
-// compile logs its allocations and how many were not 16-aligned (0).
-uint64_t compilerLiveBytes=0,compilerPeakBytes=0,compilerReleasedBytes=0;
+// What the compiler holds between compiles (allocated through these callbacks, usable sizes), and
+// what reloads left unreturned. 16-byte aligned, sizes rounded up to 16: newlib's malloc aligns to
+// 8, and TuizaVita's console builds crashed inside libshacccg right after an allocation (16-byte
+// NEON accesses) until they used memalign(16). Console, 27 Nov: the first compile of a session
+// failed ("fatal internal error") after 6.6 minutes of play from the GXP cache, while a fresh
+// launch compiled the same stages: a young heap may hand out 16-aligned blocks by chance, an old
+// one does not (and Vita3K does not fault on aligned NEON accesses). A NULL is counted and fails
+// the compile it is in. Each compile logs its allocations and how many were not 16-aligned (0).
+uint64_t compilerLiveBytes=0,compilerPeakBytes=0,compilerReleasedBytes=0,compilerAbandonedBytes=0;
 uint64_t compilerAllocFailures=0,compilerUnalignedAllocs=0;
+bool compileAllocFailed=false;                  // in the compile running now
 uint32_t compileAllocs=0,compileUnalignedAllocs=0; // in the compile running now
 void* compiler_malloc(unsigned int size) {
     void* p=size<=UINT32_MAX-15?memalign(16,(size+15u)&~15u):nullptr;
-    if(!p){++compilerAllocFailures;return nullptr;}
+    if(!p){++compilerAllocFailures;compileAllocFailed=true;return nullptr;}
     ++compileAllocs;
     if(reinterpret_cast<uintptr_t>(p)&15u){++compileUnalignedAllocs;++compilerUnalignedAllocs;}
     compilerLiveBytes+=malloc_usable_size(p);if(compilerLiveBytes>compilerPeakBytes)compilerPeakBytes=compilerLiveBytes;
@@ -273,6 +280,14 @@ void compiler_free(void* p) {
     compilerLiveBytes=n<=compilerLiveBytes?compilerLiveBytes-n:0;
     std::free(p);
 }
+// Same compiler set-up as vitaGL (vitaShaRK shark_init): load, extensions on, default allocator.
+SceUID start_compiler(const char* path,int& ext) {
+    const SceUID module=sceKernelLoadStartModule(path,0,nullptr,0,nullptr,nullptr);
+    if(module<0)return module;
+    ext=sceShaccCgExtEnableExtensions();
+    sceShaccCgSetDefaultAllocator(compiler_malloc,compiler_free);
+    return module;
+}
 bool load_compiler() {
     const char* paths[]={"ur0:/data/libshacccg.suprx","ur0:data/external/libshacccg.suprx"};
     for(const char* path:paths) {
@@ -282,21 +297,60 @@ bool load_compiler() {
         unsigned char chunk[16384];size_t n;
         while((n=std::fread(chunk,1,sizeof chunk,file))>0)bytes.insert(bytes.end(),chunk,chunk+n);
         std::fclose(file);
-        const SceUID module=sceKernelLoadStartModule(path,0,nullptr,0,nullptr,nullptr);
+        int ext=0;
+        const SceUID module=start_compiler(path,ext);
         if(module<0){ok(module,"sceKernelLoadStartModule libshacccg");continue;}
         compilerFingerprint=compiler_fingerprint(bytes.data(),bytes.size());
-        // Same compiler set-up as vitaGL (vitaShaRK shark_init): extensions on, default allocator.
-        twv::vita::telemetryEvent("gxm_shacccg_ext",sceShaccCgExtEnableExtensions());
-        sceShaccCgSetDefaultAllocator(compiler_malloc,compiler_free);
+        compilerPath=path;compilerModule=module;
+        twv::vita::telemetryEvent("gxm_shacccg_ext",ext);
         char text[96];std::snprintf(text,sizeof text,"%s %016llx",path,static_cast<unsigned long long>(compilerFingerprint));
         twv::vita::telemetryText("gxm_shader_compiler",text);
         return compilerReady=true;
     }
     return false;
 }
-std::vector<unsigned char> compile_gxp(uint32_t stage,const char* source) {
-    std::lock_guard<std::mutex> lock(compileMutex);
-    compileSource.fileName="<built-in>";compileSource.text=source;compileSource.size=uint32_t(std::strlen(source));
+// Unloads the compiler and loads it again from the same file, so compilerFingerprint (in every
+// stage key) stays right. vitaGL's order (glReleaseShaderCompiler: vitaShaRK shark_end, then
+// shark_init at the next compile): extensions off (they patch the loaded module), unload, load,
+// extensions on, allocator. No sceShaccCgReleaseCompiler: after a compile it hung the next compile
+// in Vita3K, after a failed compile it aborted there (halo-ce-vita), and a TuizaVita console build
+// died in the compiler right after one. What the old module held is forgotten, not freed
+// (gxm_compiler_policy.hpp). Under compileMutex; one shader_compiler_reload receipt per attempt.
+bool reload_compiler(const char* why) {
+    compilerReloads.attempted();
+    char text[200];
+    int unload=0,status=0;
+    if(compilerModule>=0) {
+        sceShaccCgExtDisableExtensions();
+        unload=sceKernelStopUnloadModule(compilerModule,0,nullptr,0,nullptr,&status);
+        if(unload<0) { // still loaded, and broken: never load a second copy beside it
+            compilerReady=false;
+            std::snprintf(text,sizeof text,"%u/%u %s: unload 0x%08x; compiler off",unsigned(compilerReloads.done),
+                          unsigned(MaxCompilerReloads),why,unsigned(unload));
+            twv::vita::telemetryText("shader_compiler_reload",text);
+            return false;
+        }
+        compilerModule=-1;
+    }
+    const uint64_t held=compilerLiveBytes; // after the module's own stop, which may have freed some
+    compilerAbandonedBytes+=held;compilerLiveBytes=0;compilerReady=false;
+    int ext=0;
+    const SceUID module=start_compiler(compilerPath,ext);
+    if(module>=0){compilerModule=module;compilerReady=true;}
+    else compilerReloads.pending=true; // loaded again before a later compile, while reloads remain
+    std::snprintf(text,sizeof text,"%u/%u %s: unload 0x%08x (stop %d), load 0x%08x, ext %d, %llu bytes left held",
+                  unsigned(compilerReloads.done),unsigned(MaxCompilerReloads),why,unsigned(unload),status,
+                  unsigned(module),ext,static_cast<unsigned long long>(held));
+    twv::vita::telemetryText("shader_compiler_reload",text);
+    return compilerReady;
+}
+bool valid_gxp(const std::vector<unsigned char>& blob) {
+    if(blob.size()<32)return false;
+    const auto* program=reinterpret_cast<const SceGxmProgram*>(blob.data());
+    return sceGxmProgramCheck(program)==0 && sceGxmProgramGetSize(program)<=blob.size();
+}
+struct CompileResult {std::vector<unsigned char> gxp;CompileVerdict verdict;const char* why;};
+CompileResult compile_once(uint32_t stage) {
     SceShaccCgCompileOptions options;
     sceShaccCgInitializeCompileOptions(&options);
     // vitaGL's settings (vitaShaRK SHARK_OPT_FAST, fastmath, fastint, LOG_ERRORS warnings);
@@ -311,7 +365,7 @@ std::vector<unsigned char> compile_gxp(uint32_t stage,const char* source) {
     SceShaccCgCallbackList callbacks;
     sceShaccCgInitializeCallbackList(&callbacks,SCE_SHACCCG_TRIVIAL);
     callbacks.openFile=open_source;
-    compileAllocs=0;compileUnalignedAllocs=0;
+    compileAllocFailed=false;compileAllocs=0;compileUnalignedAllocs=0;
     const uint64_t allocFailuresBefore=compilerAllocFailures;
     const SceShaccCgCompileOutput* out=sceShaccCgCompileProgram(&options,&callbacks,0);
     {   // Allocator sanity check, once per compile (compiles are rare: hundreds of ms each).
@@ -321,26 +375,66 @@ std::vector<unsigned char> compile_gxp(uint32_t stage,const char* source) {
                       unsigned(compilerAllocFailures-allocFailuresBefore));
         twv::vita::telemetryText("shader_compiler_allocs",text);
     }
-    std::vector<unsigned char> blob;
+    CompileResult r{{},CompileVerdict::CompilerFailure,"no output"};
+    bool sourceError=false,internal=false,logged=false;
     if(out) {
+        // Every error is classified; the first one is logged, as before.
         for(int i=0;i<out->diagnosticCount;++i)if(out->diagnostics[i].level==SCE_SHACCCG_DIAGNOSTIC_LEVEL_ERROR) {
+            const char* message=out->diagnostics[i].message;
+            if(internal_error(message))internal=true;else sourceError=true;
+            if(logged)continue;
+            logged=true;
             char text[240];const auto* loc=out->diagnostics[i].location;
-            std::snprintf(text,sizeof text,"line %u: %s",loc?unsigned(loc->lineNumber):0u,
-                          out->diagnostics[i].message?out->diagnostics[i].message:"?");
-            twv::vita::telemetryText("shader_compile_failure",text);break;
+            std::snprintf(text,sizeof text,"line %u: %s",loc?unsigned(loc->lineNumber):0u,message?message:"?");
+            twv::vita::telemetryText("shader_compile_failure",text);
         }
-        if(out->programData && out->programSize)blob.assign(out->programData,out->programData+out->programSize);
+        if(out->programData && out->programSize)r.gxp.assign(out->programData,out->programData+out->programSize);
         sceShaccCgDestroyCompileOutput(out);
     }
-    // The heap grows about 43 KB per compiled stage (Vita3K: 390 -> 510 warm-up stages cost 5.3 MB
-    // for 1.06 KB of GXP each). sceShaccCgReleaseCompiler after a compile hung the next compile in
-    // Vita3K, so it is not called; gxm_compiler_live_bytes shows whether the compiler holds it.
-    return blob;
+    r.verdict=compile_verdict(out!=nullptr,valid_gxp(r.gxp),sourceError,internal,compileAllocFailed);
+    if(out)r.why=compileAllocFailed?"allocator NULL":internal?"internal error":"no program";
+    if(r.verdict!=CompileVerdict::Program)r.gxp.clear();
+    return r;
 }
-bool valid_gxp(const std::vector<unsigned char>& blob) {
-    if(blob.size()<32)return false;
-    const auto* program=reinterpret_cast<const SceGxmProgram*>(blob.data());
-    return sceGxmProgramCheck(program)==0 && sceGxmProgramGetSize(program)<=blob.size();
+// One stage, one compile at a time. The heap grows about 43 KB per compiled stage (Vita3K: 390 -> 510
+// warm-up stages cost 5.3 MB for 1.06 KB of GXP each); the compiler is not released between
+// compiles (reload_compiler), gxm_compiler_live_bytes shows what it holds. A compiler failure
+// (gxm_compiler_policy.hpp) reloads the module and runs the same compile once more. `remember` is
+// set when the stage is not to be compiled again this session: a source error, or a compiler
+// failure (not a NULL) right after a reload, a source that breaks a fresh compiler; the compiler is
+// then reloaded again before the next compile. Past the reload cap a compiler failure turns the
+// compiler off: once broken it stayed broken (console, TuizaVita), and failing at once is cheaper.
+std::vector<unsigned char> compile_gxp(uint32_t stage,const char* source,bool& remember) {
+    std::lock_guard<std::mutex> lock(compileMutex);
+    remember=false;
+    compileSource.fileName="<built-in>";compileSource.text=source;compileSource.size=uint32_t(std::strlen(source));
+    switch(compilerReloads.before_compile()) {
+    case CompilerReloads::Pending:reload_compiler("pending");break;
+    case CompilerReloads::Forced:reload_compiler("forced");break;
+    case CompilerReloads::None:break;
+    }
+    if(!compilerReady)return {};
+    CompileResult r=compile_once(stage);
+    if(r.verdict==CompileVerdict::CompilerFailure) {
+        const char* kind=stage==StageVertex?"vertex":"fragment";
+        char text[120];
+        if(!compilerReloads.available()) {
+            compilerReady=false;
+            std::snprintf(text,sizeof text,"%u/%u %s, %s: reloads used up; compiler off",unsigned(compilerReloads.done),
+                          unsigned(MaxCompilerReloads),r.why,kind);
+            twv::vita::telemetryText("shader_compiler_reload",text);
+        } else if(reload_compiler(r.why)) {
+            r=compile_once(stage);
+            const bool compiled=r.verdict==CompileVerdict::Program;
+            ++(compiled?compilerRetrySuccesses:compilerRetryFailures);
+            std::snprintf(text,sizeof text,"%s %s",kind,compiled?"compiled":
+                          r.verdict==CompileVerdict::SourceError?"source error":r.why);
+            twv::vita::telemetryText("shader_compiler_retry",text);
+            if(r.verdict==CompileVerdict::CompilerFailure){compilerReloads.pending=true;remember=!compileAllocFailed;}
+        }
+    }
+    if(r.verdict==CompileVerdict::SourceError)remember=true;
+    return std::move(r.gxp);
 }
 void make_dirs(uint32_t stage,uint64_t key) {
     char path[160];
@@ -356,10 +450,18 @@ struct Stage {
     const SceGxmProgram* program()const {return reinterpret_cast<const SceGxmProgram*>(gxp.data());}
 };
 std::unordered_map<uint64_t,std::unique_ptr<Stage>> stages;
+// Stages compile_gxp said not to compile again (a source error, or one that breaks a fresh
+// compiler): failed at once when asked again (backend.cpp retries a failed program later). Any other
+// failed stage is kept nowhere, so the next request compiles it again.
+std::unordered_set<uint64_t> failedStages;
+uint64_t stageFailuresSkipped=0;
 Stage* acquire_stage(uint32_t stage,const char* source) {
-    if(!compilerReady || !source)return nullptr;
+    // Loaded once is enough: memory and disk hits need only the fingerprint, compile_gxp checks the
+    // compiler itself (it may be reloading, or off).
+    if(!compilerPath || !source)return nullptr;
     const uint64_t key=cache_key(stage,compilerFingerprint,source);
     if(auto found=stages.find(key);found!=stages.end()){++stageMemoryHits;return found->second.get();}
+    if(failedStages.count(key)){++stageFailuresSkipped;return nullptr;}
     twv::vgl::capture_shader_source(stage,source);
     const uint64_t start=twv::vita::processTimeUs();
     const uint64_t sourceHash=source_hash(source);
@@ -377,9 +479,11 @@ Stage* acquire_stage(uint32_t stage,const char* source) {
         } else ++stageDiskRejects;
     }
     if(entry->gxp.empty()) {
-        entry->gxp=compile_gxp(stage,source);
-        if(!valid_gxp(entry->gxp)) {
+        bool remember=false;
+        entry->gxp=compile_gxp(stage,source,remember);
+        if(entry->gxp.empty()) { // compile_gxp returns only programs sceGxmProgramCheck accepted
             ++stageFailures;twv::vita::telemetryText("gxm_stage_failure",stage==StageVertex?"vertex":"fragment");
+            if(remember)failedStages.insert(key);
             return nullptr;
         }
         ++stageCompiles;
@@ -1210,8 +1314,16 @@ void gxm_report() {
     twv::vita::telemetryEvent("gxm_compiler_live_bytes",compilerLiveBytes);
     twv::vita::telemetryEvent("gxm_compiler_peak_bytes",compilerPeakBytes);
     twv::vita::telemetryEvent("gxm_compiler_released_bytes",compilerReleasedBytes);
+    // Compiler recovery (compile_gxp): reload attempts, retries after one, allocator NULLs, what the
+    // reloads left unreturned, whether the compiler is in use, and stages failed without compiling.
+    twv::vita::telemetryEvent("gxm_compiler_reloads",compilerReloads.done);
+    twv::vita::telemetryEvent("gxm_compiler_retry_successes",compilerRetrySuccesses);
+    twv::vita::telemetryEvent("gxm_compiler_retry_failures",compilerRetryFailures);
     twv::vita::telemetryEvent("gxm_compiler_alloc_failures",compilerAllocFailures);
     twv::vita::telemetryEvent("gxm_compiler_unaligned_allocs",compilerUnalignedAllocs);
+    twv::vita::telemetryEvent("gxm_compiler_abandoned_bytes",compilerAbandonedBytes);
+    twv::vita::telemetryEvent("gxm_compiler_ready",compilerReady);
+    twv::vita::telemetryEvent("gxm_stage_failures_skipped",stageFailuresSkipped);
     twv::vita::telemetryEvent("gxm_vertex_programs",vertexVariants);
     twv::vita::telemetryEvent("gxm_fragment_programs",fragmentVariants);
     twv::vita::telemetryEvent("gxm_generic_attribute_programs",genericAttributeVariants);
