@@ -9,12 +9,46 @@
 // gfx_vgl/textures.cpp: the memory receipts at the next frame end, and the textures no frame drew
 // since let go a few frames later (absent in a build without that renderer).
 extern "C" void twv_vgl_area_changed(void) __attribute__((weak));
+// patches/dusklight/0079 (src/dusk/stubs.cpp): the live entries of Dusklight's OSMutex, OSCond and
+// OSMessageQueue side tables, each a host object with a kernel semaphore.
+extern "C" void OSCountSyncObjects(unsigned* mutexes, unsigned* conds, unsigned* queues);
+// runtime/system_probe.cpp (SDK side): one kernel semaphore made and deleted.
+extern "C" int twv_vita_semaphore_probe(int* deleteResult);
+
+namespace {
+// The side tables' size (os_sync_entries), and whether the process can still make a kernel object:
+// a receipt only when it cannot (os_sync_probe_failure, with the kernel's error). Before patch 0079
+// the tables grew by hundreds of semaphores per area until creation failed, around the 24th area
+// change on a PS Vita 1000, and the shader compiler failed with it (the grey areas). A few map
+// walks and two system calls, twice per area change.
+void os_sync_receipts(const char* tag) {
+    unsigned mutexes = 0, conds = 0, queues = 0;
+    OSCountSyncObjects(&mutexes, &conds, &queues);
+    char text[96];
+    std::snprintf(text, sizeof text, "%s mutex=%u cond=%u mq=%u", tag, mutexes, conds, queues);
+    twv::vita::telemetryText("os_sync_entries", text);
+    int deleted = 0;
+    const int created = twv_vita_semaphore_probe(&deleted);
+    if (created < 0 || deleted < 0) {
+        std::snprintf(text, sizeof text, "%s %s 0x%08x", tag, created < 0 ? "create" : "delete",
+                      unsigned(created < 0 ? created : deleted));
+        twv::vita::telemetryText("os_sync_probe_failure", text);
+    }
+}
+}
 
 // A new place the game started from (stage, room, spawn point, layer) is an area change: one
-// receipt here, then the texture pool's at the frame end (texture_pool, texture_holders, ...).
+// receipt here, the side tables' (os_sync_entries), then the texture pool's at the frame end
+// (texture_pool, texture_holders, ...). The side tables' again 300 frames later, tagged settled, as
+// the texture pool's.
 extern "C" void twv_vita_area_probe(unsigned frame) {
     static char lastStage[8] = {};
     static int lastRoom = -1000, lastPoint = -1000, lastLayer = -1000;
+    static unsigned settleFrame = 0;
+    if (settleFrame && frame >= settleFrame) {
+        settleFrame = 0;
+        os_sync_receipts("settled");
+    }
     const char* stage = dComIfGp_getStartStageName();
     if (!stage || !stage[0]) return; // before the first stage is chosen
     const int room = dComIfGp_getStartStageRoomNo(), point = dComIfGp_getStartStagePoint(),
@@ -27,5 +61,7 @@ extern "C" void twv_vita_area_probe(unsigned frame) {
     char text[96];
     std::snprintf(text, sizeof text, "%.8s,%d,%d,%d frame=%u", stage, room, point, layer, frame);
     twv::vita::telemetryText("area_change", text);
+    os_sync_receipts("change");
+    settleFrame = frame + 300;
     if (twv_vgl_area_changed) twv_vgl_area_changed();
 }

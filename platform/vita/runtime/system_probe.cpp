@@ -86,3 +86,15 @@ void system_probe_sample(int32_t mainThreadId,int32_t audioThreadId) {
     telemetryEvent("sys_gpu_xbar_mhz_result",scePowerGetGpuXbarClockFrequency());
 }
 }
+// runtime/area_probe.cpp, at each area change (game side: plain ints across the enum boundary): can
+// the process still make a kernel object? One semaphore, made and deleted at once. Returns 0, or
+// the kernel's error from the creation; *deleteResult is the deletion's result (0 when nothing was
+// made). Before patch dusklight/0079 the game's OS side tables leaked semaphores until no more
+// could be made (around the 24th area change on a PS Vita 1000), and the shader compiler failed.
+extern "C" int twv_vita_semaphore_probe(int* deleteResult) {
+    *deleteResult=0;
+    const SceUID sema=sceKernelCreateSema("twv_sema_probe",0,0,1,nullptr);
+    if(sema<0)return sema;
+    *deleteResult=sceKernelDeleteSema(sema);
+    return 0;
+}
