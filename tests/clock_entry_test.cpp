@@ -65,6 +65,7 @@ struct EntryState {
     int saveImport = -1; // twv_vita_save_import_select's argument, -1 when not called
     std::map<int, int> fastActors; // twv_vita_fast_actor_select's arguments by switch
     std::vector<int> fastPainter; // twv_vita_fast_painter_select's modes, by option
+    int compilerReload = -1; // twv_gxm_shader_compiler_reload_select's argument, -1 when not called
     // settingsConfigure (ui/settings_screen.cpp): what the settings page is given.
     bool configured = false;
     twv::vita::VitaSettings inForce, stored;
@@ -299,6 +300,10 @@ extern "C" int twv_vita_bundle_select(std::uint32_t features, std::uint32_t memo
     state.bundleFeatures = features; state.memoryProfile = memory; return state.bundleAvailable;
 }
 extern "C" std::uint32_t twv_vita_bundle_compiled() { return 1; }
+// --vita-shader-compiler-reload (gfx_gxm/gxm_backend.cpp): a test switch, not a renderer option.
+extern "C" int twv_gxm_shader_compiler_reload_select(unsigned every) {
+    state.compilerReload = int(every); return every >= 1 && every <= 1000;
+}
 // The disc search (disc/disc_locate.cpp, tested in disc_image_test.cpp): here game.iso when the
 // fixture file exists, its ID and region from its first bytes, read in place as an ISO. A search
 // problem the entry must show is forced with discStatus/discFormat/discDetail.
@@ -449,6 +454,11 @@ int main() {
     assert(run("--vita-exit-after=60 --vita-shader-capture=on --vita-receipts=full --stage R_SP01,4,2,0") == 7);
     assert(state.text.at("play_profile") == "on" && state.selections.at("capture") == 1);
     assert(state.selections.at("static") == 1 && state.gpuBackend == 1 && !state.quiet && fixedTicks == 2);
+    // The shader compiler reload test switch keeps the profile, and is written to the receipts.
+    fixedTicks = -1;
+    assert(run("--vita-shader-compiler-reload=5") == 7 && state.text.at("play_profile") == "on");
+    assert(state.compilerReload == 5 && state.events.at("shader_compiler_reload_requested") == 5);
+    assert(state.gpuBackend == 1 && state.gpuFeatures == 79u + PlayGxmAdditions && fixedTicks == 2);
     // A renderer, GPU backend or feature choice, or --vita-ticks, turns it off (the old all-off defaults
     // for everything not chosen, full receipts).
     fixedTicks = -1;
@@ -852,8 +862,13 @@ int main() {
     systemLanguage = -1; systemEnter = -1;
     for (const char* bad : {"--vita-language=portuguese", "--vita-language=en --vita-language=de",
                             "--vita-confirm=square", "--vita-confirm=cross --vita-confirm=circle",
-                            "--vita-disc-read-test=0", "--vita-disc-read-test=2000"})
+                            "--vita-disc-read-test=0", "--vita-disc-read-test=2000",
+                            "--vita-shader-compiler-reload=0", "--vita-shader-compiler-reload=1001",
+                            "--vita-shader-compiler-reload=", "--vita-shader-compiler-reload=4x",
+                            "--vita-shader-compiler-reload=2 --vita-shader-compiler-reload=2"}) {
         checkRejected(run(bad));
+        assert(state.compilerReload == -1);
+    }
 #if TWV_VITA_BENCHMARK
     assert(run("--vita-clocks=legacy444 --vita-benchmark=C1-FIGHT") == 7);
     checkClocks(true, true); assert(state.benchmarkCalls == 1 && state.gameArgs.size() == 5);

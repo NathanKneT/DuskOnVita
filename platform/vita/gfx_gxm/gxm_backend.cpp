@@ -1778,6 +1778,14 @@ extern "C" int twv_gxm_texture_pool_select(unsigned mib) {
     texturePoolBytes=uint32_t(mib)<<20;
     return 1;
 }
+// --vita-shader-compiler-reload=N (main_vita.cpp, test only): the compiler is reloaded before every
+// Nth compile that runs it, so a short console run goes through the recovery path (compile_gxp),
+// within the same cap as the reloads after a failure. Before init.
+extern "C" int twv_gxm_shader_compiler_reload_select(unsigned every) {
+    if(ready || every<1 || every>1000)return 0;
+    compilerReloads.forceEvery=every;
+    return 1;
+}
 extern "C" uint32_t twv_gxm_texture_bytes(uint32_t id) {
     const Texture* t=find_texture(id);
     return t?t->bytes:0;
