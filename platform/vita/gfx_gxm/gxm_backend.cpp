@@ -365,7 +365,9 @@ bool valid_gxp(const std::vector<unsigned char>& blob) {
     return sceGxmProgramCheck(program)==0 && sceGxmProgramGetSize(program)<=blob.size();
 }
 struct CompileResult {std::vector<unsigned char> gxp;CompileVerdict verdict;const char* why;};
-CompileResult compile_once(uint32_t stage) {
+// injected (--vita-shader-compiler-reload=fail:N, test only): the compile runs, then its result is
+// replaced by an internal error, as the console's failure looked.
+CompileResult compile_once(uint32_t stage,bool injected) {
     SceShaccCgCompileOptions options;
     sceShaccCgInitializeCompileOptions(&options);
     // vitaGL's settings (vitaShaRK SHARK_OPT_FAST, fastmath, fastint, LOG_ERRORS warnings);
@@ -410,6 +412,10 @@ CompileResult compile_once(uint32_t stage) {
     }
     r.verdict=compile_verdict(out!=nullptr,valid_gxp(r.gxp),sourceError,internal,compileAllocFailed);
     if(out)r.why=compileAllocFailed?"allocator NULL":internal?"internal error":"no program";
+    if(injected) {
+        twv::vita::telemetryText("shader_compile_failure","line 0: injected internal error (--vita-shader-compiler-reload=fail)");
+        r.verdict=CompileVerdict::CompilerFailure;r.why="injected internal error";
+    }
     if(r.verdict!=CompileVerdict::Program)r.gxp.clear();
     return r;
 }
@@ -420,9 +426,9 @@ CompileResult compile_once(uint32_t stage) {
 // allocator NULL it does not (memory is still short, and a reload costs what the old module held):
 // the compiler is reloaded before the next compile instead. `remember` is set when the stage is not
 // to be compiled again this session: a source error, a compiler failure right after a reload (a
-// source that breaks a fresh compiler), or any failure once the compiler is off. Past the reload cap
-// a compiler failure turns the compiler off: once broken it stayed broken (console, TuizaVita), and
-// failing at once is cheaper.
+// source that breaks a fresh compiler; injected ones excepted), or any failure once the compiler is
+// off. Past the reload cap a compiler failure turns the compiler off: once broken it stayed broken
+// (console, TuizaVita), and failing at once is cheaper.
 std::vector<unsigned char> compile_gxp(uint32_t stage,const char* source,bool& remember) {
     std::lock_guard<std::mutex> lock(compileMutex);
     remember=false;
@@ -436,11 +442,12 @@ std::vector<unsigned char> compile_gxp(uint32_t stage,const char* source,bool& r
         if(!compilerReloads.available())compilerReloads.off=true;
         remember=compilerReloads.off;return {};
     }
-    CompileResult r=compile_once(stage);
+    const auto inject=compilerReloads.injection();
+    CompileResult r=compile_once(stage,inject!=CompilerReloads::NoInjection);
     if(r.verdict==CompileVerdict::CompilerFailure) {
         const char* kind=stage==StageVertex?"vertex":"fragment";
         char text[120];
-        if(compileAllocFailed) {
+        if(compileAllocFailed && inject==CompilerReloads::NoInjection) {
             compilerReloads.pending=true;
         } else if(!compilerReloads.available()) {
             compilerReady=false;compilerReloads.off=true;remember=true;
@@ -448,7 +455,7 @@ std::vector<unsigned char> compile_gxp(uint32_t stage,const char* source,bool& r
                           unsigned(MaxCompilerReloads),r.why,kind);
             twv::vita::telemetryText("shader_compiler_reload",text);
         } else if(reload_compiler(r.why)) {
-            r=compile_once(stage);
+            r=compile_once(stage,inject==CompilerReloads::InjectBoth);
             const bool compiled=r.verdict==CompileVerdict::Program;
             ++(compiled?compilerRetrySuccesses:compilerRetryFailures);
             std::snprintf(text,sizeof text,"%s %s",kind,compiled?"compiled":
@@ -456,7 +463,7 @@ std::vector<unsigned char> compile_gxp(uint32_t stage,const char* source,bool& r
             twv::vita::telemetryText("shader_compiler_retry",text);
             if(r.verdict==CompileVerdict::CompilerFailure) {
                 compilerReloads.pending=true;
-                remember=!compileAllocFailed;
+                remember=!compileAllocFailed && inject==CompilerReloads::NoInjection;
             }
         } else remember=compilerReloads.off; // the unload failed: off
     }
@@ -1355,6 +1362,7 @@ void gxm_report() {
     twv::vita::telemetryEvent("gxm_compiler_abandoned_bytes",compilerAbandonedBytes);
     twv::vita::telemetryEvent("gxm_compiler_ready",compilerReady);
     twv::vita::telemetryEvent("gxm_stage_failures_skipped",stageFailuresSkipped);
+    if(compilerReloads.failEvery)twv::vita::telemetryEvent("gxm_compiler_injected_failures",compilerReloads.injected);
     twv::vita::telemetryEvent("gxm_vertex_programs",vertexVariants);
     twv::vita::telemetryEvent("gxm_fragment_programs",fragmentVariants);
     twv::vita::telemetryEvent("gxm_generic_attribute_programs",genericAttributeVariants);
@@ -1814,12 +1822,13 @@ extern "C" int twv_gxm_texture_pool_select(unsigned mib) {
     texturePoolBytes=uint32_t(mib)<<20;
     return 1;
 }
-// --vita-shader-compiler-reload=N (main_vita.cpp, test only): the compiler is reloaded before every
-// Nth compile that runs it, so a short console run goes through the recovery path (compile_gxp),
-// within the same cap as the reloads after a failure. Before init.
-extern "C" int twv_gxm_shader_compiler_reload_select(unsigned every) {
+// --vita-shader-compiler-reload=N|fail:N (main_vita.cpp, test only), before init. N: the compiler is
+// reloaded before every Nth compile that runs it, within the same cap as the reloads after a
+// failure. fail:N: every Nth such compile is reported as an internal error (gxm_compiler_policy.hpp,
+// CompilerReloads::injection), so a short console run goes through the whole recovery path.
+extern "C" int twv_gxm_shader_compiler_reload_select(unsigned every,int fail) {
     if(ready || every<1 || every>1000)return 0;
-    compilerReloads.forceEvery=every;
+    (fail?compilerReloads.failEvery:compilerReloads.forceEvery)=every;
     return 1;
 }
 // backend.cpp (push_draw_command), right after gxm_program returned 0: 1 when every stage that

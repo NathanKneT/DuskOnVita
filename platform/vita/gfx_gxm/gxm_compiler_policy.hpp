@@ -36,7 +36,9 @@ constexpr uint32_t MaxCompilerReloads=16;
 struct CompilerReloads {
     uint32_t done=0;         // reload attempts (unload and load) so far, forced ones included
     uint32_t forceEvery=0;   // --vita-shader-compiler-reload=N (test only): 0 off
+    uint32_t failEvery=0;    // --vita-shader-compiler-reload=fail:N (test only): 0 off
     uint64_t realCompiles=0; // compiles that ran the compiler (GXP cache misses)
+    uint32_t injected=0;     // compiles given an injected failure so far (fail:N)
     bool pending=false;      // reload before the next compile: it failed again after a reload, a
                              // load failed or loaded it differently, or an allocation returned NULL
     bool off=false;          // given up (an unload failed, or a failure with no reload left): for good
@@ -52,5 +54,16 @@ struct CompilerReloads {
         return pending?Pending:forced?Forced:None;
     }
     void attempted() {++done;pending=false;}
+    // fail:N, after before_compile: every Nth real compile is reported as an internal error, whatever
+    // the compiler gave, in turn on its first result only (InjectFirst: the compile run again after
+    // the reload is real, so shader_compiler_retry shows a recovery) and on both results (InjectBoth:
+    // the stage fails, its pipeline asks again later: gfx_pipeline_retry, gfx_pipeline_recovered).
+    // Only while the reloads an injection costs remain (InjectBoth: the reload and the one before the
+    // next compile), so an injection never uses up the cap and never turns the compiler off.
+    enum Inject {NoInjection,InjectFirst,InjectBoth};
+    Inject injection() {
+        if(!failEvery || realCompiles%failEvery || !available() || done+2>MaxCompilerReloads)return NoInjection;
+        return ++injected%2?InjectFirst:InjectBoth;
+    }
 };
 }

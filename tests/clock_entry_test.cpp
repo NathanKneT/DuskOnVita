@@ -65,7 +65,8 @@ struct EntryState {
     int saveImport = -1; // twv_vita_save_import_select's argument, -1 when not called
     std::map<int, int> fastActors; // twv_vita_fast_actor_select's arguments by switch
     std::vector<int> fastPainter; // twv_vita_fast_painter_select's modes, by option
-    int compilerReload = -1; // twv_gxm_shader_compiler_reload_select's argument, -1 when not called
+    int compilerReload = -1; // twv_gxm_shader_compiler_reload_select's arguments, -1 when not called
+    int compilerFail = -1;
     // settingsConfigure (ui/settings_screen.cpp): what the settings page is given.
     bool configured = false;
     twv::vita::VitaSettings inForce, stored;
@@ -301,8 +302,8 @@ extern "C" int twv_vita_bundle_select(std::uint32_t features, std::uint32_t memo
 }
 extern "C" std::uint32_t twv_vita_bundle_compiled() { return 1; }
 // --vita-shader-compiler-reload (gfx_gxm/gxm_backend.cpp): a test switch, not a renderer option.
-extern "C" int twv_gxm_shader_compiler_reload_select(unsigned every) {
-    state.compilerReload = int(every); return every >= 1 && every <= 1000;
+extern "C" int twv_gxm_shader_compiler_reload_select(unsigned every, int fail) {
+    state.compilerReload = int(every); state.compilerFail = fail; return every >= 1 && every <= 1000;
 }
 // The disc search (disc/disc_locate.cpp, tested in disc_image_test.cpp): here game.iso when the
 // fixture file exists, its ID and region from its first bytes, read in place as an ISO. A search
@@ -457,8 +458,20 @@ int main() {
     // The shader compiler reload test switch keeps the profile, and is written to the receipts.
     fixedTicks = -1;
     assert(run("--vita-shader-compiler-reload=5") == 7 && state.text.at("play_profile") == "on");
-    assert(state.compilerReload == 5 && state.events.at("shader_compiler_reload_requested") == 5);
+    assert(state.compilerReload == 5 && state.compilerFail == 0 && state.events.at("shader_compiler_reload_requested") == 5);
+    assert(!state.events.count("shader_compiler_fail_requested"));
     assert(state.gpuBackend == 1 && state.gpuFeatures == 79u + PlayGxmAdditions && fixedTicks == 2);
+    // fail:N (injected compiler failures) the same way, with its own receipt.
+    fixedTicks = -1;
+    assert(run("--vita-shader-compiler-reload=fail:7") == 7 && state.text.at("play_profile") == "on");
+    assert(state.compilerReload == 7 && state.compilerFail == 1 && state.events.at("shader_compiler_fail_requested") == 7);
+    assert(!state.events.count("shader_compiler_reload_requested") && state.gpuBackend == 1 && fixedTicks == 2);
+    // Refused without the GXM backend: vitaGL compiles through its own copy of the compiler.
+    for (const char* bad : {"--vita-profile=off --vita-shader-compiler-reload=5",
+                            "--vita-gpu=vgl --vita-shader-compiler-reload=fail:3"}) {
+        checkRejected(run(bad));
+        assert(state.compilerReload == -1);
+    }
     // A renderer, GPU backend or feature choice, or --vita-ticks, turns it off (the old all-off defaults
     // for everything not chosen, full receipts).
     fixedTicks = -1;
@@ -865,7 +878,11 @@ int main() {
                             "--vita-disc-read-test=0", "--vita-disc-read-test=2000",
                             "--vita-shader-compiler-reload=0", "--vita-shader-compiler-reload=1001",
                             "--vita-shader-compiler-reload=", "--vita-shader-compiler-reload=4x",
-                            "--vita-shader-compiler-reload=2 --vita-shader-compiler-reload=2"}) {
+                            "--vita-shader-compiler-reload=2 --vita-shader-compiler-reload=2",
+                            "--vita-shader-compiler-reload=fail:", "--vita-shader-compiler-reload=fail:0",
+                            "--vita-shader-compiler-reload=fail:1001", "--vita-shader-compiler-reload=fail5",
+                            "--vita-shader-compiler-reload=fail:2x",
+                            "--vita-shader-compiler-reload=3 --vita-shader-compiler-reload=fail:3"}) {
         checkRejected(run(bad));
         assert(state.compilerReload == -1);
     }

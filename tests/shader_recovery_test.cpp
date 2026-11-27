@@ -63,6 +63,39 @@ static void reloads() {
     assert(n==MaxCompilerReloads && every.realCompiles==40);
 }
 
+static void injections() {
+    // fail:N: every Nth real compile, first-result-only and both-results in turn.
+    CompilerReloads r;r.failEvery=4;
+    std::vector<int> kinds;
+    for(int i=1;i<=12;++i) {
+        assert(r.before_compile()==CompilerReloads::None);
+        const auto k=r.injection();
+        if(i%4)assert(k==CompilerReloads::NoInjection);
+        else kinds.push_back(k);
+    }
+    assert((kinds==std::vector<int>{CompilerReloads::InjectFirst,CompilerReloads::InjectBoth,CompilerReloads::InjectFirst}));
+    // Never with fewer than the two reloads an injection may cost, so it never uses up the cap.
+    CompilerReloads low;low.failEvery=1;low.done=MaxCompilerReloads-2;
+    low.before_compile();
+    assert(low.injection()!=CompilerReloads::NoInjection);
+    low.done=MaxCompilerReloads-1;low.before_compile();
+    assert(low.injection()==CompilerReloads::NoInjection);
+    CompilerReloads off;off.failEvery=1;off.off=true;off.before_compile();
+    assert(off.injection()==CompilerReloads::NoInjection);
+    // fail:1 as a console run spends it: an injection costs 1 (first) or 2 (both) reloads, so they end
+    // with reloads to spare and every later compile is real.
+    CompilerReloads run;run.failEvery=1;
+    uint32_t injected=0;
+    for(int i=0;i<100;++i) {
+        if(run.before_compile()!=CompilerReloads::None)run.attempted(); // the pending reload
+        const auto k=run.injection();
+        if(k==CompilerReloads::NoInjection)continue;
+        ++injected;run.attempted();                       // the reload after the failure
+        if(k==CompilerReloads::InjectBoth)run.pending=true; // failed again: reload before the next
+    }
+    assert(injected==run.injected && injected>=8 && run.done<=MaxCompilerReloads && run.available());
+}
+
 static void program_retries() {
     ProgramRetryStagger stagger;
     // Never failed: due at once, whatever the frame and the stored retry frame.
@@ -103,8 +136,9 @@ static void program_retries() {
 int main() {
     verdicts();
     reloads();
+    injections();
     program_retries();
-    std::puts("shader_recovery_test: compile verdicts, reload cap and forced reloads, off for good, "
+    std::puts("shader_recovery_test: compile verdicts, reload cap, forced and injected failures, off for good, "
               "program retry back-off, stagger and lasting failures passed");
     return 0;
 }

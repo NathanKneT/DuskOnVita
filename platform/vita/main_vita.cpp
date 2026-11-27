@@ -50,7 +50,7 @@ extern "C" int twv_vita_shader_capture_select(int enabled) __attribute__((weak))
 extern "C" int twv_vita_neon_decode_select(int mode) __attribute__((weak));
 extern "C" int twv_vita_pipeline_fast_select(int mode) __attribute__((weak));
 extern "C" int twv_gxm_texture_pool_select(unsigned mib) __attribute__((weak));
-extern "C" int twv_gxm_shader_compiler_reload_select(unsigned every) __attribute__((weak));
+extern "C" int twv_gxm_shader_compiler_reload_select(unsigned every, int fail) __attribute__((weak));
 // Strong on purpose: it pulls runtime/gx_thread.o (and the worker's core hook) into the link.
 extern "C" int twv_vita_gx_thread_pin_main(void);
 // G0/G1 (gfx_vgl/gpu_dispatch.cpp): backend, draw digest and frame capture. Absent in null-graphics builds.
@@ -598,10 +598,12 @@ int main(int, char**) {
     // --vita-gxm-texture-pool=MIB (test only, gfx_gxm/gxm_backend.cpp): the GXM texture pool's size
     // instead of 32 MiB, so that an emulator run reaches a full pool in a few area changes.
     long texturePoolMib = 0;
-    // --vita-shader-compiler-reload=N (test only, gfx_gxm/gxm_backend.cpp): the GXM backend reloads its
-    // shader compiler before every Nth compile, so a short console run goes through the recovery path.
-    // Not a renderer option: the play profile stays.
+    // --vita-shader-compiler-reload=N|fail:N (test only, gfx_gxm/gxm_backend.cpp): the GXM backend
+    // reloads its shader compiler before every Nth compile (N), or reports every Nth compile as an
+    // internal error (fail:N), so a short console run goes through the recovery path. Not a renderer
+    // option: the play profile stays. GXM only (vitaGL has its own copy of the compiler).
     long compilerReloadEvery = 0;
+    bool compilerReloadFail = false;
     bool inputScript = false;
     if (haveArgs) {
         for (char* token = std::strtok(extra, " \t\r\n"); token; token = std::strtok(nullptr, " \t\r\n")) {
@@ -699,13 +701,17 @@ int main(int, char**) {
                 continue;
             }
             if (std::strncmp(token, "--vita-shader-compiler-reload=", 30) == 0) {
+                const char* value = token + 30;
+                const bool fail = std::strncmp(value, "fail:", 5) == 0;
+                if (fail) value += 5;
                 // Digits only: json_int alone would take "4x" as 4.
-                if (compilerReloadEvery || std::strspn(token + 30, "0123456789") != std::strlen(token + 30) ||
-                    !twv::vita::json_int(token + 30, compilerReloadEvery) ||
+                if (compilerReloadEvery || std::strspn(value, "0123456789") != std::strlen(value) ||
+                    !twv::vita::json_int(value, compilerReloadEvery) ||
                     compilerReloadEvery < 1 || compilerReloadEvery > 1000) {
-                    argsError("--vita-shader-compiler-reload needs 1..1000, once");
+                    argsError("--vita-shader-compiler-reload needs N or fail:N (N 1..1000), once");
                     argsExit();
                 }
+                compilerReloadFail = fail;
                 continue;
             }
             if (std::strncmp(token, "--vita-disc-read-test=", 22) == 0) {
@@ -1088,12 +1094,15 @@ int main(int, char**) {
         twv::vita::telemetryEvent("gxm_texture_pool_requested_mib", texturePoolMib);
     }
     if (compilerReloadEvery) {
-        if (!twv_gxm_shader_compiler_reload_select ||
-            !twv_gxm_shader_compiler_reload_select(unsigned(compilerReloadEvery))) {
-            argsError("--vita-shader-compiler-reload needs the GXM backend in this build");
+        // The renderer is chosen by now (profile or typed): vitaGL compiles through its own copy of
+        // libshacccg, which this switch would not touch.
+        if (gpuOptions.backend != 1 || !twv_gxm_shader_compiler_reload_select ||
+            !twv_gxm_shader_compiler_reload_select(unsigned(compilerReloadEvery), compilerReloadFail)) {
+            argsError("--vita-shader-compiler-reload needs the GXM backend (--vita-gpu=gxm, the play profile's)");
             argsExit();
         }
-        twv::vita::telemetryEvent("shader_compiler_reload_requested", compilerReloadEvery);
+        twv::vita::telemetryEvent(compilerReloadFail ? "shader_compiler_fail_requested" :
+                                  "shader_compiler_reload_requested", compilerReloadEvery);
     }
     if (gpuOptions.any()) {
         if (!gpuOptions.consistent() || !twv_vita_gpu_select ||
