@@ -6,13 +6,43 @@ and complain about the most. One rule for everything here: the game has to behav
 original. Anything that changes the picture, or how random events roll, is a setting, and the
 default stays faithful.
 
-## Done on 26 Nov 2026 (emulator; the console check is next)
+## Done on 26-27 Nov 2026, version 0.9.1
 
-- Areas losing their textures after several area changes, drawn plain grey until the game was
-  restarted (a player's report on 0.9.0): the GPU texture pool no longer fills up with textures
-  nothing draws, and a texture that finds no room gets its picture as soon as there is room again.
+- Areas drawn plain grey after a while in one session, until the game was restarted (a player's
+  report on 0.9.0). Found on the console: the Vita's shader compiler broke after some minutes of
+  play (it needs 16-byte aligned memory and got 8) and every later shader failed. It now has a heap
+  of its own, is reloaded when that heap runs low or when it fails, and a draw whose shader failed is
+  asked for again. Checked in scripted sessions on a PS Vita 1000, at the same frame rates as 0.9.0.
+- The GPU texture pool no longer fills up with textures nothing draws, and a texture that finds no
+  room gets its picture as soon as there is room again (checked on the console with the pool cut to
+  12 MiB: 41 area changes, no texture without room).
 - The log writes the texture pool and who holds it at every area change
-  (`tools/vita_memory_report.py`).
+  (`tools/vita_memory_report.py`), and every step of the shader compiler's recovery.
+
+## Planned for 0.10
+
+- **The minimap in play, drawn once and kept.** Drawn on the CPU every frame, as the map screens
+  are, it cost too much on the console (27 Nov): Hyrule Field went from 30 to 7 FPS and Ordon
+  village from 30 to 15.5, so 0.9.1 ships without it. Next: keep the 8-bit picture of the static
+  part (background, rooms, lines) per room, floor and switch state, and draw only Link's cursor and
+  the icons each frame, into two or three textures in turn; then a setting, on by default if it is
+  cheap enough.
+- **The extended memory mode.** `ATTRIBUTE2=12` in the `param.sfo` was granted on a PS Vita 1000:
+  178 MiB of free main memory at start instead of 69 (+109 MiB), video memory unchanged, the game
+  running normally. Nothing uses the extra memory yet; it goes in with something that needs it (a
+  larger heap, the minimap's cache), and the other applications close when the game starts.
+- **The third core.** The GXM submission thread asks for core 3 and gets core 2: the console refuses
+  core 3 to applications (`0x80028025`, an illegal CPU affinity mask) unless the CapUnlocker kernel
+  plugin is installed. Moving the submission or the sound there is for players with that plugin.
+- **vitaGL updated** (59 commits past the pinned one; the fallback renderer only).
+- **The shader compiler's recovery, the rare cases** found in review: a module whose stop ran but
+  whose unload failed is kept in use; repeated unload failures use up the 64 heap reloads and then
+  turn the compiler off; past both caps a stage that runs short is retried with back-off for the
+  rest of the session; the 12 MiB heap could be made at the first compile instead of at start; the
+  cost of reading the heap's statistics after every compile is to be timed on the console.
+- **Settings in a test sequence:** a `sequence.txt` run ignores `vita_settings.json` at start, but a
+  change made on the settings page during that run then saves the file from the defaults, losing the
+  player's own settings. The page should not save in a sequence run.
 
 ## Done on 14 Nov 2026
 
@@ -88,10 +118,10 @@ default stays faithful.
 | 1 | A steady 30 FPS in towns and fields | Open Hyrule Field 29 FPS, Castle Town 25.5-27, Snowpeak Ruins 19, Kakariko 18-19, Ordon village 14-16 and about 10 in its widest view, the Palace of Twilight entrance and the field's enemy areas around 14. The main thread is the limit in all of them. The villages come first: 24 to 25 FPS in the worst view is the bar | Find out where the GX worker's backend step spends its time (a console run), then move GXM submission to the third core or keep each material's decoded state; time the part of each game tick that no timer covers yet |
 | 2 | No shader stutter anywhere | Rare in the bench places once the warm-up file covers them | A warm-up file for the whole game. How it gets to players is still open, since it's derived from the game's materials |
 | 2b | Sound on time everywhere | Late buffers are gone except in the enemy areas of Hyrule Field (about a quarter late: the mixer needs 7 ms of a 10.7 ms buffer with 39 voices) | Make the mixer cheaper, or give the sound thread a core of its own there |
-| 3 | Long sessions without crashes | Test runs last minutes, not hours; the log writes the texture pool and the C heap at every area change (26 Nov) | Long scripted runs in the emulator, a pass over the spots where other ports crash, then an hour of real play on the console with the memory receipts |
+| 3 | Long sessions without crashes | Scripted sessions of 20 to 40 minutes on the console (27 Nov) found and checked the shader compiler fix; the log writes the texture pool, the C heap and the compiler's recovery at every area change | A pass over the spots where other ports crash, then an hour of real play on the console with the memory receipts |
 | 4 | Your disc, your language | ISO, CISO, GCZ; the region, language and Enter button from the disc and the Vita (done, checked in the emulator) | A USA and a Japanese disc on the console |
 | 5 | Settings without editing files | The settings page, presets and Speed-ups are in | The HUD kept sharp while the 3D is scaled; shadow and bloom settings once those effects exist |
-| 6 | Minimap, then shadows and bloom | The map screens are drawn (14 Nov, on the CPU); the minimap, shadows and bloom are not: EFB copies aren't in | Copies and off-screen targets on GXM, the minimap first, redrawn only when it changes so the field keeps its speed; then shadows and bloom as settings |
+| 6 | Minimap, then shadows and bloom | The map screens are drawn (14 Nov, on the CPU); the minimap drawn the same way every frame costs too much (Hyrule Field 30 to 7 FPS, 27 Nov); shadows and bloom need EFB copies, which aren't in | The minimap's static part drawn once and kept (0.10, above); then copies and off-screen targets on GXM for shadows and bloom, as settings |
 | 7 | Sleep and resume | Not tested | A console checklist: sleep mid-game, in a cutscene and right after saving, and go back and forth to LiveArea; check picture, sound, gyro, touch, speed and the in-game clock |
 | 8 | Measure where it actually hurts | Six bench places | Add a horse ride across the field, some grass, a dungeon; count hitches over 100 ms; run the bench before every release |
 | 9 | Releases you can trust | First test release with a short install guide | A changelog and the bench table with every release, a short "how to send a crash log" |

@@ -15,7 +15,7 @@ Vita side of things: a renderer that turns Aurora's GX commands into GXM (or
 [vitaGL](https://github.com/Rinnegatamante/vitaGL)), audio, input, memory, a lot of logging, and a
 small stack of patches on top of the pinned upstreams.
 
-## Where it's at (14 Nov 2026, version 0.9.0)
+## Where it's at (27 Nov 2026, version 0.9.1)
 
 - **You can install it and play, but it's not comfy yet.** On my PS Vita 1000 it boots from your
   disc image to the title screen, a new game starts, the opening in Ordon plays, and saving works.
@@ -23,6 +23,10 @@ small stack of patches on top of the pinned upstreams.
   the original runs at 30. The villages are the slowest: Ordon 14 to 16 FPS and about 10 when you
   stand in the middle and look across the whole village, Kakariko 18 to 19. The game keeps its
   normal speed down to 15 FPS; below that, everything slows down with it.
+- **New in 0.9.1 (27 Nov):** the grey areas some players got after a while are fixed. The shader
+  compiler the game loads from the Vita stopped working after some minutes of play, and every area
+  entered after that lost what needed a new shader; it now has memory of its own and is reloaded if
+  it fails. The GPU texture memory no longer fills up over area changes either.
 - **New on 14 Nov:** the map screens draw their map (the dungeon map with its rooms and doors, the
   field map with its terrain and zoom; the minimap in play is still off), and a crash at area
   changes is fixed (the game could stop when entering an area or restarting after a fall).
@@ -272,7 +276,7 @@ times the damage, no heart drops (the two halves of the HD version's Hero Mode t
 mirrored picture). Cheats: infinite hearts, arrows, bombs, rupees, lantern oil and air. Game settings go to Dusklight's `config.json`, the
 port's own to `ux0:data/twilight-vita/vita_settings.json`.
 
-## Known issues (0.9.0)
+## Known issues (0.9.1)
 
 - Slow places: Ordon village 14 to 16 FPS (about 10 in its widest view), the Palace of Twilight
   entrance and the enemy areas of Hyrule Field around 14, Kakariko 18 to 19, Snowpeak Ruins 19, the
@@ -280,12 +284,9 @@ port's own to `ux0:data/twilight-vita/vita_settings.json`.
 - In the enemy areas of Hyrule Field about a quarter of the sound buffers are produced late (the
   sound mixer needs most of a buffer's time with 39 voices playing). No crackle was heard in
   testing, but it can happen there.
-- The minimap in play is not drawn (the map screens are); neither are Link's real-time shadow,
-  water effects, bloom, depth of field and heat haze.
+- The minimap in play is not drawn yet (the map screens are; the minimap is planned for 0.10);
+  neither are Link's real-time shadow, water effects, bloom, depth of field and heat haze.
 - Some textures flicker.
-- After several area changes an area can lose its textures and show plain grey surfaces; restarting
-  the game brings them back. Fixed for the next version (26 Nov, checked in the emulator, console
-  check pending): see [CHANGELOG.md](CHANGELOG.md).
 - The first visit to an area stalls while its shaders compile, about 0.4 s for each new one on the
   console (32 of them, 14 s in all, on a first visit to four areas of Hyrule Field); later visits
   don't. No prepared shader set ships with a release.

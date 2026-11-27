@@ -3,20 +3,36 @@
 Dates are the days the work was checked on a PS Vita 1000. Frame rates are console measurements;
 [docs/benchmarks.csv](docs/benchmarks.csv) has the runs.
 
-## Next version (not released yet)
+## 0.9.1 (November 2026)
+
+A fix version. No game data is included: you need your own dump of the GameCube disc.
 
 Fixes
-- Areas that lost their textures after several area changes and stayed plain grey until the game
-  was restarted (a player's report on 0.9.0: past Faron Woods, then the twilight castle's sewers and
-  tower). The 32 MiB GPU texture pool kept up to 14 MiB of textures nothing drew: 6 MiB of EFB copy
-  textures this port never writes, and the earlier areas' textures, in pieces spread over the pool
-  (40 to 60 free fragments within a few area changes). A texture that then found no room was drawn
-  blank for as long as it was on screen. Now the copies take no memory, the textures nothing draws
-  any more go a few frames after an area change when the pool is more than half full, and a texture
-  that finds no room is made again as soon as there is room. Checked in the emulator, with a smaller
-  pool to force the case; the console check is still to do (26 Nov).
-- The log writes the texture pool and who holds it at every area change; `tools/vita_memory_report.py`
-  prints it as a table (26 Nov).
+- Areas that turned plain grey after a while in one session, with Link and the HUD still drawn,
+  until the game was restarted (a player's report on 0.9.0: past Faron Woods, then the twilight
+  castle's sewers and tower). The cause, found on the console: the shader compiler the game loads
+  from the Vita (`libshacccg.suprx`) began to fail with "fatal internal error" after some minutes of
+  play, and from then on every new shader failed, so whatever needed one was not drawn. In a scripted
+  session on a PS Vita 1000 it broke in the 16th minute, in Castle Town, and the castle's sewers were
+  drawn as plain grey. Its memory came from the game's heap, 8-byte aligned; it needs 16. Now the
+  compiler has a heap of its own (12 MiB, 16-byte aligned), so its allocations, about 163,000 for
+  each shader, never touch the game's; when that heap runs low, or if the compiler fails anyway, it
+  is unloaded and loaded again and the shader is compiled again, and a draw whose shader failed is
+  asked for again a moment later, so an area that lost a shader comes back without a restart. On
+  the console: 225 compiles from an empty shader cache with no failure, 15 reloads after injected
+  failures and 5 after a full heap, all clean, the sewers and the castle roof drawn, and the same
+  frame rates as 0.9.0 in every area measured (27 Nov). ⟨fix2: the 40-minute session⟩
+- The GPU texture memory filled up over area changes. The 32 MiB texture pool kept up to 14 MiB of
+  textures nothing drew: 6 MiB of EFB copy textures this port never writes, and the earlier areas'
+  textures, in pieces spread over the pool (40 to 60 free fragments within a few area changes). A
+  texture that then found no room was drawn blank for as long as it was on screen. Now the copies
+  take no memory, the textures nothing draws any more go a few frames after an area change when the
+  pool is more than half full, and a texture that finds no room is made again as soon as there is
+  room. On the console, with the pool cut to 12 MiB to force the case, 41 area changes in one
+  session left no texture without room (26 and 27 Nov).
+- The log writes the texture pool and who holds it at every area change
+  (`tools/vita_memory_report.py` prints it as a table), and what the shader compiler did: its heap,
+  each reload and its reason, and each draw asked for again (26 and 27 Nov).
 
 ## 0.9.0 (November 2026)
 
