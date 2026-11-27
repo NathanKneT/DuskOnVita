@@ -64,8 +64,8 @@ SDL3, the psp2 stubs) use it. Rules:
 ## Memory
 
 The newlib heap is 160 MiB (`_newlib_heap_size_user`, `main_vita.cpp`); GPU memory comes from vitaGL's
-own pools, split between RAM and CDRAM by `--vita-memory-pools` (the GXM backend has its own, and
-gives the shader compiler a 12 MiB heap outside newlib's: "Shaders" below). The game's heaps are bounded for a
+own pools, split between RAM and CDRAM by `--vita-memory-pools` (the GXM backend has its own; the
+shader compiler allocates from newlib's heap, as in 0.9.0: "Shaders" below). The game's heaps are bounded for a
 handheld (patch `dusklight/0009`): 64 MiB MEM1 and 16 MiB ARAM, twice the original archive and J2D
 heaps and six times the original game heap, instead of Dusklight's desktop reserves. These are initial
 capacities, not a validated full-game budget.
@@ -97,12 +97,13 @@ again at every area load did not make and delete kernel objects each time, and w
 mostly do not either. Only a mutex unlocked with no waiter and condition variables with no waiter
 can be pooled, which holds because their guest objects are dead. What the pool cannot keep is
 destroyed after the table's lock is released, since every allocation's `OSLockMutex` waits on that
-lock. The game ran 2 to 3 times slower on the console with the first version, which walked every
-node of the three maps (about 600) and destroyed under their locks (rc4, 28 Nov). The cause is not
-yet measured: that walk and the kernel objects deleted and made again are the leading suspects.
-On a PC the walk cost 1.6 µs a call against 78 ns for the search and 11 ns for a skip. The test
-switch `--vita-os-forget=on|count|off` measures it on the console without a rebuild ("count" finds
-the entries but erases none, so the tables grow as before; "off" does nothing). Every area change
+lock. On the console the release costs about 15 µs a call (rc7, 28 Nov: 6729 calls, 101 ms in all
+from boot to the first area, then 4 to 21 ms per area). The first version walked every node of the
+three maps (about 600) and destroyed under their locks; that was costly too (on a PC 1.3 to 1.6 µs a
+call against 61 to 78 ns for the search and 9 to 11 ns for a skip), but the 2 to 3 times slower game
+of rc4 to rc7 came from the shader compiler's private heap ("Shaders" below). The test switch
+`--vita-os-forget=on|count|off` compares the release's cost on the console without a rebuild
+("count" finds the entries but erases none, so the tables grow as before; "off" does nothing). Every area change
 writes the tables' sizes, what releasing entries cost (calls, erases, pool hits and misses,
 destroys, time), and checks that the process can still make a semaphore
 ([PERFORMANCE.md](PERFORMANCE.md), "Receipts").
@@ -169,23 +170,24 @@ switches below.
 - **Shaders:** the same generated Cg, compiled with the console's own `libshacccg` and vitaGL's
   settings, cached as GXP files in `ux0:data/twilight-vita/gxp_cache/` (keyed by source, options and
   compiler, checked with `sceGxmProgramCheck` before use). The warm-up bundle fills the same cache.
-  The compiler's allocations are 16-byte aligned (newlib's `malloc` gives 8) and come from a heap
-  of its own, never from the game's newlib heap: a 12 MiB
-  `SceClibMspace` in one block of main memory, made when the module is loaded. It makes about
-  163,000 allocations per compile; with `memalign` on the newlib heap, after about 180 compiles
-  (a cold GXP cache) the whole game ran about twice as slow for the rest of the session, with
-  more free space scattered in that heap, while the same compiles with plain `malloc` kept full
-  speed. The compiler keeps about 30 KB per compile (5.5 MB after 183) and needs about 2.7 MB
-  more while one runs: when less than 4 MiB of the heap is left (about every 280 compiles), the
-  module is unloaded and loaded again before the next compile ("heap full"), with a new heap.
-  Those reloads have a cap of their own (64), apart from the failure reloads below; one whose
-  unload fails keeps the module and its heap in use and tries again before a later compile. An
-  allocation that returns NULL on this heap is a full heap, not a broken compiler: the compile is
-  not run again at once, a heap-full reload comes before the next compile, and a stage that ran
-  short on a fresh heap (no compile completed on it) cannot fit, so it is not compiled again in
-  the session. If the block
-  or the mspace cannot be made, that module allocates from newlib's `malloc` instead, aligned by
-  a header of its own rather than `memalign`. A compile that fails inside the compiler for real (no
+  The compiler allocates with newlib's `malloc` and `free`, exactly as 0.9.0 (8-byte aligned, no
+  header), about 163,000 allocations per compile; a real compile takes about 0.5 s on average with
+  it on the console (1.3 s at most), and 0.9.0 compiled 183 and 252 stages from a cold cache at full
+  speed. Release candidates 3 to 7 of 0.9.1 gave the compiler a 12 MiB `SceClibMspace` of its own,
+  16-byte aligned, for two causes that proved wrong (the failures below came from the kernel
+  objects; an earlier build's slowdown came from `memalign` on the game's heap). Measured on the
+  console, every compile took 3 to 6 times longer on it, worse as it filled: 1.7 to 3.1 s on
+  average, up to 8.8 s, a 44 s frame on a cold cache, and the game ran 2 to 3 times slower. That
+  heap is a test option now, `--vita-shader-compiler-heap=MIB`: an mspace of MIB MiB in one block
+  of main memory, made at each load of the module. The compiler keeps about 30 KB per compile
+  (5.5 MB after 183) and needs about 2.7 MB more while one runs, so when less than the reserve is
+  left on that heap the module is unloaded and loaded again before the next compile ("heap full"),
+  with a new heap; those reloads have a cap of their own (64), and one whose unload fails keeps the
+  module and its heap in use and tries again before a later compile. An allocation that returns
+  NULL on that heap is a full heap, not a broken compiler: the compile is not run again at once, a
+  heap-full reload comes before the next compile, and a stage that ran short on a fresh heap (no
+  compile completed on it) cannot fit, so it is not compiled again in the session. If the block or
+  the mspace cannot be made, that module allocates from newlib's `malloc`. A compile that fails inside the compiler for real (no
   output, an internal error or any error at line 0, no program without a source error; not an
   allocation that returned NULL) is never followed by a reload: on the console such failures
   ("fatal internal error" on a compile after minutes of play, then on every compile) came from a
@@ -195,15 +197,15 @@ switches below.
   stays broken was seen only in a process out of kernel objects, and one internal error on one
   shader, or a limit reported at line 0, must not grey every later stage. It goes off for the
   session at the third real failure in a row (no compile gave a program in between), or at a real
-  failure once the area-change semaphore probe has failed. The private heap, its alignment and the
-  reloads are hardening. A failure injected with `--vita-shader-compiler-reload=fail:N` still
-  unloads and loads the module again, with its extensions and allocator set again, and that
-  compile runs once more (if that one fails for real, it counts as a real failure); after any unload the heap is destroyed, with whatever the old module
-  still held, and a new one is made for the new module. A reload whose extensions come back
-  otherwise than at the first load counts as a failed load, so no stage is compiled or cached
-  without them. On the newlib fallback, after an allocation that returned NULL the compile is not
-  run again at once: the module is reloaded before the next compile. At most 16 failure reloads
-  per process (on the newlib fallback each leaves the old module's memory unreturned); past them,
+  failure once the area-change semaphore probe has failed. A failure injected with
+  `--vita-shader-compiler-reload=fail:N` (test only) still unloads and loads the module again,
+  with its extensions and allocator set again, and that compile runs once more (if that one fails
+  for real, it counts as a real failure); after any unload a private heap is destroyed, with
+  whatever the old module still held, and a new one is made for the new module. A reload whose
+  extensions come back otherwise than at the first load counts as a failed load, so no stage is
+  compiled or cached without them. On newlib's `malloc`, after an allocation that returned NULL the
+  compile is not run again at once: the module is reloaded before the next compile. At most 16
+  failure reloads per process (on newlib's `malloc` each leaves the old module's memory unreturned); past them,
   or when the unload of a failure reload fails (the module and its heap stay), the compiler is off
   for the session. A stage with a source error, a real compiler failure, one that cannot fit in a
   fresh heap, or any once the compiler is off, is not compiled again in the session; any other failed

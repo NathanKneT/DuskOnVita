@@ -23,26 +23,23 @@ Fixes
   heap or file that held it goes (patch `dusklight/0079`), and every area change writes the tables'
   size to the log, with a check that the process can still make a semaphore. On the console the
   tables stayed level from one area change to the next, with no failed check and no compiler
-  failure in 123 compiles, but the game ran 2 to 3 times slower with the first version of the fix
-  (rc4, 28 Nov). The cause is not yet measured. The leading suspects are that version's search of
-  the whole tables each time a heap was freed, and the kernel objects it then deleted and made
-  again for every new heap and file. So now the entries are found in a sorted index, their objects
-  are kept for reuse (up to 256 of each kind) instead of deleted and made again, and what is deleted
-  is deleted outside the tables' lock. The log writes what releasing them costs, and a test switch
-  (`--vita-os-forget=on|count|off`) compares the cost on the console without a rebuild. The console
-  check of this version is pending ⟨rc6: speed back to 0.9.0's, tables level past the 24th area
-  change, os_sync_forget's figures⟩.
-  Hardening, made before the cause was known and kept: the compiler has a heap of its own (12 MiB,
-  16-byte aligned), so its allocations, about 163,000 for each shader, never touch the game's; when
-  that heap runs low it is unloaded and loaded again; and a draw whose shader ran short of that
-  heap is asked for again a moment later. A shader the compiler really fails on is no longer
-  followed by loading the compiler again (with the kernel's objects used up, that stopped the
-  game): that shader is not compiled again in the session, so what needs it stays undrawn, and
-  after three such failures in a row, or once the process can no longer make kernel objects, the
-  compiler is turned off for the rest of the session. On the console: 225 compiles from an empty
-  shader cache with no failure, 15 reloads after injected failures and 5 after a full heap, all
-  clean, the sewers and the castle roof drawn, and the same frame rates as 0.9.0 in every area
-  measured (27 Nov).
+  failure in 123 compiles (rc4, 28 Nov). The compiler keeps 0.9.0's allocator, the game's malloc.
+  The release candidates from rc3 to rc7 gave it a 12 MiB heap of its own instead, made before the
+  cause above was known, and the game ran 2 to 3 times slower. Measured on the console (rc7,
+  28 Nov), every compile took 3 to 6 times longer on that heap: 1.7 to 3.1 s on average instead of
+  0.5 s, up to 8.8 s, so the game crawled while compiling with an empty shader cache. That heap is
+  now a test option only. Releasing the tables' entries costs about 15 µs a call on the console
+  (rc7); the first version's search of the whole tables was also costly (about 20 times the
+  current search on a PC), so the entries are now found in a sorted index, their objects are kept
+  for reuse (up to 256 of each kind), and what is deleted is deleted outside the tables' lock. The
+  log writes what releasing them costs, and a test switch (`--vita-os-forget=on|count|off`)
+  compares it. The console check of this version is pending ⟨rc8: compile times and frame rates
+  back to 0.9.0's, tables level past the 24th area change⟩.
+  Hardening, kept: a shader the compiler really fails on is no longer followed by loading the
+  compiler again (with the kernel's objects used up, that stopped the game): that shader is not
+  compiled again in the session, so what needs it stays undrawn, and after three such failures in
+  a row, or once the process can no longer make kernel objects, the compiler is turned off for the
+  rest of the session.
 - The GPU texture memory filled up over area changes. The 32 MiB texture pool kept up to 14 MiB of
   textures nothing drew: 6 MiB of EFB copy textures this port never writes, and the earlier areas'
   textures, in pieces spread over the pool (40 to 60 free fragments within a few area changes). A
@@ -52,7 +49,7 @@ Fixes
   room. On the console, with the pool cut to 12 MiB to force the case, 41 area changes in one
   session left no texture without room (26 and 27 Nov).
 - The log writes the texture pool and who holds it at every area change
-  (`tools/vita_memory_report.py` prints it as a table), and what the shader compiler did: its heap,
+  (`tools/vita_memory_report.py` prints it as a table), and what the shader compiler did: its allocator,
   each reload and its reason, and each draw asked for again (26 and 27 Nov).
 
 ## 0.9.0 (November 2026)
