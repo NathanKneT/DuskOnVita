@@ -73,8 +73,8 @@ before), or off (nothing done).
      auto it = map.find(mutex);
      if (it == map.end()) {
 +#if TARGET_VITA
-+        GetMutexIndex().add(reinterpret_cast<uintptr_t>(mutex));
 +        auto result = map.emplace(mutex, GetMutexPool().take());
++        GetMutexIndex().add(reinterpret_cast<uintptr_t>(mutex)); // after the entry: never a key without one
 +#else
          auto result = map.emplace(mutex, std::make_unique<PCMutexData>());
 +#endif
@@ -102,8 +102,8 @@ before), or off (nothing done).
      auto it = map.find(cond);
      if (it == map.end()) {
 +#if TARGET_VITA
-+        GetCondIndex().add(reinterpret_cast<uintptr_t>(cond));
 +        auto result = map.emplace(cond, GetCondPool().take());
++        GetCondIndex().add(reinterpret_cast<uintptr_t>(cond)); // after the entry: never a key without one
 +#else
          auto result = map.emplace(cond, std::make_unique<PCCondData>());
 +#endif
@@ -207,8 +207,8 @@ before), or off (nothing done).
      auto it = map.find(mq);
      if (it == map.end()) {
 +#if TARGET_VITA
-+        GetMsgQueueIndex().add(reinterpret_cast<uintptr_t>(mq));
 +        auto result = map.emplace(mq, GetMsgQueuePool().take());
++        GetMsgQueueIndex().add(reinterpret_cast<uintptr_t>(mq)); // after the entry: never a key without one
 +#else
          auto result = map.emplace(mq, std::make_unique<PCMessageQueueData>());
 +#endif
@@ -334,7 +334,7 @@ before), or off (nothing done).
      mq->queueSend.head = mq->queueSend.tail = nullptr;
 --- /dev/null
 +++ b/src/dusk/os_side_table.hpp
-@@ -0,0 +1,140 @@
+@@ -0,0 +1,146 @@
 +// os_side_table.hpp - Vita (patches/dusklight/0079): what the OS side tables (OSMutex.cpp,
 +// stubs.cpp) share to release entries cheaply.
 +//
@@ -443,19 +443,25 @@ before), or off (nothing done).
 +    }
 +
 +    // Erases from `map` every entry whose key lies in [begin, end), its object to `pool` or, when
-+    // the pool is full, to `dead`; returns how many.
++    // the pool is full, to `dead`; returns how many. A key the map does not hold (the index and
++    // the map disagree, which the callers never let happen: a key is added only after its entry)
++    // is dropped from the index and skipped.
 +    template <typename Map, typename Value>
 +    unsigned forget(Map& map, uintptr_t begin, uintptr_t end, Pool<Value>& pool,
 +                    std::vector<std::unique_ptr<Value>>& dead) {
 +        const auto first = std::lower_bound(keys.begin(), keys.end(), begin);
 +        const auto last = std::lower_bound(first, keys.end(), end);
++        unsigned erased = 0;
 +        for (auto it = first; it != last; ++it) {
 +            const auto found = map.find(reinterpret_cast<typename Map::key_type>(*it));
++            if (found == map.end()) {
++                continue;
++            }
 +            pool.give(std::move(found->second), dead);
 +            map.erase(found);
++            ++erased;
 +        }
-+        const unsigned erased = static_cast<unsigned>(last - first);
-+        if (erased != 0) {
++        if (first != last) {
 +            keys.erase(first, last);
 +            bounds();
 +        }

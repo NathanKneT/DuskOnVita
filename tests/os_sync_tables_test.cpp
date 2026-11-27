@@ -295,6 +295,25 @@ void pools() {
     assert(c.mutexes == base.mutexes && c.conds == base.conds && c.queues == base.queues);
 }
 
+// The index and a map disagreeing (a key without its entry, which the tables never make: a key is
+// added only after its entry): the key is skipped, never dereferenced, and leaves the index; the
+// real entry beside it is erased as usual.
+void disagreement() {
+    take();
+    const Counts base = counts();
+    static OSMutex pair[2];
+    GetMutexData(&pair[1]);
+    {
+        std::lock_guard<std::mutex> lock(GetMutexMapMutex());
+        GetMutexIndex().add(reinterpret_cast<uintptr_t>(&pair[0])); // no entry for it
+    }
+    OSForgetSyncObjects(pair, pair + 2);
+    const Forget f = take();
+    assert(f.erased == 1 && counts().mutexes == base.mutexes);
+    std::lock_guard<std::mutex> lock(GetMutexMapMutex());
+    assert(GetMutexIndex().count(reinterpret_cast<uintptr_t>(pair), reinterpret_cast<uintptr_t>(pair + 2)) == 0);
+}
+
 void index_and_cost() {
     take(); // from zero
     const Counts base = counts();
@@ -358,11 +377,13 @@ int main() {
     threads();
     thread_tables();
     pools();
+    disagreement();
     index_and_cost();
     clears();
     std::puts("os_sync_tables_test: OSForgetSyncObjects erases [begin, end) and nothing else (objects, heaps, "
               "JKRDvdFile, 200 random ranges at the console's sizes), counts, forget counters, pooled objects "
-              "reused and the rest destroyed past 256, count and off modes, new entries after an erase, erases "
+              "reused and the rest destroyed past 256, count and off modes, an index key without its entry "
+              "skipped, new entries after an erase, erases "
               "beside a thread in use, thread tables counted and a joined thread's join queue erased (not a "
               "detached one's), clears passed");
     return 0;
