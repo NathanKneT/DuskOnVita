@@ -1,0 +1,282 @@
+Vita: the OS side tables let go of the mutexes, conds and message queues that die.
+
+Dusklight runs OSMutex, OSCond and OSMessageQueue on host objects kept in side tables
+(src/dusk/OSMutex.cpp, src/dusk/stubs.cpp): maps keyed by the guest object's address, never
+erased. On the Vita each std::mutex, std::recursive_mutex and condition variable in them is a
+pthread object holding a kernel semaphore. Heaps (every actor has its own) and DVD files are made
+again at new addresses at every area change, so the semaphores piled up: on a PS Vita 1000, 399
+created and 2 deleted after three area changes, every other kind of kernel object flat (a
+diagnostic build counted them; 27 Nov). They came from OSLockMutex on the actors' heaps and from
+JKRDvdFile's message queues (JKRAramArchive::open). Around the 24th area change the process could
+make no more kernel objects: the shader compiler failed with "fatal internal error" (the areas
+drawn grey), and loading it again aborted in its start (its sceKernelCreateLwMutex failed).
+0.9.0 has it too.
+
+OSForgetSyncObjects(begin, end) erases every entry whose guest object lies in [begin, end), each
+map under its own lock; the std destructors delete the semaphores. It is called where guest
+memory holding such objects is released: JKRHeap's destructor (the heap's memory and its own
+mutex, at the end of every heap type's destroy path), JKRHeap::freeAll (the heap's memory, under
+the heap's lock), and the objects made and deleted again and again in long-lived heaps: JKRDvdFile
+(archive mounts, loaders), JKRDecompCommand, JKRAMCommand and JKRAramStreamCommand (one per
+decompression, ARAM transfer or load to ARAM). Each call comes after the objects are dead, so no
+thread is inside an OS call on one of them; the comment at each call says why. OSCountSyncObjects
+gives the live counts for a receipt at each area change (twilight-vita: runtime/area_probe.cpp).
+The game behaves the same: an erased entry belonged to a dead object, and an object made again at
+that address gets a new entry on first use, as before. Nothing changes outside TARGET_VITA.
+
+--- a/src/dusk/OSMutex.cpp
++++ b/src/dusk/OSMutex.cpp
+@@ -81,6 +81,52 @@
+     map.clear();
+ }
+ 
++#if TARGET_VITA
++// Vita (patches/dusklight/0079): the entries of the OSMutexes and OSConds that lie in
++// [begin, end) go, when the guest memory that holds them is released (OSForgetSyncObjects in
++// stubs.cpp; the callers are JKRHeap and the JKernel objects that are made and deleted again and
++// again). Erasing an entry runs the std destructors, which delete the native objects (on the Vita
++// each is a pthread object with a kernel semaphore). The caller guarantees that the guest objects
++// in the range are dead, so no thread is inside OSLockMutex, OSWaitCond or the like on one of them
++// and nobody holds a PCMutexData& to it; entries outside the range are untouched (their
++// PCMutexData does not move: the maps hold unique_ptrs). A guest object made again at a released
++// address gets a new entry from GetMutexData or GetCondData, as on first use.
++void ForgetMutexCondRange(uintptr_t begin, uintptr_t end) {
++    {
++        std::lock_guard<std::mutex> lock(GetMutexMapMutex());
++        auto& map = GetMutexMap();
++        for (auto it = map.begin(); it != map.end();) {
++            const uintptr_t key = reinterpret_cast<uintptr_t>(it->first);
++            if (key >= begin && key < end) {
++                it = map.erase(it);
++            } else {
++                ++it;
++            }
++        }
++    }
++    std::lock_guard<std::mutex> lock(GetCondMapMutex());
++    auto& map = GetCondMap();
++    for (auto it = map.begin(); it != map.end();) {
++        const uintptr_t key = reinterpret_cast<uintptr_t>(it->first);
++        if (key >= begin && key < end) {
++            it = map.erase(it);
++        } else {
++            ++it;
++        }
++    }
++}
++
++// The live entries, for the receipt at each area change (OSCountSyncObjects).
++void CountMutexCondEntries(unsigned* mutexes, unsigned* conds) {
++    {
++        std::lock_guard<std::mutex> lock(GetMutexMapMutex());
++        *mutexes = (unsigned)GetMutexMap().size();
++    }
++    std::lock_guard<std::mutex> lock(GetCondMapMutex());
++    *conds = (unsigned)GetCondMap().size();
++}
++#endif
++
+ // ============================================================================
+ // C API functions
+ // ============================================================================
+--- a/src/dusk/stubs.cpp
++++ b/src/dusk/stubs.cpp
+@@ -91,6 +91,48 @@
+     map.clear();
+ }
+ 
++#if TARGET_VITA
++// Vita (patches/dusklight/0079): the side tables let go of the guest objects that die. The maps
++// here and in OSMutex.cpp are keyed by guest address and were never erased; on the Vita each
++// std::mutex, std::recursive_mutex and condition variable in them holds a kernel semaphore, and
++// heaps and files are made again at new addresses at every area change, so the semaphores leaked
++// by the hundreds per area until the process could make no more kernel objects (around the 24th
++// area change on a PS Vita 1000; the shader compiler failed first). OSForgetSyncObjects erases
++// every OSMutex, OSCond and OSMessageQueue entry whose key lies in [begin, end), each map under its
++// own lock. Call it only where the guest memory in the range is released and its objects are dead:
++// no thread may be inside an OS call on one of them (OSReceiveMessage, OSLockMutex... keep a
++// reference to the entry after the lookup). The messages themselves live in the guest queue, not
++// here, so nothing is lost; an object made again at a released address gets a new entry.
++void ForgetMutexCondRange(uintptr_t begin, uintptr_t end);
++void CountMutexCondEntries(unsigned* mutexes, unsigned* conds);
++
++extern "C" void OSForgetSyncObjects(const void* begin, const void* end) {
++    const uintptr_t lo = reinterpret_cast<uintptr_t>(begin), hi = reinterpret_cast<uintptr_t>(end);
++    if (lo >= hi) {
++        return;
++    }
++    ForgetMutexCondRange(lo, hi);
++    std::lock_guard<std::mutex> lock(GetMsgQueueMapMutex());
++    auto& map = GetMsgQueueMap();
++    for (auto it = map.begin(); it != map.end();) {
++        const uintptr_t key = reinterpret_cast<uintptr_t>(it->first);
++        if (key >= lo && key < hi) {
++            it = map.erase(it);
++        } else {
++            ++it;
++        }
++    }
++}
++
++// The live entries of the three maps (twilight-vita: platform/vita/runtime/area_probe.cpp, the
++// os_sync_entries receipt at each area change).
++extern "C" void OSCountSyncObjects(unsigned* mutexes, unsigned* conds, unsigned* queues) {
++    CountMutexCondEntries(mutexes, conds);
++    std::lock_guard<std::mutex> lock(GetMsgQueueMapMutex());
++    *queues = (unsigned)GetMsgQueueMap().size();
++}
++#endif
++
+ void OSInitMessageQueue(OSMessageQueue* mq, OSMessage* msgArray, s32 msgCount) {
+     if (!mq) return;
+     mq->queueSend.head = mq->queueSend.tail = nullptr;
+--- a/libs/JSystem/src/JKernel/JKRHeap.cpp
++++ b/libs/JSystem/src/JKernel/JKRHeap.cpp
+@@ -98,6 +98,12 @@
+ #endif
+ }
+ 
++#if TARGET_VITA
++// Vita (patches/dusklight/0079, src/dusk/stubs.cpp): erases the host mutex, cond and message queue
++// entries of the guest objects in [begin, end), which deletes their kernel semaphores.
++extern "C" void OSForgetSyncObjects(const void* begin, const void* end);
++#endif
++
+ JKRHeap::~JKRHeap() {
+     mChildTree.getParent()->removeChild(&mChildTree);
+     JSUTree<JKRHeap>* nextRootHeap = sRootHeap->mChildTree.getFirstChild();
+@@ -109,6 +115,17 @@
+     if (sSystemHeap == this) {
+         sSystemHeap = !nextRootHeap ? sRootHeap : nextRootHeap->getObject();
+     }
++#if TARGET_VITA
++    // Vita (patches/dusklight/0079): the entries of every OSMutex, OSCond and OSMessageQueue in the
++    // heap's memory go with it, and its own mutex's (the heap object sits before mStart). Every
++    // heap type's destroy path ends here, after the derived destructor's dispose() destroyed what
++    // was registered in the heap (child heaps included, which did the same for theirs). Safe: the
++    // game uses neither a heap it destroys nor anything in it (on the GameCube that memory is
++    // reused at once), and nothing locks this heap here; the parent's lock, which JKRFreeToHeap
++    // takes next, is not in either range.
++    OSForgetSyncObjects(mStart, mEnd);
++    OSForgetSyncObjects(&mMutex, &mMutex + 1);
++#endif
+ }
+ 
+ DUSK_GAME_DATA void* JKRHeap::mCodeStart;
+@@ -270,7 +287,19 @@
+     if (mInitFlag) {
+         JUT_WARN(493, "freeAll in heap %x", this);
+     }
++#if TARGET_VITA
++    // Vita (patches/dusklight/0079): what was in the heap's blocks is gone, and so are the entries
++    // of its OSMutexes, OSConds and OSMessageQueues. Under the heap's own lock (recursive: do_freeAll
++    // takes it again), so that nothing another thread allocates once the heap is reset can be made
++    // in the range before its entries are erased. The lock held here is not among them: the heap
++    // object, with its mutex, sits before mStart in every create path (an assert heap has no range).
++    lock();
+     do_freeAll();
++    OSForgetSyncObjects(mStart, mEnd);
++    unlock();
++#else
++    do_freeAll();
++#endif
+ }
+ 
+ void JKRHeap::freeTail() {
+--- a/libs/JSystem/src/JKernel/JKRDvdFile.cpp
++++ b/libs/JSystem/src/JKernel/JKRDvdFile.cpp
+@@ -31,8 +31,22 @@
+         return;
+ }
+ 
++#if TARGET_VITA
++// Vita (patches/dusklight/0079, src/dusk/stubs.cpp).
++extern "C" void OSForgetSyncObjects(const void* begin, const void* end);
++#endif
++
+ JKRDvdFile::~JKRDvdFile() {
+     close();
++#if TARGET_VITA
++    // Vita (patches/dusklight/0079): the entries of mMutex1, mMutex2 and the two message queues go
++    // with the file. Archives make one in the system heap at each mount (JKRAramArchive::open,
++    // JKRDvdArchive, JKRCompArchive), at a different address each time, and loaders one on the
++    // stack. Safe: every read waits for its end (sync() receives the DVD worker's message, which it
++    // can only do once the worker has released the queue's lock), and whoever deletes the file is
++    // its last user.
++    OSForgetSyncObjects(this, this + 1);
++#endif
+ }
+ 
+ void JKRDvdFile::initiate(void) {
+--- a/libs/JSystem/src/JKernel/JKRDecomp.cpp
++++ b/libs/JSystem/src/JKernel/JKRDecomp.cpp
+@@ -307,4 +307,16 @@
+     field_0x20 = 0;
+ }
+ 
+-JKRDecompCommand::~JKRDecompCommand() {}
++#if TARGET_VITA
++// Vita (patches/dusklight/0079, src/dusk/stubs.cpp).
++extern "C" void OSForgetSyncObjects(const void* begin, const void* end);
++#endif
++
++JKRDecompCommand::~JKRDecompCommand() {
++#if TARGET_VITA
++    // Vita (patches/dusklight/0079): one command per decompression, in the system heap; its
++    // message queue's entry goes with it. Safe: it is deleted once sync() has received the decomp
++    // thread's message (orderSync), after which that thread no longer touches the command.
++    OSForgetSyncObjects(this, this + 1);
++#endif
++}
+--- a/libs/JSystem/src/JKernel/JKRAramPiece.cpp
++++ b/libs/JSystem/src/JKernel/JKRAramPiece.cpp
+@@ -142,6 +142,11 @@
+     field_0x94 = NULL;
+ }
+ 
++#if TARGET_VITA
++// Vita (patches/dusklight/0079, src/dusk/stubs.cpp).
++extern "C" void OSForgetSyncObjects(const void* begin, const void* end);
++#endif
++
+ JKRAMCommand::~JKRAMCommand() {
+     if (field_0x8C)
+         JKR_DELETE(field_0x8C);
+@@ -150,4 +155,10 @@
+ 
+     if (field_0x94)
+         JKRFree(field_0x94);
++#if TARGET_VITA
++    // Vita (patches/dusklight/0079): one command per ARAM transfer, in the system heap; its message
++    // queue's entry goes with it. Safe: it is deleted once sync() has received doneDMA's message
++    // (orderSync), the last thing the ARAM side does with the command.
++    OSForgetSyncObjects(this, this + 1);
++#endif
+ }
+--- a/libs/JSystem/src/JKernel/JKRDvdAramRipper.cpp
++++ b/libs/JSystem/src/JKernel/JKRDvdAramRipper.cpp
+@@ -18,6 +18,10 @@
+ static u8* firstSrcData();
+ static u8* nextSrcData(u8*);
+ static u32 dmaBufferFlush(u32);
++#if TARGET_VITA
++// Vita (patches/dusklight/0079, src/dusk/stubs.cpp).
++extern "C" void OSForgetSyncObjects(const void* begin, const void* end);
++#endif
+ 
+ JKRAramBlock* JKRDvdAramRipper::loadToAram(s32 entryNumber, u32 address,
+                                            JKRExpandSwitch expandSwitch, u32 param_3, u32 param_4,
+@@ -206,6 +210,13 @@
+ 
+     (*((JSUList<JKRADCommand>*)&sDvdAramAsyncList)).remove(&command->mLink);
+     if (command->mStreamCommand) {
++#if TARGET_VITA
++        // Vita (patches/dusklight/0079): one stream command per load to ARAM (each ARAM archive
++        // mount), in the system heap; its message queue's entry goes with it (the class has no
++        // destructor of its own). Safe: every path here has received the stream thread's answer
++        // (JKRStreamToAram_Sync above), the last thing that thread does with the command.
++        OSForgetSyncObjects(command->mStreamCommand, command->mStreamCommand + 1);
++#endif
+         JKR_DELETE(command->mStreamCommand);
+     }
+ 

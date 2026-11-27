@@ -662,6 +662,33 @@ ${CXX:-g++} -std=c++20 -O1 -g -Wall -Wextra -Werror -fsanitize=address,undefined
   -I "$repo/external/dusklight/extern/aurora/lib" -I "$repo/tests/fake_sdl" \
   "$repo/tests/game_clock_test.cpp" "$repo/external/dusklight/extern/aurora/lib/time.cpp" -o "$out/game_clock_test"
 "$out/game_clock_test"
+# Dusklight's OS side tables (patches/dusklight/0079, its OSMutex.cpp and stubs.cpp part; the JKernel
+# call points need the game): the maps, lookups, clears and the new range erase and counts, taken
+# from the patched files.
+mkdir -p "$out/os-sync/src/dusk"
+cp "$repo/external/dusklight/src/dusk/OSMutex.cpp" "$repo/external/dusklight/src/dusk/stubs.cpp" "$out/os-sync/src/dusk/"
+python3 - "$repo/patches/dusklight/0079-vita-free-os-side-tables.patch" "$out/os_sync.patch" <<'PY'
+import re, sys
+from pathlib import Path
+parts = re.split(r'(?m)^(?=--- a/)', Path(sys.argv[1]).read_text())
+keep = [p for p in parts if p.startswith(('--- a/src/dusk/OSMutex.cpp', '--- a/src/dusk/stubs.cpp'))]
+assert len(keep) == 2
+Path(sys.argv[2]).write_text(''.join(keep))
+PY
+patch -s -p1 -d "$out/os-sync" < "$out/os_sync.patch"
+python3 - "$out/os-sync/src/dusk/OSMutex.cpp" "$out/os-sync/src/dusk/stubs.cpp" "$out/os_sync_tables.inc" <<'PY'
+from pathlib import Path
+import sys
+mutex=Path(sys.argv[1]).read_text();start=mutex.index('struct PCMutexData {')
+end=mutex.index('// ============================================================================\n// C API functions',start)
+queue=Path(sys.argv[2]).read_text();qstart=queue.index('// Side-table for native synchronization per OSMessageQueue')
+qend=queue.index('void OSInitMessageQueue(',qstart)
+assert 'OSForgetSyncObjects' in queue[qstart:qend] and 'ForgetMutexCondRange' in mutex[start:end]
+Path(sys.argv[3]).write_text(mutex[start:end]+'\n'+queue[qstart:qend])
+PY
+${CXX:-g++} -std=c++20 -O1 -g -Wall -Wextra -Werror -fsanitize=address,undefined -pthread \
+  -I "$out" "$repo/tests/os_sync_tables_test.cpp" -o "$out/os_sync_tables_test"
+"$out/os_sync_tables_test"
 # Test-only scripted pad input (--vita-input-script).
 ${CXX:-g++} -std=c++20 -O1 -g -Wall -Wextra -Werror -fsanitize=address,undefined \
   -I "$repo/platform/vita" "$repo/tests/input_script_test.cpp" -o "$out/input_script_test"
