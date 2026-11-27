@@ -264,6 +264,22 @@ static void compiler_heap() {
     // beside it.
     static_assert(CompilerHeapBytes%4096==0 && CompilerHeapReserveBytes>=2700000u*3/2);
     static_assert(CompilerHeapBytes-CompilerHeapReserveBytes>=5520000u);
+    // --vita-shader-compiler-heap=MIB: 4..64, the default's reserve untouched, a small heap's clamped
+    // to the heap less 1 MiB (4 MiB: 3 MiB reserve, a reload after about 35 compiles' worth of 30 KB),
+    // and at every size the reserve still above one compile's 2.7 MB with 1 MiB left to keep.
+    assert(!compiler_heap_size_ok(3) && compiler_heap_size_ok(4) && compiler_heap_size_ok(64) && !compiler_heap_size_ok(65));
+    assert(compiler_heap_size_ok(CompilerHeapBytes>>20) && compiler_heap_reserve(CompilerHeapBytes)==CompilerHeapReserveBytes);
+    assert(compiler_heap_reserve(6u<<20)==4u<<20 && compiler_heap_reserve(5u<<20)==4u<<20);
+    assert(compiler_heap_reserve(4u<<20)==3u<<20 && compiler_heap_reserve(1u<<20)==0 && compiler_heap_reserve(0)==0);
+    for(uint32_t mib=CompilerHeapMinMib;mib<=CompilerHeapMaxMib;++mib) {
+        const uint32_t bytes=mib<<20,reserved=compiler_heap_reserve(bytes),keep=bytes-reserved;
+        assert(reserved>2700000u && keep>=CompilerHeapKeepBytes);
+        // What compiles keep up to `keep`: no reload yet; past it, one.
+        assert(!compiler_heap_low(bytes,keep,1,reserved) && compiler_heap_low(bytes,keep+1,1,reserved));
+    }
+    // 6 MiB, a console run's size: a reload once about 2 MiB is kept (about 65 compiles at 30 KB).
+    assert(!compiler_heap_low(6u<<20,64u*30*1024,64,compiler_heap_reserve(6u<<20)));
+    assert(compiler_heap_low(6u<<20,72u*30*1024,72,compiler_heap_reserve(6u<<20)));
 }
 
 int main() {

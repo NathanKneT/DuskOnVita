@@ -263,6 +263,8 @@ SceShaccCgSourceFile* open_source(const char*,const SceShaccCgSourceLocation*,co
 // before its next compile (compile_gxp). When the block or the mspace cannot be made, that module
 // allocates from newlib's malloc with an aligned header instead (gxm_compiler_heap says which).
 // compileMutex covers every use: compiles, the module's stop in a reload, and the heap's renewal.
+uint32_t compilerHeapBytes=CompilerHeapBytes; // --vita-shader-compiler-heap (test only) before init
+uint32_t compilerHeapReserve=compiler_heap_reserve(CompilerHeapBytes);
 SceUID compilerHeapBlock=-1;
 SceClibMspace compilerHeap=nullptr; // null: the newlib fallback
 void* compilerHeapBase=nullptr;
@@ -272,12 +274,12 @@ uint32_t compilerHeapCompiles=0;    // compiles run on this heap (compiler_heap_
 uint64_t compilerForeignFrees=0;    // frees of pointers this allocator never gave: left alone
 bool create_compiler_heap(char* why,size_t n) {
     compilerHeapInUse=0;compilerHeapCompiles=0;
-    const SceUID block=sceKernelAllocMemBlock("twv_shader_compiler",SCE_KERNEL_MEMBLOCK_TYPE_USER_RW,CompilerHeapBytes,nullptr);
+    const SceUID block=sceKernelAllocMemBlock("twv_shader_compiler",SCE_KERNEL_MEMBLOCK_TYPE_USER_RW,compilerHeapBytes,nullptr);
     if(block<0){std::snprintf(why,n,"block 0x%08x",unsigned(block));return false;}
     void* base=nullptr;
     const int got=sceKernelGetMemBlockBase(block,&base);
     if(got<0 || !base){sceKernelFreeMemBlock(block);std::snprintf(why,n,"base 0x%08x",unsigned(got));return false;}
-    const SceClibMspace space=sceClibMspaceCreate(base,CompilerHeapBytes);
+    const SceClibMspace space=sceClibMspaceCreate(base,compilerHeapBytes);
     if(!space){sceKernelFreeMemBlock(block);std::snprintf(why,n,"mspace NULL");return false;}
     compilerHeapBlock=block;compilerHeapBase=base;compilerHeap=space;
     return true;
@@ -287,8 +289,8 @@ void sample_compiler_heap() {
     if(!compilerHeap)return;
     SceClibMspaceStats stats{};
     sceClibMspaceMallocStats(compilerHeap,&stats);
-    if(stats.peak_in_use<=CompilerHeapBytes && stats.peak_in_use>compilerHeapPeakBytes)compilerHeapPeakBytes=stats.peak_in_use;
-    if(stats.current_in_use<=CompilerHeapBytes)compilerHeapInUse=stats.current_in_use;
+    if(stats.peak_in_use<=compilerHeapBytes && stats.peak_in_use>compilerHeapPeakBytes)compilerHeapPeakBytes=stats.peak_in_use;
+    if(stats.current_in_use<=compilerHeapBytes)compilerHeapInUse=stats.current_in_use;
 }
 // Only with no module loaded: everything in the heap goes with it.
 void drop_compiler_heap() {
@@ -302,7 +304,7 @@ void drop_compiler_heap() {
 void use_compiler_heap() {
     char why[32]="",text[64];
     const bool made=create_compiler_heap(why,sizeof why);
-    compiler_heap_receipt(text,sizeof text,made,CompilerHeapBytes,why);
+    compiler_heap_receipt(text,sizeof text,made,compilerHeapBytes,why);
     twv::vita::telemetryText("gxm_compiler_heap",text);
 }
 // What the compiler holds between compiles (allocated through these callbacks, usable sizes), and
@@ -343,7 +345,7 @@ void compiler_free(void* p) {
     if(compilerUnloading)++compilerUnloadFrees;
     size_t n=0;
     if(compilerHeap) {
-        if(!in_heap(p,compilerHeapBase,CompilerHeapBytes)){++compilerForeignFrees;return;}
+        if(!in_heap(p,compilerHeapBase,compilerHeapBytes)){++compilerForeignFrees;return;}
         n=sceClibMspaceMallocUsableSize(p);
         sceClibMspaceFree(compilerHeap,p);
     } else {
@@ -409,7 +411,7 @@ bool reload_compiler(const char* why,bool heapFull=false) {
     const unsigned number=heapFull?compilerReloads.heapReloads:compilerReloads.done;
     const unsigned cap=heapFull?MaxHeapReloads:MaxCompilerReloads;
     const bool privateHeap=compilerHeap!=nullptr;
-    const uint32_t freeKib=compiler_heap_free_kib(CompilerHeapBytes,compiler_heap_in_use());
+    const uint32_t freeKib=compiler_heap_free_kib(compilerHeapBytes,compiler_heap_in_use());
     char text[256];
     int unload=0,status=0;
     compilerUnloadFrees=0;
@@ -439,7 +441,7 @@ bool reload_compiler(const char* why,bool heapFull=false) {
     if(!sameExt)compilerReloads.pending=true; // loaded again before a later compile, while reloads remain
     char heap[64];
     if(privateHeap)std::snprintf(heap,sizeof heap,"freed with the old heap (%u of %u KiB free)",unsigned(freeKib),
-                                 unsigned(CompilerHeapBytes/1024));
+                                 unsigned(compilerHeapBytes/1024));
     else std::snprintf(heap,sizeof heap,"left held");
     std::snprintf(text,sizeof text,"%u/%u %s: ext off, unload 0x%08x (stop %d, %u frees), load 0x%08x, ext %d%s, "
                   "%llu bytes %s",number,cap,why,unsigned(unload),status,unsigned(compilerUnloadFrees),unsigned(module),ext,
@@ -526,7 +528,8 @@ std::vector<unsigned char> compile_gxp(uint32_t stage,const char* source,bool& r
     std::lock_guard<std::mutex> lock(compileMutex);
     remember=false;
     compileSource.fileName="<built-in>";compileSource.text=source;compileSource.size=uint32_t(std::strlen(source));
-    const bool heapLow=compilerHeap && compiler_heap_low(CompilerHeapBytes,compiler_heap_in_use(),compilerHeapCompiles);
+    const bool heapLow=compilerHeap &&
+        compiler_heap_low(compilerHeapBytes,compiler_heap_in_use(),compilerHeapCompiles,compilerHeapReserve);
     switch(compilerReloads.before_compile(heapLow)) {
     case CompilerReloads::Pending:reload_compiler("pending");break;
     case CompilerReloads::Forced:reload_compiler("forced");break;
@@ -1928,6 +1931,16 @@ extern "C" int twv_gxm_texture_pool_select(unsigned mib) {
 extern "C" int twv_gxm_shader_compiler_reload_select(unsigned every,int fail) {
     if(ready || every<1 || every>1000)return 0;
     (fail?compilerReloads.failEvery:compilerReloads.forceEvery)=every;
+    return 1;
+}
+// --vita-shader-compiler-heap=MIB (main_vita.cpp, test only), before init: the compiler's private
+// heap is MIB MiB instead of 12, with its heap-full reserve clamped to the heap less 1 MiB
+// (compiler_heap_reserve), so a short console run reaches the "heap full" reloads. Combines with
+// --vita-shader-compiler-reload.
+extern "C" int twv_gxm_shader_compiler_heap_select(unsigned mib) {
+    if(ready || !compiler_heap_size_ok(mib))return 0;
+    compilerHeapBytes=uint32_t(mib)<<20;
+    compilerHeapReserve=compiler_heap_reserve(compilerHeapBytes);
     return 1;
 }
 // backend.cpp (push_draw_command), right after gxm_program returned 0: 1 when every stage that

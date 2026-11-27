@@ -51,6 +51,7 @@ extern "C" int twv_vita_neon_decode_select(int mode) __attribute__((weak));
 extern "C" int twv_vita_pipeline_fast_select(int mode) __attribute__((weak));
 extern "C" int twv_gxm_texture_pool_select(unsigned mib) __attribute__((weak));
 extern "C" int twv_gxm_shader_compiler_reload_select(unsigned every, int fail) __attribute__((weak));
+extern "C" int twv_gxm_shader_compiler_heap_select(unsigned mib) __attribute__((weak));
 // Strong on purpose: it pulls runtime/gx_thread.o (and the worker's core hook) into the link.
 extern "C" int twv_vita_gx_thread_pin_main(void);
 // G0/G1 (gfx_vgl/gpu_dispatch.cpp): backend, draw digest and frame capture. Absent in null-graphics builds.
@@ -604,6 +605,10 @@ int main(int, char**) {
     // option: the play profile stays. GXM only (vitaGL has its own copy of the compiler).
     long compilerReloadEvery = 0;
     bool compilerReloadFail = false;
+    // --vita-shader-compiler-heap=MIB (test only, gfx_gxm/gxm_backend.cpp): the GXM shader compiler's
+    // private heap is MIB MiB (4..64) instead of 12, so a short console run reaches its "heap full"
+    // reloads. Not a renderer option either; GXM only; combines with --vita-shader-compiler-reload.
+    long compilerHeapMib = 0;
     bool inputScript = false;
     if (haveArgs) {
         for (char* token = std::strtok(extra, " \t\r\n"); token; token = std::strtok(nullptr, " \t\r\n")) {
@@ -712,6 +717,15 @@ int main(int, char**) {
                     argsExit();
                 }
                 compilerReloadFail = fail;
+                continue;
+            }
+            if (std::strncmp(token, "--vita-shader-compiler-heap=", 28) == 0) {
+                const char* value = token + 28;
+                if (compilerHeapMib || std::strspn(value, "0123456789") != std::strlen(value) ||
+                    !twv::vita::json_int(value, compilerHeapMib) || compilerHeapMib < 4 || compilerHeapMib > 64) {
+                    argsError("--vita-shader-compiler-heap needs 4..64 MiB, once");
+                    argsExit();
+                }
                 continue;
             }
             if (std::strncmp(token, "--vita-disc-read-test=", 22) == 0) {
@@ -1103,6 +1117,14 @@ int main(int, char**) {
         }
         twv::vita::telemetryEvent(compilerReloadFail ? "shader_compiler_fail_requested" :
                                   "shader_compiler_reload_requested", compilerReloadEvery);
+    }
+    if (compilerHeapMib) { // as above: vitaGL's copy of the compiler has its own allocator
+        if (gpuOptions.backend != 1 || !twv_gxm_shader_compiler_heap_select ||
+            !twv_gxm_shader_compiler_heap_select(unsigned(compilerHeapMib))) {
+            argsError("--vita-shader-compiler-heap needs the GXM backend (--vita-gpu=gxm, the play profile's)");
+            argsExit();
+        }
+        twv::vita::telemetryEvent("shader_compiler_heap_requested", compilerHeapMib);
     }
     if (gpuOptions.any()) {
         if (!gpuOptions.consistent() || !twv_vita_gpu_select ||

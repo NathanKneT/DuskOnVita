@@ -28,6 +28,20 @@ constexpr uint32_t CompilerHeapBytes=12u<<20;
 // The room one compile needs: its 2.7 MB transient peak, half as much again for the mspace's chunk
 // headers and for free space split between the blocks the compiler keeps.
 constexpr uint32_t CompilerHeapReserveBytes=4u<<20;
+// --vita-shader-compiler-heap=MIB (test only): another heap size, so that a short console run
+// reaches a "heap full" reload (at 6 MiB after about 65 compiles, at 4 MiB after about 35).
+constexpr uint32_t CompilerHeapMinMib=4,CompilerHeapMaxMib=64;
+inline bool compiler_heap_size_ok(uint32_t mib) {return mib>=CompilerHeapMinMib && mib<=CompilerHeapMaxMib;}
+// The reserve for a heap of `capacity` bytes: CompilerHeapReserveBytes, but never more than the heap
+// less CompilerHeapKeepBytes, so that a small test heap still leaves room for what compiles keep and
+// reloads after some compiles, not before every one. From 4 MiB up the reserve stays 3 MiB or more,
+// above one compile's 2.7 MB, so no compile runs short there either.
+constexpr uint32_t CompilerHeapKeepBytes=1u<<20;
+inline uint32_t compiler_heap_reserve(uint32_t capacity) {
+    if(capacity<=CompilerHeapKeepBytes)return 0;
+    const uint32_t most=capacity-CompilerHeapKeepBytes;
+    return most<CompilerHeapReserveBytes?most:CompilerHeapReserveBytes;
+}
 // Before a compile, on the private heap: reload first (a "heap full" reload, gxm_compiler_policy.hpp)
 // when less than `reserve` is left after inUse (the higher of the usable sizes the compiler holds and
 // the mspace's own count), once at least one compile ran on this heap: a heap that cannot hold even

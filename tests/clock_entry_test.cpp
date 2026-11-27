@@ -67,6 +67,7 @@ struct EntryState {
     std::vector<int> fastPainter; // twv_vita_fast_painter_select's modes, by option
     int compilerReload = -1; // twv_gxm_shader_compiler_reload_select's arguments, -1 when not called
     int compilerFail = -1;
+    int compilerHeap = -1; // twv_gxm_shader_compiler_heap_select's argument, -1 when not called
     // settingsConfigure (ui/settings_screen.cpp): what the settings page is given.
     bool configured = false;
     twv::vita::VitaSettings inForce, stored;
@@ -305,6 +306,10 @@ extern "C" std::uint32_t twv_vita_bundle_compiled() { return 1; }
 extern "C" int twv_gxm_shader_compiler_reload_select(unsigned every, int fail) {
     state.compilerReload = int(every); state.compilerFail = fail; return every >= 1 && every <= 1000;
 }
+// --vita-shader-compiler-heap (gfx_gxm/gxm_backend.cpp): a test switch too.
+extern "C" int twv_gxm_shader_compiler_heap_select(unsigned mib) {
+    state.compilerHeap = int(mib); return mib >= 4 && mib <= 64;
+}
 // The disc search (disc/disc_locate.cpp, tested in disc_image_test.cpp): here game.iso when the
 // fixture file exists, its ID and region from its first bytes, read in place as an ISO. A search
 // problem the entry must show is forced with discStatus/discFormat/discDetail.
@@ -471,6 +476,23 @@ int main() {
                             "--vita-gpu=vgl --vita-shader-compiler-reload=fail:3"}) {
         checkRejected(run(bad));
         assert(state.compilerReload == -1);
+    }
+    // The compiler heap test switch the same way, alone and with fail:N in the same run.
+    fixedTicks = -1;
+    assert(run("--vita-shader-compiler-heap=6") == 7 && state.text.at("play_profile") == "on");
+    assert(state.compilerHeap == 6 && state.events.at("shader_compiler_heap_requested") == 6 && state.compilerReload == -1);
+    assert(state.gpuBackend == 1 && state.gpuFeatures == 79u + PlayGxmAdditions && fixedTicks == 2);
+    fixedTicks = -1;
+    assert(run("--vita-shader-compiler-reload=fail:7 --vita-shader-compiler-heap=4") == 7);
+    assert(state.text.at("play_profile") == "on" && state.compilerHeap == 4 && state.compilerReload == 7);
+    assert(state.compilerFail == 1 && state.events.at("shader_compiler_fail_requested") == 7);
+    assert(state.events.at("shader_compiler_heap_requested") == 4 && state.gpuBackend == 1 && fixedTicks == 2);
+    assert(run("--vita-shader-compiler-heap=64 --vita-shader-compiler-reload=3") == 7);
+    assert(state.compilerHeap == 64 && state.compilerReload == 3 && state.compilerFail == 0);
+    for (const char* bad : {"--vita-profile=off --vita-shader-compiler-heap=6",
+                            "--vita-gpu=vgl --vita-shader-compiler-heap=8"}) {
+        checkRejected(run(bad));
+        assert(state.compilerHeap == -1);
     }
     // A renderer, GPU backend or feature choice, or --vita-ticks, turns it off (the old all-off defaults
     // for everything not chosen, full receipts).
@@ -885,6 +907,15 @@ int main() {
                             "--vita-shader-compiler-reload=3 --vita-shader-compiler-reload=fail:3"}) {
         checkRejected(run(bad));
         assert(state.compilerReload == -1);
+    }
+    for (const char* bad : {"--vita-shader-compiler-heap=3", "--vita-shader-compiler-heap=65",
+                            "--vita-shader-compiler-heap=0", "--vita-shader-compiler-heap=",
+                            "--vita-shader-compiler-heap=6x", "--vita-shader-compiler-heap=+6",
+                            "--vita-shader-compiler-heap=-6", "--vita-shader-compiler-heap=6MiB",
+                            "--vita-shader-compiler-heap=6 --vita-shader-compiler-heap=6",
+                            "--vita-shader-compiler-heap=6 --vita-shader-compiler-heap=8"}) {
+        checkRejected(run(bad));
+        assert(state.compilerHeap == -1 && state.compilerReload == -1);
     }
 #if TWV_VITA_BENCHMARK
     assert(run("--vita-clocks=legacy444 --vita-benchmark=C1-FIGHT") == 7);
