@@ -119,6 +119,15 @@ switches below.
 - **Shaders:** the same generated Cg, compiled with the console's own `libshacccg` and vitaGL's
   settings, cached as GXP files in `ux0:data/twilight-vita/gxp_cache/` (keyed by source, options and
   compiler, checked with `sceGxmProgramCheck` before use). The warm-up bundle fills the same cache.
+  The compiler's allocations are 16-byte aligned (newlib's `malloc` gives 8; on the console the
+  first compile after minutes of play could fail with "fatal internal error", and every compile
+  after it). If a compile still fails inside the compiler (an internal error, no program without a
+  source error, an allocation that returned NULL), the module is unloaded and loaded again, with its
+  extensions and allocator set again, and that compile runs once more; at most 16 reloads per
+  process, since each leaves the old module's memory unreturned. A stage with a source error, or
+  one that breaks a fresh compiler, is not compiled again in the session; any other failed stage is
+  kept nowhere, and a pipeline whose program failed asks again 30 frames later, then twice as long
+  each time up to 1920 frames, so its surfaces come back without a restart.
 - **Programs, textures, state:** the shader patcher builds a vertex program per vertex layout and a
   fragment program per blend state. Textures are RGBA8; a texture a frame in flight may read is never
   rewritten in place. Clears are drawn as rectangles that honour GX's colour mask.
