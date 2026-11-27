@@ -6,7 +6,8 @@
 // internal error" and so did every compile after it, until the process ended; the areas entered
 // afterwards drew grey. In another run the first compile of the session, after 6.6 minutes on the
 // GXP cache, failed the same way. A fresh launch compiled the same stages, and Vita3K never failed.
-// The allocator's alignment is the likely cause (compiler_malloc); this is the safety net.
+// The allocator's alignment is the likely cause (compiler_malloc, gxm_compiler_heap.hpp); this is
+// the safety net.
 // TuizaVita (a 3DS emulator on the Vita, same libshacccg) saw the compiler stay broken after one
 // internal error, and recovers by unloading and reloading the module.
 #include <cstdint>
@@ -29,12 +30,20 @@ inline CompileVerdict compile_verdict(bool output,bool program,bool sourceError,
     if(program)return CompileVerdict::Program;
     return sourceError?CompileVerdict::SourceError:CompileVerdict::CompilerFailure;
 }
-// Reload attempts per process. Each one leaves what the broken compiler held unreturned: TuizaVita
-// freed it after the unload until a build died in malloc with a corrupt heap, then only forgot it.
-// About 1.3 MB here at the failure (2.7 MB peak), so 16 reloads cost at most a few tens of MB.
+// Reload attempts per process. With the compiler's private heap (gxm_compiler_heap.hpp) a reload
+// destroys it with the old module and makes a new one, so it costs no memory. On the newlib fallback
+// each one leaves what the broken compiler held unreturned: TuizaVita freed it after the unload until
+// a build died in malloc with a corrupt heap, then only forgot it. About 1.3 MB here at the failure
+// (2.7 MB peak), so 16 reloads cost at most a few tens of MB there.
 constexpr uint32_t MaxCompilerReloads=16;
+// "Heap full" reloads: before a compile, when the private heap has too little room left for one
+// (compiler_heap_low; the compiler keeps about 30 KB per compile, so at 12 MiB about one in 280
+// compiles). A routine renewal, not a failure: they never count against MaxCompilerReloads, and are
+// capped on their own only so that nothing can reload without end.
+constexpr uint32_t MaxHeapReloads=64;
 struct CompilerReloads {
     uint32_t done=0;         // reload attempts (unload and load) so far, forced ones included
+    uint32_t heapReloads=0;  // "heap full" reload attempts so far (not in done)
     uint32_t forceEvery=0;   // --vita-shader-compiler-reload=N (test only): 0 off
     uint32_t failEvery=0;    // --vita-shader-compiler-reload=fail:N (test only): 0 off
     uint64_t realCompiles=0; // compiles that ran the compiler (GXP cache misses)
@@ -43,17 +52,22 @@ struct CompilerReloads {
                              // load failed or loaded it differently, or an allocation returned NULL
     bool off=false;          // given up (an unload failed, or a failure with no reload left): for good
     bool available() const {return !off && done<MaxCompilerReloads;}
+    bool heap_reload_available() const {return !off && heapReloads<MaxHeapReloads;}
     // Before each real compile: Pending to reload first, Forced on every forceEvery-th compile (test
-    // switch), else None. Never past the cap, never once off: a forced reload does not bring back a
-    // compiler that was given up.
-    enum Before {None,Pending,Forced};
-    Before before_compile() {
+    // switch), else HeapFull when heapLow (compiler_heap_low: the private heap, with at least one
+    // compile on it, so a module that works), else None. Pending and Forced never past their cap,
+    // nothing once off: a forced or heap reload does not bring back a compiler that was given up.
+    // A pending reload past the cap (an allocator NULL once the failure reloads are used up) gives
+    // way to a heap reload, which makes the new heap the NULL asked for.
+    enum Before {None,Pending,Forced,HeapFull};
+    Before before_compile(bool heapLow=false) {
         ++realCompiles;
         const bool forced=forceEvery && realCompiles%forceEvery==0;
-        if(!available())return None;
-        return pending?Pending:forced?Forced:None;
+        if(available() && (pending || forced))return pending?Pending:Forced;
+        return heapLow && heap_reload_available()?HeapFull:None;
     }
     void attempted() {++done;pending=false;}
+    void heap_attempted() {++heapReloads;pending=false;}
     // fail:N, after before_compile: every Nth real compile is reported as an internal error, whatever
     // the compiler gave, in turn on its first result only (InjectFirst: the compile run again after
     // the reload is real, so shader_compiler_retry shows a recovery) and on both results (InjectBoth:

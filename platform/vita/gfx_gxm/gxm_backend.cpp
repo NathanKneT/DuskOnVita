@@ -5,7 +5,7 @@
 // - frame slots fenced by EndScene fragment notifications; no sceGxmFinish in the loop;
 // - Cg compiled with the user's libshacccg.suprx through SceShaccCg (vitaGL's settings),
 //   cached as GXP on the memory card per source/options/compiler, validated with
-//   sceGxmProgramCheck, one compile at a time;
+//   sceGxmProgramCheck, one compile at a time, the compiler allocating from a heap of its own;
 // - patcher programs per vertex layout and per blend state; default uniform buffers
 //   reserved from the context ring, filled from per-program uniform copies (GL semantics);
 // - RGBA8 linear textures with per-draw sampler words; clears drawn as rectangles.
@@ -18,6 +18,7 @@
 #include "gfx_vgl/staging_policy.hpp"
 #include "gfx_vgl/texture_upload.hpp"
 #include "gfx_vgl/texture_upload_api.h"
+#include "gxm_compiler_heap.hpp"
 #include "gxm_compiler_policy.hpp"
 #include "gxm_memory.hpp"
 #include "gxm_shader_cache.hpp"
@@ -28,6 +29,7 @@
 #include "ui/startup_screen.hpp"
 #include <psp2/display.h>
 #include <psp2/gxm.h>
+#include <psp2/kernel/clib.h>
 #include <psp2/kernel/modulemgr.h>
 #include <psp2/kernel/sysmem.h>
 #include <psp2/kernel/threadmgr.h>
@@ -255,33 +257,103 @@ SceShaccCgSourceFile compileSource{};
 SceShaccCgSourceFile* open_source(const char*,const SceShaccCgSourceLocation*,const SceShaccCgCompileOptions*,const char**) {
     return &compileSource;
 }
+// The compiler's own heap (gxm_compiler_heap.hpp): an SceClibMspace in one block of cached main
+// memory, made before each load of the module and destroyed after its unload, so the compiler's
+// allocations never touch the game's newlib heap; a module whose heap is nearly full is reloaded
+// before its next compile (compile_gxp). When the block or the mspace cannot be made, that module
+// allocates from newlib's malloc with an aligned header instead (gxm_compiler_heap says which).
+// compileMutex covers every use: compiles, the module's stop in a reload, and the heap's renewal.
+SceUID compilerHeapBlock=-1;
+SceClibMspace compilerHeap=nullptr; // null: the newlib fallback
+void* compilerHeapBase=nullptr;
+uint64_t compilerHeapPeakBytes=0;   // the mspace's peak in use, the highest of the session's heaps
+uint64_t compilerHeapInUse=0;       // the mspace's own count in use, at the last sample
+uint32_t compilerHeapCompiles=0;    // compiles run on this heap (compiler_heap_low)
+uint64_t compilerForeignFrees=0;    // frees of pointers this allocator never gave: left alone
+bool create_compiler_heap(char* why,size_t n) {
+    compilerHeapInUse=0;compilerHeapCompiles=0;
+    const SceUID block=sceKernelAllocMemBlock("twv_shader_compiler",SCE_KERNEL_MEMBLOCK_TYPE_USER_RW,CompilerHeapBytes,nullptr);
+    if(block<0){std::snprintf(why,n,"block 0x%08x",unsigned(block));return false;}
+    void* base=nullptr;
+    const int got=sceKernelGetMemBlockBase(block,&base);
+    if(got<0 || !base){sceKernelFreeMemBlock(block);std::snprintf(why,n,"base 0x%08x",unsigned(got));return false;}
+    const SceClibMspace space=sceClibMspaceCreate(base,CompilerHeapBytes);
+    if(!space){sceKernelFreeMemBlock(block);std::snprintf(why,n,"mspace NULL");return false;}
+    compilerHeapBlock=block;compilerHeapBase=base;compilerHeap=space;
+    return true;
+}
+// After each compile and before the heap goes. Zeroed first: the pinned Vita3K does not fill it.
+void sample_compiler_heap() {
+    if(!compilerHeap)return;
+    SceClibMspaceStats stats{};
+    sceClibMspaceMallocStats(compilerHeap,&stats);
+    if(stats.peak_in_use<=CompilerHeapBytes && stats.peak_in_use>compilerHeapPeakBytes)compilerHeapPeakBytes=stats.peak_in_use;
+    if(stats.current_in_use<=CompilerHeapBytes)compilerHeapInUse=stats.current_in_use;
+}
+// Only with no module loaded: everything in the heap goes with it.
+void drop_compiler_heap() {
+    if(!compilerHeap)return;
+    sample_compiler_heap();
+    sceClibMspaceDestroy(compilerHeap);
+    sceKernelFreeMemBlock(compilerHeapBlock);
+    compilerHeap=nullptr;compilerHeapBase=nullptr;compilerHeapBlock=-1;
+}
+// Before each load: a new private heap, else the newlib fallback; one gxm_compiler_heap receipt.
+void use_compiler_heap() {
+    char why[32]="",text[64];
+    const bool made=create_compiler_heap(why,sizeof why);
+    compiler_heap_receipt(text,sizeof text,made,CompilerHeapBytes,why);
+    twv::vita::telemetryText("gxm_compiler_heap",text);
+}
 // What the compiler holds between compiles (allocated through these callbacks, usable sizes), and
-// what reloads left unreturned. 16-byte aligned, sizes rounded up to 16: newlib's malloc aligns to
-// 8, and TuizaVita's console builds crashed inside libshacccg right after an allocation (16-byte
-// NEON accesses) until they used memalign(16). Console, 27 Nov: the first compile of a session
-// failed ("fatal internal error") after 6.6 minutes of play from the GXP cache, while a fresh
-// launch compiled the same stages: a young heap may hand out 16-aligned blocks by chance, an old
-// one does not (and Vita3K does not fault on aligned NEON accesses). A NULL is counted and fails
-// the compile it is in. Each compile logs its allocations and how many were not 16-aligned (0).
+// what reloads left in the game's heap (the newlib fallback only: a private heap goes with its module).
+// 16-byte aligned, sizes rounded up to 16 (gxm_compiler_heap.hpp). Console, 27 Nov: with newlib's
+// malloc (8-byte alignment) the first compile of a session failed ("fatal internal error") after 6.6
+// minutes of play from the GXP cache, while a fresh launch compiled the same stages: a young heap may
+// hand out 16-aligned blocks by chance, an old one does not (and Vita3K does not fault on aligned NEON
+// accesses); 188 compiles in 27 minutes did not fail once aligned. A NULL is counted and fails the
+// compile it is in. Each compile logs its allocations and how many were not 16-aligned (0).
 uint64_t compilerLiveBytes=0,compilerPeakBytes=0,compilerReleasedBytes=0,compilerAbandonedBytes=0;
 uint64_t compilerAllocFailures=0,compilerUnalignedAllocs=0;
 bool compileAllocFailed=false;                  // in the compile running now
 uint32_t compileAllocs=0,compileUnalignedAllocs=0; // in the compile running now
+// What the private heap holds: the higher of the compiler's usable sizes and the mspace's own count
+// (its chunk headers too; 0 where SceClibMspaceStats is not filled).
+uint64_t compiler_heap_in_use() {return compilerHeapInUse>compilerLiveBytes?compilerHeapInUse:compilerLiveBytes;}
 void* compiler_malloc(unsigned int size) {
-    void* p=size<=UINT32_MAX-15?memalign(16,(size+15u)&~15u):nullptr;
+    uint32_t rounded=0,rawBytes=0;
+    void* p=nullptr;size_t held=0;
+    if(compiler_request_bytes(size,rounded)) {
+        if(compilerHeap) {
+            p=sceClibMspaceMemalign(compilerHeap,CompilerAlignment,rounded);
+            if(p)held=sceClibMspaceMallocUsableSize(p);
+        } else if(aligned_raw_bytes(rounded,rawBytes)) {
+            if(void* raw=std::malloc(rawBytes)){p=aligned_place(raw,rounded);held=malloc_usable_size(raw);}
+        }
+    }
     if(!p){++compilerAllocFailures;compileAllocFailed=true;return nullptr;}
     ++compileAllocs;
-    if(reinterpret_cast<uintptr_t>(p)&15u){++compileUnalignedAllocs;++compilerUnalignedAllocs;}
-    compilerLiveBytes+=malloc_usable_size(p);if(compilerLiveBytes>compilerPeakBytes)compilerPeakBytes=compilerLiveBytes;
+    if(reinterpret_cast<uintptr_t>(p)&(CompilerAlignment-1)){++compileUnalignedAllocs;++compilerUnalignedAllocs;}
+    compilerLiveBytes+=held;if(compilerLiveBytes>compilerPeakBytes)compilerPeakBytes=compilerLiveBytes;
     return p;
 }
 bool compilerUnloading=false;uint32_t compilerUnloadFrees=0; // frees during the module's own stop
 void compiler_free(void* p) {
     if(!p)return;
     if(compilerUnloading)++compilerUnloadFrees;
-    const size_t n=malloc_usable_size(p);
+    size_t n=0;
+    if(compilerHeap) {
+        if(!in_heap(p,compilerHeapBase,CompilerHeapBytes)){++compilerForeignFrees;return;}
+        n=sceClibMspaceMallocUsableSize(p);
+        sceClibMspaceFree(compilerHeap,p);
+    } else {
+        void* raw=aligned_origin(p);
+        if(!raw){++compilerForeignFrees;return;}
+        n=malloc_usable_size(raw);
+        aligned_forget(p);
+        std::free(raw);
+    }
     compilerLiveBytes=n<=compilerLiveBytes?compilerLiveBytes-n:0;
-    std::free(p);
 }
 // Same compiler set-up as vitaGL (vitaShaRK shark_init): load, extensions on, default allocator.
 SceUID start_compiler(const char* path,int& ext) {
@@ -293,6 +365,7 @@ SceUID start_compiler(const char* path,int& ext) {
 }
 bool load_compiler() {
     const char* paths[]={"ur0:/data/libshacccg.suprx","ur0:data/external/libshacccg.suprx"};
+    use_compiler_heap();
     for(const char* path:paths) {
         FILE* file=std::fopen(path,"rb");
         if(!file)continue;
@@ -310,6 +383,7 @@ bool load_compiler() {
         twv::vita::telemetryText("gxm_shader_compiler",text);
         return compilerReady=true;
     }
+    drop_compiler_heap(); // no compiler: the GXM backend does not start
     return false;
 }
 // Unloads the compiler and loads it again from the same file, so compilerFingerprint (in every
@@ -317,16 +391,26 @@ bool load_compiler() {
 // shark_init at the next compile): extensions off (they patch the loaded module), unload, load,
 // extensions on, allocator. No sceShaccCgReleaseCompiler: after a compile it hung the next compile
 // in Vita3K, after a failed compile it aborted there (halo-ce-vita), and a TuizaVita console build
-// died in the compiler right after one. What the old module held is forgotten, not freed
-// (gxm_compiler_policy.hpp). sceShaccCgExtDisableExtensions returns nothing (shacccg_ext.h), so the
-// receipt has no result for that step; it counts the frees the module's own stop made instead.
-// Extensions that come back otherwise than at the first load (sceShaccCgExtEnableExtensions) make
-// it a failed load: the module stays loaded but unused, and is reloaded before a later compile, so
-// no stage is compiled without them and cached under a key that says they were on. Under
-// compileMutex; one shader_compiler_reload receipt per attempt.
-bool reload_compiler(const char* why) {
-    compilerReloads.attempted();
-    char text[240];
+// died in the compiler right after one. Once the module is unloaded its private heap is destroyed,
+// with whatever the old module still held, and a new one is made for the next module (or the newlib
+// fallback, when it cannot be); on the newlib fallback what the old module held is forgotten, not
+// freed (gxm_compiler_policy.hpp). No compiler output outlives its compile (compile_once destroys it
+// before it returns), so nothing of ours points into the old heap. An unload that fails keeps the
+// heap: the module is still loaded. sceShaccCgExtDisableExtensions returns nothing (shacccg_ext.h),
+// so the receipt has no result for that step; it counts the frees the module's own stop made
+// instead. Extensions that come back otherwise than at the first load (sceShaccCgExtEnableExtensions)
+// make it a failed load: the module stays loaded but unused, and is reloaded before a later compile,
+// so no stage is compiled without them and cached under a key that says they were on. heapFull: a
+// "heap full" reload (compile_gxp), counted apart from the failure reloads (gxm_compiler_policy.hpp).
+// Under compileMutex; one gxm_compiler_heap and one shader_compiler_reload receipt per attempt, which
+// gives the old private heap's free room as it was before the reload (the compile that needed it).
+bool reload_compiler(const char* why,bool heapFull=false) {
+    if(heapFull)compilerReloads.heap_attempted();else compilerReloads.attempted();
+    const unsigned number=heapFull?compilerReloads.heapReloads:compilerReloads.done;
+    const unsigned cap=heapFull?MaxHeapReloads:MaxCompilerReloads;
+    const bool privateHeap=compilerHeap!=nullptr;
+    const uint32_t freeKib=compiler_heap_free_kib(CompilerHeapBytes,compiler_heap_in_use());
+    char text[256];
     int unload=0,status=0;
     compilerUnloadFrees=0;
     if(compilerModule>=0) {
@@ -337,25 +421,29 @@ bool reload_compiler(const char* why) {
         if(unload<0) { // still loaded, and broken: never load a second copy beside it
             compilerReady=false;compilerReloads.off=true;
             std::snprintf(text,sizeof text,"%u/%u %s: ext off, unload 0x%08x (stop %d, %u frees); compiler off",
-                          unsigned(compilerReloads.done),unsigned(MaxCompilerReloads),why,unsigned(unload),status,
-                          unsigned(compilerUnloadFrees));
+                          number,cap,why,unsigned(unload),status,unsigned(compilerUnloadFrees));
             twv::vita::telemetryText("shader_compiler_reload",text);
             return false;
         }
         compilerModule=-1;
     }
     const uint64_t held=compilerLiveBytes; // after the module's own stop, which may have freed some
-    compilerAbandonedBytes+=held;compilerLiveBytes=0;compilerReady=false;
+    if(privateHeap)drop_compiler_heap();else compilerAbandonedBytes+=held;
+    compilerLiveBytes=0;compilerReady=false;
+    use_compiler_heap();
     int ext=0;
     const SceUID module=start_compiler(compilerPath,ext);
     const bool sameExt=module>=0 && ext==compilerExt;
-    if(module>=0)compilerModule=module;
+    if(module>=0)compilerModule=module;else drop_compiler_heap(); // nothing loaded: made again at the next reload
     compilerReady=sameExt;
     if(!sameExt)compilerReloads.pending=true; // loaded again before a later compile, while reloads remain
+    char heap[64];
+    if(privateHeap)std::snprintf(heap,sizeof heap,"freed with the old heap (%u of %u KiB free)",unsigned(freeKib),
+                                 unsigned(CompilerHeapBytes/1024));
+    else std::snprintf(heap,sizeof heap,"left held");
     std::snprintf(text,sizeof text,"%u/%u %s: ext off, unload 0x%08x (stop %d, %u frees), load 0x%08x, ext %d%s, "
-                  "%llu bytes left held",unsigned(compilerReloads.done),unsigned(MaxCompilerReloads),why,unsigned(unload),
-                  status,unsigned(compilerUnloadFrees),unsigned(module),ext,
-                  module>=0 && !sameExt?" (not as at the first load: not used)":"",static_cast<unsigned long long>(held));
+                  "%llu bytes %s",number,cap,why,unsigned(unload),status,unsigned(compilerUnloadFrees),unsigned(module),ext,
+                  module>=0 && !sameExt?" (not as at the first load: not used)":"",static_cast<unsigned long long>(held),heap);
     twv::vita::telemetryText("shader_compiler_reload",text);
     return compilerReady;
 }
@@ -410,6 +498,8 @@ CompileResult compile_once(uint32_t stage,bool injected) {
         if(out->programData && out->programSize)r.gxp.assign(out->programData,out->programData+out->programSize);
         sceShaccCgDestroyCompileOutput(out);
     }
+    if(compilerHeap)++compilerHeapCompiles;
+    sample_compiler_heap();
     r.verdict=compile_verdict(out!=nullptr,valid_gxp(r.gxp),sourceError,internal,compileAllocFailed);
     if(out)r.why=compileAllocFailed?"allocator NULL":internal?"internal error":"no program";
     if(injected) {
@@ -423,19 +513,24 @@ CompileResult compile_once(uint32_t stage,bool injected) {
 // warm-up stages cost 5.3 MB for 1.06 KB of GXP each); the compiler is not released between
 // compiles (reload_compiler), gxm_compiler_live_bytes shows what it holds. A compiler failure
 // (gxm_compiler_policy.hpp) reloads the module and runs the same compile once more; after an
-// allocator NULL it does not (memory is still short, and a reload costs what the old module held):
-// the compiler is reloaded before the next compile instead. `remember` is set when the stage is not
-// to be compiled again this session: a source error, a compiler failure right after a reload (a
-// source that breaks a fresh compiler; injected ones excepted), or any failure once the compiler is
-// off. Past the reload cap a compiler failure turns the compiler off: once broken it stayed broken
-// (console, TuizaVita), and failing at once is cheaper.
+// allocator NULL it does not (memory is still short): the compiler is reloaded before the next
+// compile instead, with a new private heap (on the newlib fallback, with whatever is free by then).
+// So that no compile runs short in the first place, the module is reloaded with a new heap before a
+// compile when its private heap has less than one compile's room left ("heap full",
+// compiler_heap_low): the compiler keeps about 30 KB per compile. `remember` is set when the stage
+// is not to be compiled again this session: a source error, a compiler failure right after a reload
+// (a source that breaks a fresh compiler; injected ones excepted), or any failure once the compiler
+// is off. Past the reload cap a compiler failure turns the compiler off: once broken it stayed
+// broken (console, TuizaVita), and failing at once is cheaper.
 std::vector<unsigned char> compile_gxp(uint32_t stage,const char* source,bool& remember) {
     std::lock_guard<std::mutex> lock(compileMutex);
     remember=false;
     compileSource.fileName="<built-in>";compileSource.text=source;compileSource.size=uint32_t(std::strlen(source));
-    switch(compilerReloads.before_compile()) {
+    const bool heapLow=compilerHeap && compiler_heap_low(CompilerHeapBytes,compiler_heap_in_use(),compilerHeapCompiles);
+    switch(compilerReloads.before_compile(heapLow)) {
     case CompilerReloads::Pending:reload_compiler("pending");break;
     case CompilerReloads::Forced:reload_compiler("forced");break;
+    case CompilerReloads::HeapFull:reload_compiler("heap full",true);break;
     case CompilerReloads::None:break;
     }
     if(!compilerReady) { // unloaded with no reload left is off too
@@ -1353,13 +1448,17 @@ void gxm_report() {
     twv::vita::telemetryEvent("gxm_compiler_peak_bytes",compilerPeakBytes);
     twv::vita::telemetryEvent("gxm_compiler_released_bytes",compilerReleasedBytes);
     // Compiler recovery (compile_gxp): reload attempts, retries after one, allocator NULLs, what the
-    // reloads left unreturned, whether the compiler is in use, and stages failed without compiling.
+    // reloads left unreturned (newlib fallback only), whether the compiler is in use, and stages
+    // failed without compiling; the private heaps' peak in use, frees of pointers it never gave.
     twv::vita::telemetryEvent("gxm_compiler_reloads",compilerReloads.done);
     twv::vita::telemetryEvent("gxm_compiler_retry_successes",compilerRetrySuccesses);
     twv::vita::telemetryEvent("gxm_compiler_retry_failures",compilerRetryFailures);
     twv::vita::telemetryEvent("gxm_compiler_alloc_failures",compilerAllocFailures);
     twv::vita::telemetryEvent("gxm_compiler_unaligned_allocs",compilerUnalignedAllocs);
     twv::vita::telemetryEvent("gxm_compiler_abandoned_bytes",compilerAbandonedBytes);
+    twv::vita::telemetryEvent("gxm_compiler_heap_reloads",compilerReloads.heapReloads);
+    twv::vita::telemetryEvent("gxm_compiler_heap_peak_bytes",compilerHeapPeakBytes);
+    twv::vita::telemetryEvent("gxm_compiler_foreign_frees",compilerForeignFrees);
     twv::vita::telemetryEvent("gxm_compiler_ready",compilerReady);
     twv::vita::telemetryEvent("gxm_stage_failures_skipped",stageFailuresSkipped);
     if(compilerReloads.failEvery)twv::vita::telemetryEvent("gxm_compiler_injected_failures",compilerReloads.injected);
