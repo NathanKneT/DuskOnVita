@@ -68,6 +68,7 @@ struct EntryState {
     int compilerReload = -1; // twv_gxm_shader_compiler_reload_select's arguments, -1 when not called
     int compilerFail = -1;
     int compilerHeap = -1; // twv_gxm_shader_compiler_heap_select's argument, -1 when not called
+    int osForget = -1;     // OSSetSyncForgetMode's argument, -1 when not called
     // settingsConfigure (ui/settings_screen.cpp): what the settings page is given.
     bool configured = false;
     twv::vita::VitaSettings inForce, stored;
@@ -310,6 +311,10 @@ extern "C" int twv_gxm_shader_compiler_reload_select(unsigned every, int fail) {
 extern "C" int twv_gxm_shader_compiler_heap_select(unsigned mib) {
     state.compilerHeap = int(mib); return mib >= 4 && mib <= 64;
 }
+// --vita-os-forget (patches/dusklight/0079, Dusklight's stubs.cpp): a test switch for any renderer.
+extern "C" int OSSetSyncForgetMode(int mode) {
+    state.osForget = mode; return mode >= 0 && mode <= 2;
+}
 // The disc search (disc/disc_locate.cpp, tested in disc_image_test.cpp): here game.iso when the
 // fixture file exists, its ID and region from its first bytes, read in place as an ISO. A search
 // problem the entry must show is forced with discStatus/discFormat/discDetail.
@@ -494,6 +499,17 @@ int main() {
         checkRejected(run(bad));
         assert(state.compilerHeap == -1);
     }
+    // --vita-os-forget keeps the play profile too, alone and beside another test switch; not typed,
+    // Dusklight keeps its default (on) and no receipt is written.
+    fixedTicks = -1;
+    assert(run("--vita-os-forget=count") == 7 && state.text.at("play_profile") == "on");
+    assert(state.osForget == 1 && state.text.at("os_forget_requested") == "count");
+    assert(state.gpuBackend == 1 && state.gpuFeatures == 79u + PlayGxmAdditions && fixedTicks == 2);
+    fixedTicks = -1;
+    assert(run("--vita-shader-compiler-heap=6 --vita-os-forget=off") == 7 && state.text.at("play_profile") == "on");
+    assert(state.osForget == 2 && state.text.at("os_forget_requested") == "off" && state.compilerHeap == 6);
+    assert(fixedTicks == 2);
+    assert(run(nullptr) == 7 && state.osForget == -1 && !state.text.count("os_forget_requested"));
     // A renderer, GPU backend or feature choice, or --vita-ticks, turns it off (the old all-off defaults
     // for everything not chosen, full receipts).
     fixedTicks = -1;
@@ -916,6 +932,17 @@ int main() {
                             "--vita-shader-compiler-heap=6 --vita-shader-compiler-heap=8"}) {
         checkRejected(run(bad));
         assert(state.compilerHeap == -1 && state.compilerReload == -1);
+    }
+    // --vita-os-forget=on|count|off in every build and with any renderer (the side tables are the
+    // game's): the three words, once, nothing else.
+    assert(run("--vita-os-forget=on") == 7 && state.osForget == 0 && state.text.at("os_forget_requested") == "on");
+    assert(run("--vita-profile=off --vita-os-forget=count") == 7 && state.osForget == 1);
+    assert(run("--vita-clocks=legacy444 --vita-os-forget=off") == 7 && state.osForget == 2);
+    for (const char* bad : {"--vita-os-forget=", "--vita-os-forget=ON", "--vita-os-forget=counts",
+                            "--vita-os-forget=of", "--vita-os-forget=1", "--vita-os-forget=on,off",
+                            "--vita-os-forget=on --vita-os-forget=on", "--vita-os-forget=on --vita-os-forget=off"}) {
+        checkRejected(run(bad));
+        assert(state.osForget == -1);
     }
 #if TWV_VITA_BENCHMARK
     assert(run("--vita-clocks=legacy444 --vita-benchmark=C1-FIGHT") == 7);

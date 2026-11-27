@@ -52,6 +52,8 @@ extern "C" int twv_vita_pipeline_fast_select(int mode) __attribute__((weak));
 extern "C" int twv_gxm_texture_pool_select(unsigned mib) __attribute__((weak));
 extern "C" int twv_gxm_shader_compiler_reload_select(unsigned every, int fail) __attribute__((weak));
 extern "C" int twv_gxm_shader_compiler_heap_select(unsigned mib) __attribute__((weak));
+// --vita-os-forget (patches/dusklight/0079, src/dusk/stubs.cpp): 0 on, 1 count, 2 off; 1 when taken.
+extern "C" int OSSetSyncForgetMode(int mode) __attribute__((weak));
 // Strong on purpose: it pulls runtime/gx_thread.o (and the worker's core hook) into the link.
 extern "C" int twv_vita_gx_thread_pin_main(void);
 // G0/G1 (gfx_vgl/gpu_dispatch.cpp): backend, draw digest and frame capture. Absent in null-graphics builds.
@@ -609,6 +611,12 @@ int main(int, char**) {
     // private heap is MIB MiB (4..64) instead of 12, so a short console run reaches its "heap full"
     // reloads. Not a renderer option either; GXM only; combines with --vita-shader-compiler-reload.
     long compilerHeapMib = 0;
+    // --vita-os-forget=on|count|off (test only, patches/dusklight/0079): how Dusklight's OS side
+    // tables release the entries of dead guest objects. on (the default) erases them; count finds and
+    // counts them but erases nothing (the tables grow as before 0079); off does nothing. Settles on
+    // the console, one session each and without a rebuild, what the release costs (os_sync_forget at
+    // each area change). Not a renderer option: the play profile stays. -1 when not typed.
+    int osForgetMode = -1;
     bool inputScript = false;
     if (haveArgs) {
         for (char* token = std::strtok(extra, " \t\r\n"); token; token = std::strtok(nullptr, " \t\r\n")) {
@@ -726,6 +734,17 @@ int main(int, char**) {
                     argsError("--vita-shader-compiler-heap needs 4..64 MiB, once");
                     argsExit();
                 }
+                continue;
+            }
+            if (std::strncmp(token, "--vita-os-forget=", 17) == 0) {
+                const char* value = token + 17;
+                const int mode = std::strcmp(value, "on") == 0 ? 0 : std::strcmp(value, "count") == 0 ? 1 :
+                                 std::strcmp(value, "off") == 0 ? 2 : -1;
+                if (osForgetMode >= 0 || mode < 0) {
+                    argsError("--vita-os-forget needs on, count or off, once");
+                    argsExit();
+                }
+                osForgetMode = mode;
                 continue;
             }
             if (std::strncmp(token, "--vita-disc-read-test=", 22) == 0) {
@@ -1125,6 +1144,14 @@ int main(int, char**) {
             argsExit();
         }
         twv::vita::telemetryEvent("shader_compiler_heap_requested", compilerHeapMib);
+    }
+    if (osForgetMode >= 0) { // any renderer: the side tables are the game's
+        if (!OSSetSyncForgetMode || !OSSetSyncForgetMode(osForgetMode)) {
+            argsError("--vita-os-forget is not in this build");
+            argsExit();
+        }
+        static const char* const names[] = {"on", "count", "off"};
+        twv::vita::telemetryText("os_forget_requested", names[osForgetMode]);
     }
     if (gpuOptions.any()) {
         if (!gpuOptions.consistent() || !twv_vita_gpu_select ||
