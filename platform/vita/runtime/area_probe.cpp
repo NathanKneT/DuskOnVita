@@ -17,6 +17,9 @@ extern "C" void OSCountSyncObjects(unsigned* mutexes, unsigned* conds, unsigned*
 extern "C" void OSCountThreadObjects(unsigned* queues, unsigned* threads);
 // runtime/system_probe.cpp (SDK side): one kernel semaphore made and deleted.
 extern "C" int twv_vita_semaphore_probe(int* deleteResult);
+// gfx_gxm/gxm_backend.cpp: told when the probe could not make one, so that a real shader compiler
+// failure from then on turns the compiler off (absent in a build without that backend).
+extern "C" void twv_gxm_semaphore_probe_failed(int error) __attribute__((weak));
 
 namespace {
 // The side tables' sizes (os_sync_entries), and whether the process can still make a kernel object:
@@ -38,6 +41,7 @@ void os_sync_receipts(const char* tag) {
         std::snprintf(text, sizeof text, "%s %s 0x%08x", tag, created < 0 ? "create" : "delete",
                       unsigned(created < 0 ? created : deleted));
         twv::vita::telemetryText("os_sync_probe_failure", text);
+        if (created < 0 && twv_gxm_semaphore_probe_failed) twv_gxm_semaphore_probe_failed(created);
     }
 }
 }

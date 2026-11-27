@@ -527,23 +527,40 @@ CompileResult compile_once(uint32_t stage,bool injected) {
     if(r.verdict!=CompileVerdict::Program)r.gxp.clear();
     return r;
 }
-// A real compiler failure (CompilerReloads::after_failure, Skip): no reload, the compiler is off for
-// the session. Console, 27 Nov: the reload after such a failure aborted the process in the module's
-// own start (sceKernelCreateLwMutex "SceShaccMutex" failed, then sceClibAbort); the process was out
-// of kernel objects (patches/dusklight/0079 fixes the leak that did it). The module stays loaded,
-// unused; the stages that need it fail and are not asked for again (gxm_stage_failures_skipped).
-void skip_compiler_reload(const char* why,const char* kind) {
-    compilerReloads.skip_reload();compilerReady=false;
-    char text[160];
-    std::snprintf(text,sizeof text,"%u/%u %s, %s: reload skipped after a real failure; compiler off",
-                  unsigned(compilerReloads.done),unsigned(MaxCompilerReloads),why,kind);
+// runtime/area_probe.cpp: the kernel's error when the semaphore probe at an area change could not
+// make one (0 while it could), read by real_compiler_failure. Set from the game thread.
+std::atomic<int> semaphoreProbeError{0};
+// A real compiler failure (CompilerReloads::after_failure, Real): never a reload. Console, 27 Nov:
+// the reload after such a failure aborted the process in the module's own start
+// (sceKernelCreateLwMutex "SceShaccMutex" failed, then sceClibAbort); the process was out of kernel
+// objects (patches/dusklight/0079 fixes the leak that did it). The stage is remembered as failed for
+// the session (the caller); the compiler stays on, unless this is the third real failure in a row
+// (no compile gave a program in between) or the semaphore probe has failed: then it is off for the
+// session, the module loaded but unused, and every stage that needs it fails at once
+// (gxm_stage_failures_skipped). One receipt per decision.
+void real_compiler_failure(const char* why,const char* kind) {
+    const int probe=semaphoreProbeError.load(std::memory_order_relaxed);
+    compilerReloads.kernelShort=probe!=0;
+    const bool off=compilerReloads.real_failure();
+    if(off)compilerReady=false;
+    char text[200];
+    const int n=std::snprintf(text,sizeof text,"%u/%u %s, %s: no reload after a real failure; ",
+                              unsigned(compilerReloads.done),unsigned(MaxCompilerReloads),why,kind);
+    if(n>0 && size_t(n)<sizeof text) {
+        if(!off)std::snprintf(text+n,sizeof text-size_t(n),"stage remembered, compiler kept (%u in a row)",
+                              unsigned(compilerReloads.realInRow));
+        else if(probe)std::snprintf(text+n,sizeof text-size_t(n),"compiler off (semaphore probe failed 0x%08x)",
+                                    unsigned(probe));
+        else std::snprintf(text+n,sizeof text-size_t(n),"compiler off (%u in a row)",unsigned(compilerReloads.realInRow));
+    }
     twv::vita::telemetryText("shader_compiler_reload",text);
 }
 // One stage, one compile at a time. The heap grows about 43 KB per compiled stage (Vita3K: 390 -> 510
 // warm-up stages cost 5.3 MB for 1.06 KB of GXP each); the compiler is not released between
 // compiles (reload_compiler), gxm_compiler_live_bytes shows what it holds. A compiler failure
-// (gxm_compiler_policy.hpp, after_failure) that is real turns the compiler off at once, without a
-// reload (skip_compiler_reload); an injected one (fail:N) reloads the module and runs the same compile
+// (gxm_compiler_policy.hpp, after_failure) that is real is never followed by a reload: its stage is
+// remembered, and the compiler goes off after three in a row or once the semaphore probe has failed
+// (real_compiler_failure); an injected one (fail:N) reloads the module and runs the same compile
 // once more. After an allocator NULL there is no compile again at once (memory is still short): on
 // the private heap a "heap full" reload comes before the next compile, apart from the failure
 // reloads, and a stage that ran short on a fresh heap is remembered (it cannot fit); on the newlib
@@ -551,8 +568,8 @@ void skip_compiler_reload(const char* why,const char* kind) {
 // first place, the module is reloaded with a new heap before a compile when its private heap has
 // less than one compile's room left (also "heap full", compiler_heap_low): the compiler keeps about
 // 30 KB per compile. `remember` is set when the stage is not to be compiled again this session: a
-// source error, a NULL on a fresh heap, or any failure once the compiler is off (a real one turns it
-// off). Past the reload cap an injected failure turns the compiler off too.
+// source error, a real compiler failure, a NULL on a fresh heap, or any failure once the compiler is
+// off. Past the reload cap an injected failure turns the compiler off too.
 std::vector<unsigned char> compile_gxp(uint32_t stage,const char* source,bool& remember) {
     std::lock_guard<std::mutex> lock(compileMutex);
     remember=false;
@@ -581,8 +598,8 @@ std::vector<unsigned char> compile_gxp(uint32_t stage,const char* source,bool& r
         case CompilerReloads::AllocatorNull:
             remember=compilerReloads.allocator_null(privateHeap,freshHeap);
             break;
-        case CompilerReloads::Skip:
-            skip_compiler_reload(r.why,kind);remember=true;
+        case CompilerReloads::Real:
+            real_compiler_failure(r.why,kind);remember=true;
             break;
         case CompilerReloads::UsedUp:
             compilerReady=false;compilerReloads.off=true;remember=true;
@@ -603,13 +620,14 @@ std::vector<unsigned char> compile_gxp(uint32_t stage,const char* source,bool& r
             // InjectFirst: the compile run once more was real, and failed for real (or ran short).
             switch(compilerReloads.after_failure(inject==CompilerReloads::InjectBoth,compileAllocFailed)) {
             case CompilerReloads::AllocatorNull:remember=compilerReloads.allocator_null(privateHeap,freshHeap);break;
-            case CompilerReloads::Skip:skip_compiler_reload(r.why,kind);remember=true;break;
+            case CompilerReloads::Real:real_compiler_failure(r.why,kind);remember=true;break;
             default:compilerReloads.pending=true;break; // injected again: reload before the next compile
             }
             break;
         }
         }
     }
+    if(r.verdict==CompileVerdict::Program)compilerReloads.program(); // a run of real failures ends
     if(r.verdict==CompileVerdict::SourceError)remember=true;
     return std::move(r.gxp);
 }
@@ -1499,7 +1517,7 @@ void gxm_report() {
     // reloads left unreturned (newlib fallback only), whether the compiler is in use, and stages
     // failed without compiling; the private heaps' peak in use, frees of pointers it never gave.
     twv::vita::telemetryEvent("gxm_compiler_reloads",compilerReloads.done);
-    twv::vita::telemetryEvent("gxm_compiler_reloads_skipped",compilerReloads.skipped);
+    twv::vita::telemetryEvent("gxm_compiler_real_failures",compilerReloads.realFailures);
     twv::vita::telemetryEvent("gxm_compiler_retry_successes",compilerRetrySuccesses);
     twv::vita::telemetryEvent("gxm_compiler_retry_failures",compilerRetryFailures);
     twv::vita::telemetryEvent("gxm_compiler_alloc_failures",compilerAllocFailures);
@@ -1988,6 +2006,12 @@ extern "C" int twv_gxm_shader_compiler_heap_select(unsigned mib) {
     compilerHeapBytes=uint32_t(mib)<<20;
     compilerHeapReserve=compiler_heap_reserve(compilerHeapBytes);
     return 1;
+}
+// runtime/area_probe.cpp (game thread), when the area-change semaphore probe could not make one:
+// error is the kernel's. From then on a real compiler failure turns the compiler off for the session
+// (real_compiler_failure): the process is out of kernel objects.
+extern "C" void twv_gxm_semaphore_probe_failed(int error) {
+    semaphoreProbeError.store(error?error:-1,std::memory_order_relaxed);
 }
 // backend.cpp (push_draw_command), right after gxm_program returned 0: 1 when every stage that
 // failed failed in the compiler and may compile later (it is reloaded, or loaded again), so the

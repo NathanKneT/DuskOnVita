@@ -183,53 +183,74 @@ static void injections() {
 }
 
 static void real_failures() {
-    // A real failure (not injected, no allocator NULL): no reload, off for the session. A NULL in a
-    // real compile goes to allocator_null; an injected failure reloads while reloads remain.
+    // A real failure (not injected, no allocator NULL): never a reload. A NULL in a real compile goes
+    // to allocator_null; an injected failure reloads while reloads remain.
     CompilerReloads r;
-    assert(r.after_failure(false,false)==CompilerReloads::Skip);
+    assert(r.after_failure(false,false)==CompilerReloads::Real);
     assert(r.after_failure(false,true)==CompilerReloads::AllocatorNull);
     assert(r.after_failure(true,false)==CompilerReloads::Reload && r.after_failure(true,true)==CompilerReloads::Reload);
     r.done=MaxCompilerReloads;
-    assert(r.after_failure(true,false)==CompilerReloads::UsedUp && r.after_failure(false,false)==CompilerReloads::Skip);
-    // Whatever was pending, once skipped nothing reloads again: not pending, forced, heap full or
-    // injected, and the failure reloads left are not spent.
-    CompilerReloads s;s.forceEvery=1;s.failEvery=1;s.pending=true;s.heapPending=true;
-    s.skip_reload();
-    assert(s.off && !s.pending && !s.heapPending && s.skipped==1 && s.done==0 && !s.available());
+    assert(r.after_failure(true,false)==CompilerReloads::UsedUp && r.after_failure(false,false)==CompilerReloads::Real);
+    // One or two real failures keep the compiler on, with nothing pending changed; a program ends the
+    // run; the third in a row turns it off.
+    CompilerReloads k;k.pending=true;
+    assert(!k.real_failure() && !k.off && k.pending && k.realInRow==1);
+    assert(!k.real_failure() && !k.off && k.realInRow==2);
+    k.program();
+    assert(k.realInRow==0 && k.realFailures==2);
+    assert(!k.real_failure() && !k.real_failure() && k.realInRow==2 && !k.off);
+    assert(k.real_failure() && k.off && k.realInRow==MaxRealFailuresInRow && k.realFailures==5);
+    // Once off nothing reloads again: not pending, forced, heap full or injected.
+    assert(!k.pending && !k.heapPending && !k.available());
+    k.forceEvery=1;k.failEvery=1;
     for(int i=0;i<10;++i) {
-        assert(s.before_compile(true)==CompilerReloads::None);
-        assert(s.injection()==CompilerReloads::NoInjection);
+        assert(k.before_compile(true)==CompilerReloads::None);
+        assert(k.injection()==CompilerReloads::NoInjection);
     }
-    assert(s.after_failure(true,false)==CompilerReloads::UsedUp);
-    // fail:2 as a console run spends it, with one real failure among the injected ones: the
-    // injections reload as before until the real one, then the compiler is off and nothing more
-    // runs (compile_gxp returns before compiling once off).
+    assert(k.after_failure(true,false)==CompilerReloads::UsedUp);
+    // Once the semaphore probe has failed (out of kernel objects), the first real failure turns it off.
+    CompilerReloads probe;probe.kernelShort=true;probe.heapPending=true;
+    assert(probe.real_failure() && probe.off && probe.realInRow==1 && !probe.heapPending);
+    // Real failures spread between programs never turn it off.
+    CompilerReloads spread;
+    for(int i=0;i<50;++i){assert(!spread.real_failure() && !spread.real_failure());spread.program();}
+    assert(!spread.off && spread.realFailures==100 && spread.available());
+    // fail:2 as a console run spends it, with three real failures among good compiles: the injections
+    // reload as before, each real failure is remembered without a reload, and with programs between
+    // them the compiler stays on to the end.
     CompilerReloads run;run.failEvery=2;
-    uint32_t reloads=0,injectedReloads=0;
-    for(int i=1;i<=40 && !run.off;++i) {
+    uint32_t reloads=0;
+    for(int i=1;i<=60;++i) {
         if(run.before_compile()!=CompilerReloads::None){run.attempted();++reloads;}
-        const auto k=run.injection();
-        const bool real=i==21; // the 21st compile fails in the compiler for real
-        if(k==CompilerReloads::NoInjection && !real)continue;
-        switch(run.after_failure(k!=CompilerReloads::NoInjection,false)) {
-        case CompilerReloads::Reload:
-            run.attempted();++reloads;++injectedReloads;
-            if(k==CompilerReloads::InjectBoth)run.pending=true; // failed again: reload before the next
-            break;
-        case CompilerReloads::Skip:run.skip_reload();break;
-        default:assert(false);
+        const auto inj=run.injection();
+        if(i==21 || i==25 || i==29) { // odd compiles: never injected with fail:2
+            assert(inj==CompilerReloads::NoInjection && run.after_failure(false,false)==CompilerReloads::Real);
+            assert(!run.real_failure());
+            continue;
         }
+        if(inj==CompilerReloads::NoInjection){run.program();continue;}
+        assert(run.after_failure(true,false)==CompilerReloads::Reload);
+        run.attempted();++reloads;
+        if(inj==CompilerReloads::InjectBoth)run.pending=true; // failed again: reload before the next
+        else run.program();                                   // InjectFirst: the retry compiled
     }
-    assert(run.off && run.skipped==1 && run.realCompiles==21 && injectedReloads==10 && reloads==run.done);
-    // InjectFirst whose compile run once more fails for real: off, as any real failure.
+    assert(!run.off && run.realFailures==3 && run.realInRow==0 && reloads==run.done && run.done<=MaxCompilerReloads);
+    // The same three in a row, no program between: off at the third, and nothing compiles after it.
+    CompilerReloads row;
+    for(uint32_t i=1;i<=MaxRealFailuresInRow;++i) {
+        assert(row.before_compile()==CompilerReloads::None);
+        assert(row.after_failure(false,false)==CompilerReloads::Real);
+        assert(row.real_failure()==(i==MaxRealFailuresInRow));
+    }
+    assert(row.off && row.done==0 && !row.available());
+    // InjectFirst whose compile run once more fails for real: a real failure like any other.
     CompilerReloads first;first.failEvery=1;
     first.before_compile();
     assert(first.injection()==CompilerReloads::InjectFirst);
     assert(first.after_failure(true,false)==CompilerReloads::Reload);
     first.attempted();
-    assert(first.after_failure(false,false)==CompilerReloads::Skip);
-    first.skip_reload();
-    assert(first.off && first.done==1 && first.before_compile()==CompilerReloads::None);
+    assert(first.after_failure(false,false)==CompilerReloads::Real);
+    assert(!first.real_failure() && !first.off && first.done==1);
     // A NULL in that compile run once more: allocator_null, a heap reload on the private heap.
     CompilerReloads null;
     assert(null.after_failure(false,true)==CompilerReloads::AllocatorNull);
@@ -390,8 +411,8 @@ int main() {
     real_failures();
     compiler_heap();
     program_retries();
-    std::puts("shader_recovery_test: compile verdicts, reload cap, forced and injected failures, real failures off "
-              "without a reload, off for good, "
+    std::puts("shader_recovery_test: compile verdicts, reload cap, forced and injected failures, real failures "
+              "remembered without a reload and off at three in a row or after a failed semaphore probe, off for good, "
               "heap full reloads and their own cap, allocator NULLs on the private heap, compiler heap sizes, range, room and aligned fallback header, "
               "program retry back-off, stagger and lasting failures passed");
     return 0;

@@ -10,9 +10,11 @@
 // them. Dusklight's OS side tables leaked hundreds of semaphores per area change (fixed by patch
 // dusklight/0079), and around the 24th the compiler could not make what it needed; loading it again
 // then aborted the process in the module's own start (its sceKernelCreateLwMutex failed). So a real
-// compiler failure turns the compiler off for the session, without a reload (after_failure); the
-// 16-byte private heap (gxm_compiler_heap.hpp) and the heap-full and injected-failure reloads below
-// are hardening, kept as proven on the console.
+// compiler failure is never followed by a reload (after_failure, real_failure): its stage is
+// remembered as failed and the compiler kept, since that it stays broken was seen only in a process
+// out of kernel objects; it goes off for the session after MaxRealFailuresInRow in a row, or at one
+// once the area-change semaphore probe has failed. The 16-byte private heap (gxm_compiler_heap.hpp)
+// and the heap-full and injected-failure reloads below are hardening, kept as proven on the console.
 // TuizaVita (a 3DS emulator on the Vita, same libshacccg) saw the compiler stay broken after one
 // internal error, and recovers by unloading and reloading the module.
 #include <cstdint>
@@ -47,6 +49,10 @@ constexpr uint32_t MaxCompilerReloads=16;
 // failure: they never count against MaxCompilerReloads, and are capped on their own only so that
 // nothing can reload without end.
 constexpr uint32_t MaxHeapReloads=64;
+// Real compiler failures in a row (no compile that gave a program in between) after which the
+// compiler is off for the session. Before that each one fails its own stage only: one internal
+// error on one shader, or a limit reported at line 0, must not grey every later uncached stage.
+constexpr uint32_t MaxRealFailuresInRow=3;
 struct CompilerReloads {
     uint32_t done=0;         // reload attempts (unload and load) so far, forced ones included
     uint32_t heapReloads=0;  // "heap full" reload attempts so far (not in done)
@@ -54,15 +60,17 @@ struct CompilerReloads {
     uint32_t failEvery=0;    // --vita-shader-compiler-reload=fail:N (test only): 0 off
     uint64_t realCompiles=0; // compiles that ran the compiler (GXP cache misses)
     uint32_t injected=0;     // compiles given an injected failure so far (fail:N)
-    uint32_t skipped=0;      // real compiler failures, each turned the compiler off without a reload
-                             // (after_failure: 0 or 1 per process)
-    bool pending=false;      // reload before the next compile: it failed again after a reload, a
+    uint32_t realFailures=0; // real compiler failures so far: each one's stage remembered, no reload
+    uint32_t realInRow=0;    // real failures since the last compile that gave a program
+    bool kernelShort=false;  // the area-change semaphore probe failed (gxm_backend.cpp sets it before
+                             // real_failure): the process is out of kernel objects
+    bool pending=false;     // reload before the next compile: it failed again after a reload, a
                              // load failed or loaded it differently, or an allocation on the newlib
                              // fallback returned NULL
     bool heapPending=false;  // heap reload before the next compile: an allocation on the private
                              // heap returned NULL, or a heap reload could not unload the module
-    bool off=false;          // given up (a real compiler failure, an unload that failed, or a failure
-                             // with no reload left): for good
+    bool off=false;          // given up (real failures, real_failure; an unload that failed; or an
+                             // injected failure with no reload left): for good
     bool available() const {return !off && done<MaxCompilerReloads;}
     bool heap_reload_available() const {return !off && heapReloads<MaxHeapReloads;}
     // Before each real compile: Pending to reload first, Forced on every forceEvery-th compile (test
@@ -95,17 +103,27 @@ struct CompilerReloads {
     // After a compile that failed in the compiler (CompileVerdict::CompilerFailure), and again after
     // the compile run once more following a reload. injected: this result was replaced by fail:N;
     // allocatorNull: the allocator returned NULL during it. AllocatorNull: allocator_null decides (a
-    // real compile only). Skip: any other real failure, no reload, the compiler off for the session
-    // (skip_reload): the console's real failures came from a process out of kernel objects, and
-    // loading the module again then aborted it in the module's start. An injected one: Reload (and
-    // compile once more), or UsedUp when no reload is left; after the compile run once more, the
+    // real compile only). Real: any other real failure, never a reload (the console's real failures
+    // came from a process out of kernel objects, and loading the module again then aborted it in the
+    // module's start); real_failure decides whether the compiler stays on. An injected one: Reload
+    // (and compile once more), or UsedUp when no reload is left; after the compile run once more, the
     // caller reloads before the next compile instead.
-    enum AfterFailure {AllocatorNull,Skip,UsedUp,Reload};
+    enum AfterFailure {AllocatorNull,Real,UsedUp,Reload};
     AfterFailure after_failure(bool injected,bool allocatorNull) const {
-        if(!injected)return allocatorNull?AllocatorNull:Skip;
+        if(!injected)return allocatorNull?AllocatorNull:Real;
         return available()?Reload:UsedUp;
     }
-    void skip_reload() {++skipped;off=true;pending=false;heapPending=false;}
+    // A real failure: the caller remembers its stage as failed for the session. true when the
+    // compiler goes off for the session too: the MaxRealFailuresInRow-th in a row, or any once the
+    // area-change semaphore probe has failed (kernelShort); else it stays on, nothing pending changed.
+    bool real_failure() {
+        ++realFailures;++realInRow;
+        if(realInRow<MaxRealFailuresInRow && !kernelShort)return false;
+        off=true;pending=false;heapPending=false;
+        return true;
+    }
+    // A compile gave a program: a run of real failures ends.
+    void program() {realInRow=0;}
     // fail:N, after before_compile: every Nth real compile is reported as an internal error, whatever
     // the compiler gave, in turn on its first result only (InjectFirst: the compile run again after
     // the reload is real, so shader_compiler_retry shows a recovery) and on both results (InjectBoth:
