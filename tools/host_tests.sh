@@ -664,7 +664,7 @@ ${CXX:-g++} -std=c++20 -O1 -g -Wall -Wextra -Werror -fsanitize=address,undefined
 "$out/game_clock_test"
 # Dusklight's OS side tables (patches/dusklight/0079, its OSMutex.cpp and stubs.cpp part; the JKernel
 # call points need the game): the maps, lookups, clears and the new range erase and counts, taken
-# from the patched files.
+# from the patched files; with 0080, the thread tables' count and the join queue's erase.
 mkdir -p "$out/os-sync/src/dusk"
 cp "$repo/external/dusklight/src/dusk/OSMutex.cpp" "$repo/external/dusklight/src/dusk/stubs.cpp" "$out/os-sync/src/dusk/"
 python3 - "$repo/patches/dusklight/0079-vita-free-os-side-tables.patch" "$out/os_sync.patch" <<'PY'
@@ -685,6 +685,18 @@ queue=Path(sys.argv[2]).read_text();qstart=queue.index('// Side-table for native
 qend=queue.index('void OSInitMessageQueue(',qstart)
 assert 'OSForgetSyncObjects' in queue[qstart:qend] and 'ForgetMutexCondRange' in mutex[start:end]
 Path(sys.argv[3]).write_text(mutex[start:end]+'\n'+queue[qstart:qend])
+PY
+# 0080: the thread tables' count and OSJoinThread's erase of a joined thread's join queue.
+cp "$repo/external/dusklight/src/dusk/OSThread.cpp" "$out/os-sync/src/dusk/"
+patch -s -p1 -d "$out/os-sync" < "$repo/patches/dusklight/0080-vita-count-os-thread-tables.patch"
+python3 - "$out/os-sync/src/dusk/OSThread.cpp" "$out/os_thread_tables.inc" <<'PY'
+from pathlib import Path
+import sys
+source=Path(sys.argv[1]).read_text();start=source.index('struct PCThreadData {')
+end=source.index('// ============================================================================\n// Thread-local current thread pointer',start)
+jstart=source.index('BOOL OSJoinThread(');jend=source.index('\n}\n',jstart)+3
+assert 'OSCountThreadObjects' in source[start:end] and 'GetQueueCvMap().erase' in source[jstart:jend]
+Path(sys.argv[2]).write_text(source[start:end]+'\n'+source[jstart:jend])
 PY
 ${CXX:-g++} -std=c++20 -O1 -g -Wall -Wextra -Werror -fsanitize=address,undefined -pthread \
   -I "$out" "$repo/tests/os_sync_tables_test.cpp" -o "$out/os_sync_tables_test"

@@ -1,0 +1,57 @@
+Vita: the thread side tables are counted, and a joined thread's join queue goes.
+
+Dusklight's OSThread.cpp keeps two more maps keyed by guest address, beside the mutex and queue
+tables of patch 0079: a condition variable per OSThreadQueue (GetQueueCvMap, for OSSleepThread and
+OSWakeupThread) and the native thread data per OSThread (GetThreadDataMap: a std::thread, a mutex
+and a condition variable), each holding kernel objects on the Vita. The second is erased only by
+OSJoinThread; the first never, and OSExitThread adds the exiting thread's join queue to it. They
+grow only with threads made and ended, far more slowly than the 0079 leak, so they are counted:
+OSCountThreadObjects gives both sizes for the os_sync_entries receipt at each area change
+(twilight-vita: runtime/area_probe.cpp). One entry is also erased where that is plainly safe: in
+OSJoinThread, after the native join, the joined thread's join queue (the thread has returned, so its
+wake-up is over, and nothing else sleeps on or wakes a join queue). The game behaves the same.
+Nothing changes outside TARGET_VITA.
+
+--- a/src/dusk/OSThread.cpp
++++ b/src/dusk/OSThread.cpp
+@@ -90,6 +90,23 @@
+     return *it->second;
+ }
+ 
++#if TARGET_VITA
++// Vita (patches/dusklight/0080): the live entries of the two thread side tables, for the
++// os_sync_entries receipt at each area change (twilight-vita: platform/vita/runtime/area_probe.cpp).
++// Like the mutex and queue tables (patch 0079) they are keyed by guest address and hold kernel
++// objects on the Vita (a condition variable per thread queue; a thread, a mutex and a condition
++// variable per thread), but they grow only with threads made and ended, so they are counted here,
++// not cleaned, except the join queue of a joined thread (OSJoinThread).
++extern "C" void OSCountThreadObjects(unsigned* queues, unsigned* threads) {
++    {
++        std::lock_guard<std::mutex> lock(GetQueueCvMutex());
++        *queues = (unsigned)GetQueueCvMap().size();
++    }
++    std::lock_guard<std::mutex> lock(GetThreadDataMutex());
++    *threads = (unsigned)GetThreadDataMap().size();
++}
++#endif
++
+ // ============================================================================
+ // Thread-local current thread pointer
+ // ============================================================================
+@@ -514,6 +531,16 @@
+             std::lock_guard mapLock(GetThreadDataMutex());
+             GetThreadDataMap().erase(thread);
+         }
++#if TARGET_VITA
++        // Vita (patches/dusklight/0080): the condition variable of the thread's join queue (made
++        // when OSExitThread woke it) goes too, with its kernel semaphore. Only after the native
++        // join: the thread has returned, so its OSWakeupThread is over, and nothing else here
++        // sleeps on or wakes a join queue.
++        if (!(thread->attr & OS_THREAD_ATTR_DETACH)) {
++            std::lock_guard<std::mutex> lock(GetQueueCvMutex());
++            GetQueueCvMap().erase(&thread->queueJoin);
++        }
++#endif
+         sActiveThreadCount--;
+         return 1;
+     }
