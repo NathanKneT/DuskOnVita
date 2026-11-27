@@ -231,12 +231,14 @@ Buffered lines are written by a low-priority thread on core 2, and drained at a 
   `internal error`, `no program`, `no output`, `injected internal error`, `pending` or `forced`; F
   the frees the module's own stop made; `(not as at the first load: not used)` after E when the
   extensions came back otherwise); `N/64 heap full: ...` the same for a reload before a compile
-  because less than the reserve of the private heap was left (4 MiB, at most the heap less 1 MiB;
-  counted apart, up to 64); or
-  `N/16 why: ext off, unload 0x.. (stop S, F frees); compiler off` when the unload failed, or
-  `N/16 why, stage: reloads used up; compiler off`. `shader_compiler_retry` (`vertex compiled`,
-  `fragment internal error`...) is the compile run again after a reload; there is none after an
-  `allocator NULL`, which reloads before the next compile instead. With the other GXM receipts:
+  because less than the reserve of the private heap was left (4 MiB, at most the heap less 1 MiB)
+  or an allocation on it returned NULL (counted apart, up to 64), and `N/64 heap full: ext off,
+  unload 0x.. (stop S, F frees); kept, ext E, tried again before a later compile (K of C KiB free)`
+  when its unload failed; or `N/16 why: ext off, unload 0x.. (stop S, F frees); compiler off` when
+  the unload of any other reload failed, or `N/16 why, stage: reloads used up; compiler off`.
+  `shader_compiler_retry` (`vertex compiled`, `fragment internal error`...) is the compile run again
+  after a reload; there is none after an `allocator NULL`, which reloads before the next compile
+  instead (a heap-full reload on the private heap). With the other GXM receipts:
   `gxm_compiler_reloads`, `gxm_compiler_retry_successes`, `gxm_compiler_retry_failures`,
   `gxm_compiler_alloc_failures`, `gxm_compiler_unaligned_allocs`, `gxm_compiler_abandoned_bytes`
   (left in the game's heap by reloads on the newlib fallback; 0 with the private heap),
@@ -246,7 +248,8 @@ Buffered lines are written by a low-priority thread on core 2, and drained at a 
   (frees of pointers the allocator never gave, left alone: expected 0), `gxm_compiler_live_bytes`
   and `gxm_compiler_peak_bytes` (usable sizes the compiler holds, now and at most),
   `gxm_compiler_ready`, `gxm_stage_failures_skipped` (stages failed without
-  compiling: a source error, one that broke a fresh compiler, any once the compiler is off) and,
+  compiling: a source error, one that broke a fresh compiler, one that ran short on a fresh private
+  heap, any once the compiler is off) and,
   with `fail:N`, `gxm_compiler_injected_failures`. A pipeline variant whose program failed in the
   GXM compiler is tried again later: `gfx_pipeline_retry`, then `gfx_pipeline_failure` or
   `gfx_pipeline_recovered` (each with the pipeline's number). At boot, with the test switches:

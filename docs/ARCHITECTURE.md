@@ -130,7 +130,12 @@ switches below.
   speed. The compiler keeps about 30 KB per compile (5.5 MB after 183) and needs about 2.7 MB
   more while one runs: when less than 4 MiB of the heap is left (about every 280 compiles), the
   module is unloaded and loaded again before the next compile ("heap full"), with a new heap.
-  Those reloads have a cap of their own (64), apart from the failure reloads below. If the block
+  Those reloads have a cap of their own (64), apart from the failure reloads below; one whose
+  unload fails keeps the module and its heap in use and tries again before a later compile. An
+  allocation that returns NULL on this heap is a full heap, not a broken compiler: the compile is
+  not run again at once, a heap-full reload comes before the next compile, and a stage that ran
+  short on a fresh heap (no compile completed on it) cannot fit, so it is not compiled again in
+  the session. If the block
   or the mspace cannot be made, that module allocates from newlib's `malloc` instead, aligned by
   a header of its own rather than `memalign`. If a compile still fails inside the compiler (no
   output, an internal error or any error at line 0, no program without a source error), the
@@ -138,11 +143,12 @@ switches below.
   compile runs once more; after any unload the heap is destroyed, with whatever the old module
   still held, and a new one is made for the new module. A reload whose extensions come back
   otherwise than at the first load counts as a failed load, so no stage is compiled or cached
-  without them. After an allocation that returned NULL the compile is not run again at once: the
-  module is reloaded, with a new heap, before the next compile. At most 16 failure reloads per
-  process (on the newlib fallback each leaves the old module's memory unreturned); past them, or
-  when an unload fails (the module and its heap stay), the compiler is off for the session. A stage with a source error, one that breaks a fresh
-  compiler, or any once the compiler is off, is not compiled again in the session; any other failed
+  without them. On the newlib fallback, after an allocation that returned NULL the compile is not
+  run again at once: the module is reloaded before the next compile. At most 16 failure reloads
+  per process (on the newlib fallback each leaves the old module's memory unreturned); past them,
+  or when the unload of a failure reload fails (the module and its heap stay), the compiler is off
+  for the session. A stage with a source error, one that breaks a fresh compiler, one that cannot
+  fit in a fresh heap, or any once the compiler is off, is not compiled again in the session; any other failed
   stage is kept nowhere. A pipeline whose program failed in the compiler asks again 30 frames later,
   then twice as long each time up to 1920 frames (failures of one frame spread 3 frames apart), so
   its surfaces come back without a restart; one with a source error, or on the vitaGL backend, is

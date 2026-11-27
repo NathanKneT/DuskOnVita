@@ -104,6 +104,51 @@ static void heap_reloads() {
     assert(inj.injection()!=CompilerReloads::NoInjection);
 }
 
+static void allocator_nulls() {
+    // On the private heap a NULL is a full heap: a heap reload before the next compile, not a failure
+    // reload, and nothing remembered when the heap had compiled before.
+    CompilerReloads r;
+    assert(!r.allocator_null(true,false) && r.heapPending && !r.pending);
+    assert(r.before_compile(false)==CompilerReloads::HeapFull);
+    r.heap_attempted();
+    assert(!r.heapPending && r.heapReloads==1 && r.done==0 && r.before_compile(false)==CompilerReloads::None);
+    // On a fresh heap the stage cannot fit: remembered, so its pipeline does not spend reloads on it;
+    // the module is still reloaded once (a NULL may leave libshacccg broken).
+    CompilerReloads fresh;
+    assert(fresh.allocator_null(true,true) && fresh.heapPending);
+    assert(fresh.before_compile(false)==CompilerReloads::HeapFull);
+    // On the newlib fallback, as before: a failure reload before the next compile, nothing remembered.
+    CompilerReloads newlib;
+    assert(!newlib.allocator_null(false,true) && newlib.pending && !newlib.heapPending);
+    assert(newlib.before_compile(false)==CompilerReloads::Pending);
+    newlib.attempted();
+    assert(newlib.done==1 && newlib.heapReloads==0);
+    // Many NULLs on the private heap never use up the failure reloads, and stop at their own cap;
+    // past it, a NULL takes the failure reloads while they last, then nothing.
+    CompilerReloads many;
+    uint32_t heap=0,failure=0;
+    for(int i=0;i<200;++i) {
+        switch(many.before_compile(false)) {
+        case CompilerReloads::HeapFull:++heap;many.heap_attempted();break;
+        case CompilerReloads::Pending:++failure;many.attempted();break;
+        default:break;
+        }
+        many.allocator_null(true,false);
+    }
+    assert(heap==MaxHeapReloads && failure==MaxCompilerReloads && many.done==MaxCompilerReloads);
+    assert(many.heapPending && many.before_compile(false)==CompilerReloads::None && !many.off);
+    // A pending failure reload comes first, and clears the heap reload too (it makes a new heap).
+    CompilerReloads both;both.heapPending=true;both.pending=true;
+    assert(both.before_compile(false)==CompilerReloads::Pending);
+    both.attempted();
+    assert(!both.heapPending && both.before_compile(false)==CompilerReloads::None);
+    // A heap reload kept the module (its unload failed): heapPending tries again, never once off.
+    CompilerReloads kept;kept.heapPending=true;
+    assert(kept.before_compile(false)==CompilerReloads::HeapFull);
+    kept.off=true;
+    assert(kept.before_compile(true)==CompilerReloads::None);
+}
+
 static void injections() {
     // fail:N: every Nth real compile, first-result-only and both-results in turn.
     CompilerReloads r;r.failEvery=4;
@@ -286,11 +331,12 @@ int main() {
     verdicts();
     reloads();
     heap_reloads();
+    allocator_nulls();
     injections();
     compiler_heap();
     program_retries();
     std::puts("shader_recovery_test: compile verdicts, reload cap, forced and injected failures, off for good, "
-              "heap full reloads and their own cap, compiler heap sizes, range, room and aligned fallback header, "
+              "heap full reloads and their own cap, allocator NULLs on the private heap, compiler heap sizes, range, room and aligned fallback header, "
               "program retry back-off, stagger and lasting failures passed");
     return 0;
 }

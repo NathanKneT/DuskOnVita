@@ -38,8 +38,9 @@ inline CompileVerdict compile_verdict(bool output,bool program,bool sourceError,
 constexpr uint32_t MaxCompilerReloads=16;
 // "Heap full" reloads: before a compile, when the private heap has too little room left for one
 // (compiler_heap_low; the compiler keeps about 30 KB per compile, so at 12 MiB about one in 280
-// compiles). A routine renewal, not a failure: they never count against MaxCompilerReloads, and are
-// capped on their own only so that nothing can reload without end.
+// compiles), or after an allocation on it returned NULL (allocator_null). A routine renewal, not a
+// failure: they never count against MaxCompilerReloads, and are capped on their own only so that
+// nothing can reload without end.
 constexpr uint32_t MaxHeapReloads=64;
 struct CompilerReloads {
     uint32_t done=0;         // reload attempts (unload and load) so far, forced ones included
@@ -49,25 +50,40 @@ struct CompilerReloads {
     uint64_t realCompiles=0; // compiles that ran the compiler (GXP cache misses)
     uint32_t injected=0;     // compiles given an injected failure so far (fail:N)
     bool pending=false;      // reload before the next compile: it failed again after a reload, a
-                             // load failed or loaded it differently, or an allocation returned NULL
+                             // load failed or loaded it differently, or an allocation on the newlib
+                             // fallback returned NULL
+    bool heapPending=false;  // heap reload before the next compile: an allocation on the private
+                             // heap returned NULL, or a heap reload could not unload the module
     bool off=false;          // given up (an unload failed, or a failure with no reload left): for good
     bool available() const {return !off && done<MaxCompilerReloads;}
     bool heap_reload_available() const {return !off && heapReloads<MaxHeapReloads;}
     // Before each real compile: Pending to reload first, Forced on every forceEvery-th compile (test
     // switch), else HeapFull when heapLow (compiler_heap_low: the private heap, with at least one
-    // compile on it, so a module that works), else None. Pending and Forced never past their cap,
-    // nothing once off: a forced or heap reload does not bring back a compiler that was given up.
-    // A pending reload past the cap (an allocator NULL once the failure reloads are used up) gives
-    // way to a heap reload, which makes the new heap the NULL asked for.
+    // compile on it, so a module that works) or heapPending, else None. Pending and Forced never past
+    // their cap, nothing once off: a forced or heap reload does not bring back a compiler that was
+    // given up. A pending reload past the cap gives way to a heap reload when the heap is low (it
+    // makes a new heap too); a heapPending past the heap cap becomes a failure reload while those last.
     enum Before {None,Pending,Forced,HeapFull};
     Before before_compile(bool heapLow=false) {
         ++realCompiles;
         const bool forced=forceEvery && realCompiles%forceEvery==0;
         if(available() && (pending || forced))return pending?Pending:Forced;
-        return heapLow && heap_reload_available()?HeapFull:None;
+        if((heapLow || heapPending) && heap_reload_available())return HeapFull;
+        return heapPending && available()?Pending:None;
     }
-    void attempted() {++done;pending=false;}
-    void heap_attempted() {++heapReloads;pending=false;}
+    void attempted() {++done;pending=false;heapPending=false;}
+    void heap_attempted() {++heapReloads;pending=false;heapPending=false;}
+    // After a compile whose allocator returned NULL (not an injected failure); no compile again at
+    // once, memory is short. On the private heap it is the heap that is full, not the compiler that is
+    // broken: a heap reload before the next compile (its own cap), and when the heap was fresh (no
+    // compile had completed on it) the stage cannot fit at all, so it is remembered as failed for the
+    // session (the return value) rather than asked for again by its pipeline, a reload each time. On
+    // the newlib fallback a failure reload before the next compile, as before, nothing remembered.
+    bool allocator_null(bool privateHeap,bool freshHeap) {
+        if(!privateHeap){pending=true;return false;}
+        heapPending=true;
+        return freshHeap;
+    }
     // fail:N, after before_compile: every Nth real compile is reported as an internal error, whatever
     // the compiler gave, in turn on its first result only (InjectFirst: the compile run again after
     // the reload is real, so shader_compiler_retry shows a recovery) and on both results (InjectBoth:
