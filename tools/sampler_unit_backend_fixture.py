@@ -373,24 +373,50 @@ TEXTURE_MEMORY = [
 ]
 
 # Shader compiler recovery (console, 27 Nov: grey surfaces after a compile failed): a pipeline
-# variant whose program failed is asked for again later (program_retry.hpp) instead of never.
-# Outside the sampled-texture loop.
+# variant whose program failed in the GXM compiler is asked for again later (program_retry.hpp)
+# instead of never; the GXM backend says which failures may go away (weak query). The variant's
+# first-attempt receipts move, unchanged and one space deeper, into the first attempt's branch
+# (PROGRAM_RETRY_RECEIPTS). Outside the sampled-texture loop.
 PROGRAM_RETRY = [
+    ('extern "C" int twv_vita_fast_painter_mode(unsigned option) __attribute__((weak));\n',
+     'extern "C" int twv_vita_fast_painter_mode(unsigned option) __attribute__((weak));\n'
+     '// gfx_gxm/gxm_backend.cpp: whether the program that just failed may compile later (push_draw_command).\n'
+     'extern "C" int twv_gxm_program_retryable(void) __attribute__((weak));\n'),
     (' if(!p.attempted[variant]) {\n'
      '  ProfileScope timer(TWV_PROFILE_SHADER);\n'
      '  p.attempted[variant]=true;\n',
-     ' // A variant whose program failed is asked for again later (program_retry.hpp): no backend keeps a\n'
-     ' // failed stage, so a stage the compiler failed on comes back once the compiler works again.\n'
+     ' // A variant whose program failed in the GXM compiler is asked for again later (program_retry.hpp):\n'
+     ' // that backend keeps no such stage, so it comes back once the compiler works again. A source error,\n'
+     ' // or any failure on the vitaGL backend, is tried once, as before.\n'
      ' if(!p.programs[variant] && program_retry_due(p.programFailures[variant],p.programRetryFrame[variant],frame_count)) {\n'
      '  ProfileScope timer(TWV_PROFILE_SHADER);\n'
-     '  if(p.programFailures[variant]) twv::vita::telemetryEvent("gfx_pipeline_retry",data.pipeline);\n'),
+     '  const bool retry=p.programFailures[variant]!=0;\n'
+     '  if(retry) twv::vita::telemetryEvent("gfx_pipeline_retry",data.pipeline);\n'),
     ('  if(!p.programs[variant]) {twv::vita::telemetryEvent("gfx_pipeline_failure",data.pipeline);return;}\n',
      '  if(!p.programs[variant]) {\n'
-     '   p.programRetryFrame[variant]=program_retry_frame(p.programFailures[variant],frame_count);\n'
+     '   static ProgramRetryStagger stagger; // the failures of one frame are retried in different frames\n'
+     '   const bool retryable=twv_gxm_program_retryable && twv_gxm_program_retryable();\n'
+     '   p.programRetryFrame[variant]=program_retry_frame(p.programFailures[variant],frame_count,retryable,stagger);\n'
      '   twv::vita::telemetryEvent("gfx_pipeline_failure",data.pipeline);return;\n'
      '  }\n'
-     '  if(p.programFailures[variant]) twv::vita::telemetryEvent("gfx_pipeline_recovered",data.pipeline);\n'),
+     '  if(retry) twv::vita::telemetryEvent("gfx_pipeline_recovered",data.pipeline);\n'),
 ]
+# The receipts block: from its first line to the end of its last, after the retry's head.
+PROGRAM_RETRY_RECEIPTS = ('  if(retry) twv::vita::telemetryEvent("gfx_pipeline_retry",data.pipeline);\n',
+                          '  twv::vita::telemetryEvent("gfx_pipeline_compile",data.pipeline);\n',
+                          '  twv::vita::telemetryEvent("gfx_vertex_uniform_vectors",',
+                          "  else { // the variant's receipts, at its first attempt only\n", '  }\n')
+
+def program_retry_receipts(expected):
+    head, first, last, opening, closing = PROGRAM_RETRY_RECEIPTS
+    if expected.count(head) != 1 or expected.count(first) != 1 or expected.count(last) != 1:
+        raise SystemExit('Audited program-retry receipts no longer match the baseline')
+    start = expected.index(head) + len(head)
+    if not expected.startswith(first, start):
+        raise SystemExit('Program-retry receipts do not follow the retry head')
+    end = expected.index('\n', expected.index(last, start)) + 1
+    block = ''.join(' ' + line for line in expected[start:end].splitlines(True))
+    return expected[:start] + opening + block + closing + expected[end:]
 
 def audited(original):
     """The baseline with the C03 replacement, the G2 insertions (each after its anchor line), the
@@ -441,7 +467,7 @@ def audited(original):
         if expected.count(old) != 1:
             raise SystemExit('Audited program-retry edit no longer matches the baseline: ' + old[:60])
         expected = expected.replace(old, new, 1)
-    return expected
+    return program_retry_receipts(expected)
 
 def sha(data):
     return hashlib.sha256(data).hexdigest()

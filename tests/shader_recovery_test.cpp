@@ -12,8 +12,10 @@ using namespace twv::vgl;
 
 static void verdicts() {
     // The console's message, and the kind libshacccg gives a NULL from the allocator.
-    assert(internal_error("fatal internal error") && internal_error("internal error: out of memory"));
-    assert(!internal_error("syntax error, unexpected ';'") && !internal_error(nullptr) && !internal_error(""));
+    assert(internal_error("fatal internal error",0) && internal_error("internal error: out of memory",12));
+    // Any error at line 0 (or without a location) is the compiler's; a located ordinary one is the source's.
+    assert(internal_error("syntax error",0) && internal_error(nullptr,0) && internal_error("",0));
+    assert(!internal_error("syntax error, unexpected ';'",3) && !internal_error(nullptr,1) && !internal_error("",7));
     // output, program, source error, internal error, allocator NULL
     assert(compile_verdict(true,true,false,false,false)==CompileVerdict::Program);
     assert(compile_verdict(true,false,true,false,false)==CompileVerdict::SourceError);
@@ -50,6 +52,10 @@ static void reloads() {
     assert(f.before_compile()==CompilerReloads::Pending); // 10th: pending
     f.attempted();
     assert(f.before_compile()==CompilerReloads::None && f.before_compile()==CompilerReloads::Forced); // 11th, 12th
+    // Once off (an unload failed), a forced reload does not bring the compiler back, nor a pending one.
+    f.off=true;f.pending=true;
+    assert(!f.available());
+    for(int i=0;i<6;++i)assert(f.before_compile()==CompilerReloads::None);
     // Every compile with N=1, forced reloads count toward the cap: 16, then none.
     CompilerReloads every;every.forceEvery=1;
     uint32_t n=0;
@@ -58,23 +64,39 @@ static void reloads() {
 }
 
 static void program_retries() {
+    ProgramRetryStagger stagger;
     // Never failed: due at once, whatever the frame and the stored retry frame.
     assert(program_retry_due(0,0,0) && program_retry_due(0,123,5) && program_retry_due(0,0,4000000000u));
-    // 30 frames after the first failure, then 60, 120, 240, 480, 960, then 1920 for ever.
+    // 30 frames after the first failure, then 60, 120, 240, 480, 960, then 1920 for ever (one
+    // failure per frame here: no stagger).
     uint16_t failures=0;uint32_t frame=1000;
     std::vector<uint32_t> waits;
     for(int i=0;i<9;++i) {
-        const uint32_t next=program_retry_frame(failures,frame);
+        const uint32_t next=program_retry_frame(failures,frame,true,stagger);
         assert(!program_retry_due(failures,next,frame) && !program_retry_due(failures,next,next-1));
         assert(program_retry_due(failures,next,next) && program_retry_due(failures,next,next+5));
         waits.push_back(next-frame);frame=next;
     }
     assert((waits==std::vector<uint32_t>{30,60,120,240,480,960,1920,1920,1920}) && failures==9);
-    // Saturating count, and wrap-safe against the frame counter.
-    uint16_t many=UINT16_MAX;
-    assert(program_retry_frame(many,7)==7+1920 && many==UINT16_MAX);
+    // A failure asking again cannot help (a source error, the vitaGL backend): never again.
+    uint16_t source=0;
+    program_retry_frame(source,50,false,stagger);
+    assert(source==ProgramRetryNever && !program_retry_due(source,50,50) && !program_retry_due(source,0,4000000000u));
+    uint16_t later=3; // retried twice, then a lasting failure
+    program_retry_frame(later,60,false,stagger);
+    assert(later==ProgramRetryNever && !program_retry_due(later,0,1000000));
+    // Failures of one frame are spread: 0, 3, 6 ... frames more; a new frame starts again at 0.
+    ProgramRetryStagger burst;
+    std::vector<uint32_t> at;
+    for(int i=0;i<4;++i){uint16_t f=0;at.push_back(program_retry_frame(f,500,true,burst));}
+    assert((at==std::vector<uint32_t>{530,533,536,539}));
+    uint16_t next=0;
+    assert(program_retry_frame(next,501,true,burst)==531);
+    // Saturating count below Never, and wrap-safe against the frame counter.
+    uint16_t many=ProgramRetryNever-1;
+    assert(program_retry_frame(many,7,true,stagger)==7+1920 && many==ProgramRetryNever-1 && program_retry_due(many,1927,1927));
     uint16_t late=0;
-    const uint32_t wrapped=program_retry_frame(late,UINT32_MAX-10);
+    const uint32_t wrapped=program_retry_frame(late,UINT32_MAX-10,true,stagger);
     assert(wrapped==19 && !program_retry_due(late,wrapped,UINT32_MAX) && program_retry_due(late,wrapped,19));
 }
 
@@ -82,6 +104,7 @@ int main() {
     verdicts();
     reloads();
     program_retries();
-    std::puts("shader_recovery_test: compile verdicts, reload cap and forced reloads, program retry back-off passed");
+    std::puts("shader_recovery_test: compile verdicts, reload cap and forced reloads, off for good, "
+              "program retry back-off, stagger and lasting failures passed");
     return 0;
 }

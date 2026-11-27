@@ -174,6 +174,9 @@ struct TwvGxmTexturePool {
 extern "C" {
 int twv_gxm_texture_pool(TwvGxmTexturePool* out);
 uint32_t twv_gxm_texture_bytes(uint32_t texture); // pool bytes the texture holds, 0 when none
+// backend.cpp, after twv_vgl_program returned 0: 1 when the GXM backend may compile that program
+// later (its compiler failed and is reloaded), 0 otherwise and whenever GXM is not drawing.
+int twv_gxm_program_retryable(void);
 // The C heap in use and the kernel's free user RAM and CDRAM, in bytes (gpu_common.cpp); 0 when unknown.
 void twv_vgl_memory_now(uint64_t* heap_used, uint64_t* user_free, uint64_t* cdram_free);
 }

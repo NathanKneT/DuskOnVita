@@ -248,6 +248,7 @@ uint64_t compilerFingerprint=0;
 const char* compilerPath=nullptr; // the module file, once loaded; stage keys hold its fingerprint
 SceUID compilerModule=-1;
 bool compilerReady=false; // loaded and in use: false while unloaded, or once it is given up
+int compilerExt=0; // sceShaccCgExtEnableExtensions at the first load: a reload must give the same
 CompilerReloads compilerReloads; // gxm_compiler_policy.hpp
 uint64_t compilerRetrySuccesses=0,compilerRetryFailures=0;
 SceShaccCgSourceFile compileSource{};
@@ -274,8 +275,10 @@ void* compiler_malloc(unsigned int size) {
     compilerLiveBytes+=malloc_usable_size(p);if(compilerLiveBytes>compilerPeakBytes)compilerPeakBytes=compilerLiveBytes;
     return p;
 }
+bool compilerUnloading=false;uint32_t compilerUnloadFrees=0; // frees during the module's own stop
 void compiler_free(void* p) {
     if(!p)return;
+    if(compilerUnloading)++compilerUnloadFrees;
     const size_t n=malloc_usable_size(p);
     compilerLiveBytes=n<=compilerLiveBytes?compilerLiveBytes-n:0;
     std::free(p);
@@ -301,7 +304,7 @@ bool load_compiler() {
         const SceUID module=start_compiler(path,ext);
         if(module<0){ok(module,"sceKernelLoadStartModule libshacccg");continue;}
         compilerFingerprint=compiler_fingerprint(bytes.data(),bytes.size());
-        compilerPath=path;compilerModule=module;
+        compilerPath=path;compilerModule=module;compilerExt=ext;
         twv::vita::telemetryEvent("gxm_shacccg_ext",ext);
         char text[96];std::snprintf(text,sizeof text,"%s %016llx",path,static_cast<unsigned long long>(compilerFingerprint));
         twv::vita::telemetryText("gxm_shader_compiler",text);
@@ -315,18 +318,27 @@ bool load_compiler() {
 // extensions on, allocator. No sceShaccCgReleaseCompiler: after a compile it hung the next compile
 // in Vita3K, after a failed compile it aborted there (halo-ce-vita), and a TuizaVita console build
 // died in the compiler right after one. What the old module held is forgotten, not freed
-// (gxm_compiler_policy.hpp). Under compileMutex; one shader_compiler_reload receipt per attempt.
+// (gxm_compiler_policy.hpp). sceShaccCgExtDisableExtensions returns nothing (shacccg_ext.h), so the
+// receipt has no result for that step; it counts the frees the module's own stop made instead.
+// Extensions that come back otherwise than at the first load (sceShaccCgExtEnableExtensions) make
+// it a failed load: the module stays loaded but unused, and is reloaded before a later compile, so
+// no stage is compiled without them and cached under a key that says they were on. Under
+// compileMutex; one shader_compiler_reload receipt per attempt.
 bool reload_compiler(const char* why) {
     compilerReloads.attempted();
-    char text[200];
+    char text[240];
     int unload=0,status=0;
+    compilerUnloadFrees=0;
     if(compilerModule>=0) {
         sceShaccCgExtDisableExtensions();
+        compilerUnloading=true;
         unload=sceKernelStopUnloadModule(compilerModule,0,nullptr,0,nullptr,&status);
+        compilerUnloading=false;
         if(unload<0) { // still loaded, and broken: never load a second copy beside it
-            compilerReady=false;
-            std::snprintf(text,sizeof text,"%u/%u %s: unload 0x%08x; compiler off",unsigned(compilerReloads.done),
-                          unsigned(MaxCompilerReloads),why,unsigned(unload));
+            compilerReady=false;compilerReloads.off=true;
+            std::snprintf(text,sizeof text,"%u/%u %s: ext off, unload 0x%08x (stop %d, %u frees); compiler off",
+                          unsigned(compilerReloads.done),unsigned(MaxCompilerReloads),why,unsigned(unload),status,
+                          unsigned(compilerUnloadFrees));
             twv::vita::telemetryText("shader_compiler_reload",text);
             return false;
         }
@@ -336,11 +348,14 @@ bool reload_compiler(const char* why) {
     compilerAbandonedBytes+=held;compilerLiveBytes=0;compilerReady=false;
     int ext=0;
     const SceUID module=start_compiler(compilerPath,ext);
-    if(module>=0){compilerModule=module;compilerReady=true;}
-    else compilerReloads.pending=true; // loaded again before a later compile, while reloads remain
-    std::snprintf(text,sizeof text,"%u/%u %s: unload 0x%08x (stop %d), load 0x%08x, ext %d, %llu bytes left held",
-                  unsigned(compilerReloads.done),unsigned(MaxCompilerReloads),why,unsigned(unload),status,
-                  unsigned(module),ext,static_cast<unsigned long long>(held));
+    const bool sameExt=module>=0 && ext==compilerExt;
+    if(module>=0)compilerModule=module;
+    compilerReady=sameExt;
+    if(!sameExt)compilerReloads.pending=true; // loaded again before a later compile, while reloads remain
+    std::snprintf(text,sizeof text,"%u/%u %s: ext off, unload 0x%08x (stop %d, %u frees), load 0x%08x, ext %d%s, "
+                  "%llu bytes left held",unsigned(compilerReloads.done),unsigned(MaxCompilerReloads),why,unsigned(unload),
+                  status,unsigned(compilerUnloadFrees),unsigned(module),ext,
+                  module>=0 && !sameExt?" (not as at the first load: not used)":"",static_cast<unsigned long long>(held));
     twv::vita::telemetryText("shader_compiler_reload",text);
     return compilerReady;
 }
@@ -381,11 +396,13 @@ CompileResult compile_once(uint32_t stage) {
         // Every error is classified; the first one is logged, as before.
         for(int i=0;i<out->diagnosticCount;++i)if(out->diagnostics[i].level==SCE_SHACCCG_DIAGNOSTIC_LEVEL_ERROR) {
             const char* message=out->diagnostics[i].message;
-            if(internal_error(message))internal=true;else sourceError=true;
+            const auto* loc=out->diagnostics[i].location;
+            const uint32_t line=loc?uint32_t(loc->lineNumber):0u;
+            if(internal_error(message,line))internal=true;else sourceError=true;
             if(logged)continue;
             logged=true;
-            char text[240];const auto* loc=out->diagnostics[i].location;
-            std::snprintf(text,sizeof text,"line %u: %s",loc?unsigned(loc->lineNumber):0u,message?message:"?");
+            char text[240];
+            std::snprintf(text,sizeof text,"line %u: %s",unsigned(line),message?message:"?");
             twv::vita::telemetryText("shader_compile_failure",text);
         }
         if(out->programData && out->programSize)r.gxp.assign(out->programData,out->programData+out->programSize);
@@ -399,11 +416,13 @@ CompileResult compile_once(uint32_t stage) {
 // One stage, one compile at a time. The heap grows about 43 KB per compiled stage (Vita3K: 390 -> 510
 // warm-up stages cost 5.3 MB for 1.06 KB of GXP each); the compiler is not released between
 // compiles (reload_compiler), gxm_compiler_live_bytes shows what it holds. A compiler failure
-// (gxm_compiler_policy.hpp) reloads the module and runs the same compile once more. `remember` is
-// set when the stage is not to be compiled again this session: a source error, or a compiler
-// failure (not a NULL) right after a reload, a source that breaks a fresh compiler; the compiler is
-// then reloaded again before the next compile. Past the reload cap a compiler failure turns the
-// compiler off: once broken it stayed broken (console, TuizaVita), and failing at once is cheaper.
+// (gxm_compiler_policy.hpp) reloads the module and runs the same compile once more; after an
+// allocator NULL it does not (memory is still short, and a reload costs what the old module held):
+// the compiler is reloaded before the next compile instead. `remember` is set when the stage is not
+// to be compiled again this session: a source error, a compiler failure right after a reload (a
+// source that breaks a fresh compiler), or any failure once the compiler is off. Past the reload cap
+// a compiler failure turns the compiler off: once broken it stayed broken (console, TuizaVita), and
+// failing at once is cheaper.
 std::vector<unsigned char> compile_gxp(uint32_t stage,const char* source,bool& remember) {
     std::lock_guard<std::mutex> lock(compileMutex);
     remember=false;
@@ -413,13 +432,18 @@ std::vector<unsigned char> compile_gxp(uint32_t stage,const char* source,bool& r
     case CompilerReloads::Forced:reload_compiler("forced");break;
     case CompilerReloads::None:break;
     }
-    if(!compilerReady)return {};
+    if(!compilerReady) { // unloaded with no reload left is off too
+        if(!compilerReloads.available())compilerReloads.off=true;
+        remember=compilerReloads.off;return {};
+    }
     CompileResult r=compile_once(stage);
     if(r.verdict==CompileVerdict::CompilerFailure) {
         const char* kind=stage==StageVertex?"vertex":"fragment";
         char text[120];
-        if(!compilerReloads.available()) {
-            compilerReady=false;
+        if(compileAllocFailed) {
+            compilerReloads.pending=true;
+        } else if(!compilerReloads.available()) {
+            compilerReady=false;compilerReloads.off=true;remember=true;
             std::snprintf(text,sizeof text,"%u/%u %s, %s: reloads used up; compiler off",unsigned(compilerReloads.done),
                           unsigned(MaxCompilerReloads),r.why,kind);
             twv::vita::telemetryText("shader_compiler_reload",text);
@@ -430,8 +454,11 @@ std::vector<unsigned char> compile_gxp(uint32_t stage,const char* source,bool& r
             std::snprintf(text,sizeof text,"%s %s",kind,compiled?"compiled":
                           r.verdict==CompileVerdict::SourceError?"source error":r.why);
             twv::vita::telemetryText("shader_compiler_retry",text);
-            if(r.verdict==CompileVerdict::CompilerFailure){compilerReloads.pending=true;remember=!compileAllocFailed;}
-        }
+            if(r.verdict==CompileVerdict::CompilerFailure) {
+                compilerReloads.pending=true;
+                remember=!compileAllocFailed;
+            }
+        } else remember=compilerReloads.off; // the unload failed: off
     }
     if(r.verdict==CompileVerdict::SourceError)remember=true;
     return std::move(r.gxp);
@@ -450,12 +477,15 @@ struct Stage {
     const SceGxmProgram* program()const {return reinterpret_cast<const SceGxmProgram*>(gxp.data());}
 };
 std::unordered_map<uint64_t,std::unique_ptr<Stage>> stages;
-// Stages compile_gxp said not to compile again (a source error, or one that breaks a fresh
-// compiler): failed at once when asked again (backend.cpp retries a failed program later). Any other
-// failed stage is kept nowhere, so the next request compiles it again.
+// Stages compile_gxp said not to compile again (a source error, one that breaks a fresh compiler, or
+// any once the compiler is off): failed at once when asked again, before the cache file is opened.
+// Any other failed stage is kept nowhere, so the next request compiles it again; stageRetryable says
+// which kind the last failure was (gxm_program, twv_gxm_program_retryable).
 std::unordered_set<uint64_t> failedStages;
 uint64_t stageFailuresSkipped=0;
+bool stageRetryable=false,programRetryable=false;
 Stage* acquire_stage(uint32_t stage,const char* source) {
+    stageRetryable=false;
     // Loaded once is enough: memory and disk hits need only the fingerprint, compile_gxp checks the
     // compiler itself (it may be reloading, or off).
     if(!compilerPath || !source)return nullptr;
@@ -484,6 +514,7 @@ Stage* acquire_stage(uint32_t stage,const char* source) {
         if(entry->gxp.empty()) { // compile_gxp returns only programs sceGxmProgramCheck accepted
             ++stageFailures;twv::vita::telemetryText("gxm_stage_failure",stage==StageVertex?"vertex":"fragment");
             if(remember)failedStages.insert(key);
+            stageRetryable=!remember;
             return nullptr;
         }
         ++stageCompiles;
@@ -1399,13 +1430,18 @@ uint32_t gxm_vertex_write_class(const void* address,size_t bytes) {
 }
 void gxm_vertex_write_class_report() {}
 uint32_t gxm_program(const char* vertex,const char* fragment) {
+    programRetryable=false;
     if(!ready || !vertex || !fragment)return 0;
     std::pair<std::string,std::string> key{vertex,fragment};
     if(auto found=programCache.find(key);found!=programCache.end()) {
         ++programs[found->second].references;++programCacheHits;return found->second;
     }
     Program p;p.key=key;
-    p.vs=acquire_stage(StageVertex,vertex);p.fs=acquire_stage(StageFragment,fragment);
+    // programRetryable (twv_gxm_program_retryable): every stage that failed failed in the compiler
+    // and may compile later; false as well when the stages are there but the program cannot be built.
+    p.vs=acquire_stage(StageVertex,vertex);const bool vsRetryable=p.vs || stageRetryable;
+    p.fs=acquire_stage(StageFragment,fragment);const bool fsRetryable=p.fs || stageRetryable;
+    programRetryable=(!p.vs || !p.fs) && vsRetryable && fsRetryable;
     if(!p.vs || !p.fs || !describe_program(p))return 0;
     p.references=1;
     uint32_t id;
@@ -1786,6 +1822,13 @@ extern "C" int twv_gxm_shader_compiler_reload_select(unsigned every) {
     compilerReloads.forceEvery=every;
     return 1;
 }
+// backend.cpp (push_draw_command), right after gxm_program returned 0: 1 when every stage that
+// failed failed in the compiler and may compile later (it is reloaded, or loaded again), so the
+// pipeline asks again; 0 for a source error, a stage that breaks a fresh compiler, a compiler turned
+// off or a program that cannot be built. 0 when GXM is not drawing: the vitaGL backend keeps no
+// failed stage either (shader_stage_pool.hpp), and asking it again would recompile a bad source for
+// hundreds of ms each time, so its pipelines are tried once, as before.
+extern "C" int twv_gxm_program_retryable(void) {return ready && programRetryable;}
 extern "C" uint32_t twv_gxm_texture_bytes(uint32_t id) {
     const Texture* t=find_texture(id);
     return t?t->bytes:0;

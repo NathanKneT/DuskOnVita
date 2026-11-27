@@ -14,7 +14,11 @@
 
 namespace twv::gxm {
 enum class CompileVerdict {Program,SourceError,CompilerFailure};
-inline bool internal_error(const char* message) {return message && std::strstr(message,"internal error");}
+// An error diagnostic that is the compiler's own, not the source's: any error at line 0 (0 also when
+// it has no location; the console's was "line 0: fatal internal error"), or one saying "internal error".
+inline bool internal_error(const char* message,uint32_t line) {
+    return !line || (message && std::strstr(message,"internal error"));
+}
 // output: the compiler returned an output; program: it holds a GXP that sceGxmProgramCheck accepts;
 // sourceError: an error diagnostic that is not an internal error; internalError: one that is;
 // allocatorNull: the allocator callback returned NULL during the compile (libshacccg does not
@@ -33,10 +37,13 @@ struct CompilerReloads {
     uint32_t done=0;         // reload attempts (unload and load) so far, forced ones included
     uint32_t forceEvery=0;   // --vita-shader-compiler-reload=N (test only): 0 off
     uint64_t realCompiles=0; // compiles that ran the compiler (GXP cache misses)
-    bool pending=false;      // the compiler failed again after a reload, or a load failed
-    bool available() const {return done<MaxCompilerReloads;}
-    // Before each real compile: Pending to reload first (the last one left the compiler broken or
-    // unloaded), Forced on every forceEvery-th compile (test switch), else None. Never past the cap.
+    bool pending=false;      // reload before the next compile: it failed again after a reload, a
+                             // load failed or loaded it differently, or an allocation returned NULL
+    bool off=false;          // given up (an unload failed, or a failure with no reload left): for good
+    bool available() const {return !off && done<MaxCompilerReloads;}
+    // Before each real compile: Pending to reload first, Forced on every forceEvery-th compile (test
+    // switch), else None. Never past the cap, never once off: a forced reload does not bring back a
+    // compiler that was given up.
     enum Before {None,Pending,Forced};
     Before before_compile() {
         ++realCompiles;
