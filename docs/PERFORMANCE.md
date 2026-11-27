@@ -114,7 +114,7 @@ Added from 10 to 13 Nov (the first seven rows are the defaults that came with 0.
 | `--vita-sync-loads=off\|on` | `off` | test only: the thread that queues a load request waits until the loader thread has finished it, so loading takes the same number of game ticks in every run and two emulator runs can be compared frame by frame |
 | `--vita-disc-read-test=MIB` | none | 1-1024: reads that much of the disc image through its container before the game starts and reports the read speed (log only) |
 | `--vita-gxm-texture-pool=MIB` | 32 | test only, 4-64: the GXM texture pool's size, so that an emulator run reaches a full pool within a few area changes, as hours of play do |
-| `--vita-shader-compiler-reload=N\|fail:N` | off | test only, N 1-1000, GXM backend only (refused with vitaGL). `N`: the GXM backend unloads and reloads `libshacccg` before every Nth compile that runs the compiler (GXP cache misses). `fail:N`: every Nth such compile is reported as an internal error, in turn on its first result only (the compile run again after the reload is real: `shader_compiler_retry`) and on both (the stage fails and its pipeline is tried again: `gfx_pipeline_retry`, `gfx_pipeline_recovered`); injected failures are never remembered, and stop while fewer than two reloads remain. At most 16 reloads per process, forced and injected ones included (the `heap full` ones apart). Keeps the play profile; `shader_compiler_reload_requested` or `shader_compiler_fail_requested` at boot |
+| `--vita-shader-compiler-reload=N\|fail:N` | off | test only, N 1-1000, GXM backend only (refused with vitaGL). `N`: the GXM backend unloads and reloads `libshacccg` before every Nth compile that runs the compiler (GXP cache misses). `fail:N`: every Nth such compile is reported as an internal error, in turn on its first result only (the compile run again after the reload is real: `shader_compiler_retry`; if it fails for real, the compiler is off, as after any real failure) and on both (the stage fails and its pipeline is tried again: `gfx_pipeline_retry`, `gfx_pipeline_recovered`); injected failures are never remembered, and stop while fewer than two reloads remain. At most 16 reloads per process, forced and injected ones included (the `heap full` ones apart). Keeps the play profile; `shader_compiler_reload_requested` or `shader_compiler_fail_requested` at boot |
 | `--vita-shader-compiler-heap=MIB` | 12 | test only, MIB 4-64 (digits only, once), GXM backend only (refused with vitaGL). The GXM shader compiler's private heap is MIB MiB instead of 12, so a short run reaches its `heap full` reloads: the reload comes when less than the reserve is left, 4 MiB but at most the heap less 1 MiB (4 MiB: 3 MiB, after about 35 compiles; 6 MiB: after about 65). Combines with `--vita-shader-compiler-reload`. Keeps the play profile; `shader_compiler_heap_requested` at boot |
 
 The play profile also renders at 75 % (`--vita-gxm-scale=75`) unless the command line chooses a
@@ -215,6 +215,13 @@ Buffered lines are written by a low-priority thread on core 2, and drained at a 
   writes the same receipts, tagged `relief` with the size asked for and whether it then fitted, at
   most once in 300 frames. `gxm_texture_pool_largest_free` comes with the other pool receipts;
   `tools/vita_memory_report.py` prints them as one table per boot.
+- Kernel objects, at each area change (right after `area_change`) and 300 frames later:
+  `os_sync_entries` (`change mutex=N cond=N mq=N`, then `settled ...`), the live entries of
+  Dusklight's OS side tables, each a host object with a kernel semaphore
+  ([ARCHITECTURE.md](ARCHITECTURE.md), "Kernel objects"); with patch `dusklight/0079` they should
+  stay level from area to area instead of growing by hundreds. At the same points one semaphore is
+  made and deleted; only when that fails, `os_sync_probe_failure` (`change create 0x8002....`, the
+  kernel's error, or `delete` when the deletion failed): the process is running out of kernel objects.
 - Decode probe (performance build): on one frame in 30, the GX worker's FIFO time split exactly into
   kinds of work (`gfx_decode_probe_*`: BP, XF and CP register decode, static lists, draw parsing,
   pipeline lookup, draw setup, backend draws, the rest); `tools/vita_run_report.py` prints it per run.
@@ -228,18 +235,22 @@ Buffered lines are written by a low-priority thread on core 2, and drained at a 
   `shader_compiler_reload` per reload attempt: `N/16 why: ext off, unload 0x.. (stop S, F frees),
   load 0x.., ext E, B bytes freed with the old heap (K of C KiB free)` (K the old heap's free room
   before the reload, C its size; `B bytes left held` when the old module was on the newlib fallback) (why:
-  `internal error`, `no program`, `no output`, `injected internal error`, `pending` or `forced`; F
+  `injected internal error`, `pending` or `forced`; F
   the frees the module's own stop made; `(not as at the first load: not used)` after E when the
   extensions came back otherwise); `N/64 heap full: ...` the same for a reload before a compile
   because less than the reserve of the private heap was left (4 MiB, at most the heap less 1 MiB)
   or an allocation on it returned NULL (counted apart, up to 64), and `N/64 heap full: ext off,
   unload 0x.. (stop S, F frees); kept, ext E, tried again before a later compile (K of C KiB free)`
   when its unload failed; or `N/16 why: ext off, unload 0x.. (stop S, F frees); compiler off` when
-  the unload of any other reload failed, or `N/16 why, stage: reloads used up; compiler off`.
-  `shader_compiler_retry` (`vertex compiled`, `fragment internal error`...) is the compile run again
-  after a reload; there is none after an `allocator NULL`, which reloads before the next compile
-  instead (a heap-full reload on the private heap). With the other GXM receipts:
-  `gxm_compiler_reloads`, `gxm_compiler_retry_successes`, `gxm_compiler_retry_failures`,
+  the unload of any other reload failed, or `N/16 why, stage: reloads used up; compiler off`. A
+  real compiler failure (why: `internal error`, `no program` or `no output`) is never followed by a
+  reload: `N/16 why, stage: reload skipped after a real failure; compiler off` (on the console a
+  reload after one aborted the process). `shader_compiler_retry` (`vertex compiled`, `fragment
+  internal error`...) is the compile run again after a reload for an injected failure; there is
+  none after an `allocator NULL`, which reloads before the next compile instead (a heap-full reload
+  on the private heap). With the other GXM receipts:
+  `gxm_compiler_reloads`, `gxm_compiler_reloads_skipped` (real failures that turned the compiler
+  off, 0 or 1), `gxm_compiler_retry_successes`, `gxm_compiler_retry_failures`,
   `gxm_compiler_alloc_failures`, `gxm_compiler_unaligned_allocs`, `gxm_compiler_abandoned_bytes`
   (left in the game's heap by reloads on the newlib fallback; 0 with the private heap),
   `gxm_compiler_heap_reloads` (the `heap full` ones, not in `gxm_compiler_reloads`),
@@ -248,8 +259,8 @@ Buffered lines are written by a low-priority thread on core 2, and drained at a 
   (frees of pointers the allocator never gave, left alone: expected 0), `gxm_compiler_live_bytes`
   and `gxm_compiler_peak_bytes` (usable sizes the compiler holds, now and at most),
   `gxm_compiler_ready`, `gxm_stage_failures_skipped` (stages failed without
-  compiling: a source error, one that broke a fresh compiler, one that ran short on a fresh private
-  heap, any once the compiler is off) and,
+  compiling: a source error, one that ran short on a fresh private heap, any once the compiler is
+  off) and,
   with `fail:N`, `gxm_compiler_injected_failures`. A pipeline variant whose program failed in the
   GXM compiler is tried again later: `gfx_pipeline_retry`, then `gfx_pipeline_failure` or
   `gfx_pipeline_recovered` (each with the pipeline's number). At boot, with the test switches:

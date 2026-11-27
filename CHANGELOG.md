@@ -10,18 +10,27 @@ A fix version. No game data is included: you need your own dump of the GameCube 
 Fixes
 - Areas that turned plain grey after a while in one session, with Link and the HUD still drawn,
   until the game was restarted (a player's report on 0.9.0: past Faron Woods, then the twilight
-  castle's sewers and tower). The cause, found on the console: the shader compiler the game loads
-  from the Vita (`libshacccg.suprx`) began to fail with "fatal internal error" after some minutes of
-  play, and from then on every new shader failed, so whatever needed one was not drawn. In a scripted
-  session on a PS Vita 1000 it broke in the 16th minute, in Castle Town, and the castle's sewers were
-  drawn as plain grey. Its memory came from the game's heap, 8-byte aligned; it needs 16. Now the
-  compiler has a heap of its own (12 MiB, 16-byte aligned), so its allocations, about 163,000 for
-  each shader, never touch the game's; when that heap runs low, or if the compiler fails anyway, it
-  is unloaded and loaded again and the shader is compiled again, and a draw whose shader failed is
-  asked for again a moment later, so an area that lost a shader comes back without a restart. On
-  the console: 225 compiles from an empty shader cache with no failure, 15 reloads after injected
-  failures and 5 after a full heap, all clean, the sewers and the castle roof drawn, and the same
-  frame rates as 0.9.0 in every area measured (27 Nov). ⟨fix2: the 40-minute session⟩
+  castle's sewers and tower). What happened: the shader compiler the game loads from the Vita
+  (`libshacccg.suprx`) began to fail with "fatal internal error" after some minutes of play, and
+  from then on every new shader failed, so whatever needed one was not drawn. In a scripted session
+  on a PS Vita 1000 it broke in the 16th minute, in Castle Town, and the castle's sewers were drawn
+  as plain grey. The cause, found on the console with a build that counted the kernel's objects: the
+  game leaked kernel semaphores, hundreds at every area change (399 made and 2 deleted after three
+  changes). The tables behind the game's mutexes and message queues kept an entry, each with its
+  semaphore, for every heap and file that ever existed, and heaps and files are made again at every
+  area change. Around the 24th area change the process could make no more kernel objects, and the
+  shader compiler was the first thing to fail. 0.9.0 has the same leak. Now an entry goes when the
+  heap or file that held it goes (patch `dusklight/0079`), and every area change writes the tables'
+  size to the log, with a check that the process can still make a semaphore. This fix is not yet
+  checked on the console ⟨rc4: the console check, past the 24th area change, is pending⟩.
+  Hardening, made before the cause was known and kept: the compiler has a heap of its own (12 MiB,
+  16-byte aligned), so its allocations, about 163,000 for each shader, never touch the game's; when
+  that heap runs low it is unloaded and loaded again; and a draw whose shader failed is asked for
+  again a moment later. If the compiler fails for real anyway, it is now turned off for the rest of
+  the session instead of loaded again: with the kernel's objects used up, loading it again stopped
+  the game. On the console: 225 compiles from an empty shader cache with no failure, 15 reloads
+  after injected failures and 5 after a full heap, all clean, the sewers and the castle roof drawn,
+  and the same frame rates as 0.9.0 in every area measured (27 Nov).
 - The GPU texture memory filled up over area changes. The 32 MiB texture pool kept up to 14 MiB of
   textures nothing drew: 6 MiB of EFB copy textures this port never writes, and the earlier areas'
   textures, in pieces spread over the pool (40 to 60 free fragments within a few area changes). A

@@ -70,6 +70,26 @@ handheld (patch `dusklight/0009`): 64 MiB MEM1 and 16 MiB ARAM, twice the origin
 heaps and six times the original game heap, instead of Dusklight's desktop reserves. These are initial
 capacities, not a validated full-game budget.
 
+**Kernel objects: the OS side tables.** Dusklight runs the game's `OSMutex`, `OSCond` and
+`OSMessageQueue` on host objects kept in side tables keyed by the guest object's address
+(`src/dusk/OSMutex.cpp`, `src/dusk/stubs.cpp`). On the Vita each of those host mutexes and condition
+variables is a pthread object holding a kernel semaphore, and upstream never erases the tables.
+Heaps (one per actor) and DVD files are made again at new addresses at every area change, so the
+semaphores piled up: on a PS Vita 1000, 399 made and 2 deleted after three area changes, every other
+kind of kernel object flat. Around the 24th area change the process could make no more kernel
+objects, and the shader compiler was the first to fail (the grey areas of 0.9.0; "Shaders" below).
+Patch `dusklight/0079` erases the entries when the guest memory that holds them is released:
+`JKRHeap`'s destructor (the heap's memory and its own mutex, at the end of every heap type's destroy
+path), `JKRHeap::freeAll` (the heap's memory, under the heap's own lock, which lies outside it), and
+the objects made and deleted again and again in long-lived heaps: `JKRDvdFile`, and the decompression,
+ARAM transfer and ARAM stream commands. Each call comes after the guest objects are dead (the game
+uses neither a destroyed heap nor anything in it, and each command is deleted after its answer was
+received), so no thread is inside an OS call on an erased entry; an object made again at that address
+gets a new entry on first use, as before. Every area change writes the tables' size and checks that
+the process can still make a semaphore ([PERFORMANCE.md](PERFORMANCE.md), "Receipts"). The
+alternative, should a call point ever prove unsafe, is to drop the host objects altogether and run the
+GameCube algorithms under one OS lock with thread sleep and wake-up, which needs no table per object.
+
 ## Threads
 
 - **Core 0:** the game thread: game logic and J3D building GX commands. Without the play profile
@@ -120,9 +140,8 @@ switches below.
 - **Shaders:** the same generated Cg, compiled with the console's own `libshacccg` and vitaGL's
   settings, cached as GXP files in `ux0:data/twilight-vita/gxp_cache/` (keyed by source, options and
   compiler, checked with `sceGxmProgramCheck` before use). The warm-up bundle fills the same cache.
-  The compiler's allocations are 16-byte aligned (newlib's `malloc` gives 8; on the console the
-  first compile after minutes of play could fail with "fatal internal error", and every compile
-  after it), and come from a heap of its own, never from the game's newlib heap: a 12 MiB
+  The compiler's allocations are 16-byte aligned (newlib's `malloc` gives 8) and come from a heap
+  of its own, never from the game's newlib heap: a 12 MiB
   `SceClibMspace` in one block of main memory, made when the module is loaded. It makes about
   163,000 allocations per compile; with `memalign` on the newlib heap, after about 180 compiles
   (a cold GXP cache) the whole game ran about twice as slow for the rest of the session, with
@@ -137,18 +156,24 @@ switches below.
   short on a fresh heap (no compile completed on it) cannot fit, so it is not compiled again in
   the session. If the block
   or the mspace cannot be made, that module allocates from newlib's `malloc` instead, aligned by
-  a header of its own rather than `memalign`. If a compile still fails inside the compiler (no
-  output, an internal error or any error at line 0, no program without a source error), the
-  module is unloaded and loaded again, with its extensions and allocator set again, and that
-  compile runs once more; after any unload the heap is destroyed, with whatever the old module
+  a header of its own rather than `memalign`. A compile that fails inside the compiler for real (no
+  output, an internal error or any error at line 0, no program without a source error; not an
+  allocation that returned NULL) turns the compiler off for the session, without a reload. On the
+  console such failures ("fatal internal error" on a compile after minutes of play, then on every
+  compile) came from a process that had run out of kernel objects ("Kernel objects" under Memory),
+  and loading the module again then aborted the process in the module's own start (its
+  `sceKernelCreateLwMutex` failed). The private heap, its alignment and the reloads are hardening.
+  A failure injected with `--vita-shader-compiler-reload=fail:N` still unloads and loads the module
+  again, with its extensions and allocator set again, and that compile runs once more (if that one
+  fails for real, the compiler is off too); after any unload the heap is destroyed, with whatever the old module
   still held, and a new one is made for the new module. A reload whose extensions come back
   otherwise than at the first load counts as a failed load, so no stage is compiled or cached
   without them. On the newlib fallback, after an allocation that returned NULL the compile is not
   run again at once: the module is reloaded before the next compile. At most 16 failure reloads
   per process (on the newlib fallback each leaves the old module's memory unreturned); past them,
   or when the unload of a failure reload fails (the module and its heap stay), the compiler is off
-  for the session. A stage with a source error, one that breaks a fresh compiler, one that cannot
-  fit in a fresh heap, or any once the compiler is off, is not compiled again in the session; any other failed
+  for the session. A stage with a source error, one that cannot fit in a fresh heap, or any once
+  the compiler is off, is not compiled again in the session; any other failed
   stage is kept nowhere. A pipeline whose program failed in the compiler asks again 30 frames later,
   then twice as long each time up to 1920 frames (failures of one frame spread 3 frames apart), so
   its surfaces come back without a restart; one with a source error, or on the vitaGL backend, is
