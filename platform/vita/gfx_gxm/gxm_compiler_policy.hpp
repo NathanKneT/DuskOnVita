@@ -13,8 +13,10 @@
 // compiler failure is never followed by a reload (after_failure, real_failure): its stage is
 // remembered as failed and the compiler kept, since that it stays broken was seen only in a process
 // out of kernel objects; it goes off for the session after MaxRealFailuresInRow in a row, or at one
-// once the area-change semaphore probe has failed. The 16-byte private heap (gxm_compiler_heap.hpp)
-// and the heap-full and injected-failure reloads below are hardening, kept as proven on the console.
+// once the area-change semaphore probe has failed. The compiler allocates with newlib's malloc, as
+// in 0.9.0; the private heap (gxm_compiler_heap.hpp), with its heap-full reloads, is a test option
+// only, since it made compiles 3 to 6 times slower. The injected-failure reloads below are test
+// switches too, kept as proven on the console.
 // TuizaVita (a 3DS emulator on the Vita, same libshacccg) saw the compiler stay broken after one
 // internal error, and recovers by unloading and reloading the module.
 #include <cstdint>
@@ -38,7 +40,7 @@ inline CompileVerdict compile_verdict(bool output,bool program,bool sourceError,
     return sourceError?CompileVerdict::SourceError:CompileVerdict::CompilerFailure;
 }
 // Reload attempts per process. With the compiler's private heap (gxm_compiler_heap.hpp) a reload
-// destroys it with the old module and makes a new one, so it costs no memory. On the newlib fallback
+// destroys it with the old module and makes a new one, so it costs no memory. On newlib's malloc
 // each one leaves what the broken compiler held unreturned: TuizaVita freed it after the unload until
 // a build died in malloc with a corrupt heap, then only forgot it. About 1.3 MB here at the failure
 // (2.7 MB peak), so 16 reloads cost at most a few tens of MB there.
@@ -64,9 +66,9 @@ struct CompilerReloads {
     uint32_t realInRow=0;    // real failures since the last compile that gave a program
     bool kernelShort=false;  // the area-change semaphore probe failed (gxm_backend.cpp sets it before
                              // real_failure): the process is out of kernel objects
-    bool pending=false;     // reload before the next compile: it failed again after a reload, a
+    bool pending=false;      // reload before the next compile: it failed again after a reload, a
                              // load failed or loaded it differently, or an allocation on the newlib
-                             // fallback returned NULL
+                             // malloc returned NULL
     bool heapPending=false;  // heap reload before the next compile: an allocation on the private
                              // heap returned NULL, or a heap reload could not unload the module
     bool off=false;          // given up (real failures, real_failure; an unload that failed; or an
@@ -94,7 +96,7 @@ struct CompilerReloads {
     // broken: a heap reload before the next compile (its own cap), and when the heap was fresh (no
     // compile had completed on it) the stage cannot fit at all, so it is remembered as failed for the
     // session (the return value) rather than asked for again by its pipeline, a reload each time. On
-    // the newlib fallback a failure reload before the next compile, as before, nothing remembered.
+    // newlib's malloc a failure reload before the next compile, as before, nothing remembered.
     bool allocator_null(bool privateHeap,bool freshHeap) {
         if(!privateHeap){pending=true;return false;}
         heapPending=true;

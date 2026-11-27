@@ -1,7 +1,7 @@
 // Shader compiler recovery: what a compile's result means and when the compiler module is reloaded
 // (gfx_gxm/gxm_compiler_policy.hpp, used by gxm_backend.cpp compile_gxp), the compiler's allocations
-// (gfx_gxm/gxm_compiler_heap.hpp: sizes, the private heap's range, the newlib fallback's aligned
-// header, the gxm_compiler_heap receipt), and when a failed pipeline variant is asked for again
+// (gfx_gxm/gxm_compiler_heap.hpp: the test switch's private heap, its sizes, range and room, and
+// the gxm_compiler_heap receipt), and when a failed pipeline variant is asked for again
 // (gfx_vgl/program_retry.hpp, used by backend.cpp push_draw_command).
 #include "gfx_gxm/gxm_compiler_heap.hpp"
 #include "gfx_gxm/gxm_compiler_policy.hpp"
@@ -309,63 +309,18 @@ static void compiler_heap() {
     assert(in_heap(base,base,32) && in_heap(base+31,base,32));
     assert(!in_heap(base+32,base,32) && !in_heap(base-1,base,32) && !in_heap(nullptr,base,32) && !in_heap(base,nullptr,32));
     assert(!in_heap(base,base,0));
-    // The fallback's raw size: the block, the header and up to 15 bytes to align, never wrapping.
-    uint32_t raw=0;
-    assert(aligned_raw_bytes(16,raw) && raw==16+AlignedSlack && AlignedSlack==31);
-    assert(aligned_raw_bytes(UINT32_MAX-15-AlignedSlack,raw) && !aligned_raw_bytes(UINT32_MAX-15,raw));
-    // Wherever malloc's block starts, the result is 16-aligned, its header and its bytes fit in the
-    // raw block, and the header gives the raw address and size back.
-    std::vector<unsigned char> arena(4096);
-    for(uint32_t offset=0;offset<32;++offset)for(uint32_t bytes:{16u,32u,48u,1024u}) {
-        unsigned char* start=arena.data()+offset;
-        assert(aligned_raw_bytes(bytes,raw));
-        void* p=aligned_place(start,bytes);
-        auto* at=static_cast<unsigned char*>(p);
-        assert(reinterpret_cast<uintptr_t>(p)%16==0);
-        assert(at-start>=16 && at-start<=31 && at+bytes<=start+raw);
-        std::memset(p,0xA5,bytes); // the block's bytes never reach its header
-        uint32_t size=0;
-        assert(aligned_origin(p,&size)==start && size==bytes && aligned_origin(p)==start);
-        aligned_forget(p); // freed: a second free finds no header
-        assert(aligned_origin(p)==nullptr);
-    }
-    // Real malloc blocks, as the fallback uses them; freed through the header.
-    std::vector<void*> live;
-    for(uint32_t size:{0u,1u,7u,15u,16u,100u,4000u,65536u}) {
-        assert(compiler_request_bytes(size,rounded) && aligned_raw_bytes(rounded,raw));
-        void* start=std::malloc(raw);
-        assert(start);
-        void* p=aligned_place(start,rounded);
-        assert(reinterpret_cast<uintptr_t>(p)%16==0);
-        std::memset(p,0x5A,rounded);
-        live.push_back(p);
-    }
-    for(void* p:live) {
-        void* start=aligned_origin(p);
-        assert(start);
-        aligned_forget(p);
-        std::free(start);
-    }
-    // A pointer that is not one of these: misaligned, or without the magic, or whose header names
-    // an address too far away.
-    std::vector<unsigned char> other(128,0);
-    unsigned char* aligned=other.data()+((16-reinterpret_cast<uintptr_t>(other.data())%16)%16)+64;
-    assert(aligned_origin(aligned)==nullptr && aligned_origin(aligned+1)==nullptr && aligned_origin(nullptr)==nullptr);
-    const AlignedHeader far{aligned-48,16,AlignedMagic},near{aligned-8,16,AlignedMagic};
-    std::memcpy(aligned-16,&far,sizeof far);
-    assert(aligned_origin(aligned)==nullptr);
-    std::memcpy(aligned-16,&near,sizeof near);
-    assert(aligned_origin(aligned)==nullptr);
-    const AlignedHeader good{aligned-20,16,AlignedMagic};
-    std::memcpy(aligned-16,&good,sizeof good);
-    assert(aligned_origin(aligned)==aligned-20);
-    // The gxm_compiler_heap receipt.
+    // The gxm_compiler_heap receipt: newlib's malloc by default (no private heap asked for, whatever
+    // the why), the test switch's private heap, or newlib's malloc when that heap could not be made.
     char text[64];
-    compiler_heap_receipt(text,sizeof text,true,CompilerHeapBytes,nullptr);
-    assert(std::string(text)=="private 12288 KiB");
-    compiler_heap_receipt(text,sizeof text,false,CompilerHeapBytes,"block 0x80020400");
+    compiler_heap_receipt(text,sizeof text,false,0,nullptr);
+    assert(std::string(text)=="newlib malloc");
+    compiler_heap_receipt(text,sizeof text,false,0,"block 0x80020400");
+    assert(std::string(text)=="newlib malloc");
+    compiler_heap_receipt(text,sizeof text,true,6u<<20,nullptr);
+    assert(std::string(text)=="private 6144 KiB");
+    compiler_heap_receipt(text,sizeof text,false,6u<<20,"block 0x80020400");
     assert(std::string(text)=="newlib fallback block 0x80020400");
-    compiler_heap_receipt(text,sizeof text,false,0,"");
+    compiler_heap_receipt(text,sizeof text,false,4u<<20,"");
     assert(std::string(text)=="newlib fallback ?");
     // Heap full: less than the reserve left, once a compile ran on the heap.
     constexpr uint32_t cap=CompilerHeapBytes,reserve=CompilerHeapReserveBytes;
@@ -413,7 +368,7 @@ int main() {
     program_retries();
     std::puts("shader_recovery_test: compile verdicts, reload cap, forced and injected failures, real failures "
               "remembered without a reload and off at three in a row or after a failed semaphore probe, off for good, "
-              "heap full reloads and their own cap, allocator NULLs on the private heap, compiler heap sizes, range, room and aligned fallback header, "
+              "heap full reloads and their own cap, allocator NULLs on the private heap, compiler heap sizes, range, room and receipt, "
               "program retry back-off, stagger and lasting failures passed");
     return 0;
 }

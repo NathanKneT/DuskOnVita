@@ -257,16 +257,17 @@ SceShaccCgSourceFile compileSource{};
 SceShaccCgSourceFile* open_source(const char*,const SceShaccCgSourceLocation*,const SceShaccCgCompileOptions*,const char**) {
     return &compileSource;
 }
-// The compiler's own heap (gxm_compiler_heap.hpp): an SceClibMspace in one block of cached main
-// memory, made before each load of the module and destroyed after its unload, so the compiler's
-// allocations never touch the game's newlib heap; a module whose heap is nearly full is reloaded
-// before its next compile (compile_gxp). When the block or the mspace cannot be made, that module
-// allocates from newlib's malloc with an aligned header instead (gxm_compiler_heap says which).
-// compileMutex covers every use: compiles, the module's stop in a reload, and the heap's renewal.
-uint32_t compilerHeapBytes=CompilerHeapBytes; // --vita-shader-compiler-heap (test only) before init
-uint32_t compilerHeapReserve=compiler_heap_reserve(CompilerHeapBytes);
+// The compiler's allocations (gxm_compiler_heap.hpp). By default 0.9.0's: newlib's malloc and free.
+// With --vita-shader-compiler-heap=MIB (test only), a private heap instead: an SceClibMspace in one
+// block of cached main memory, made before each load of the module and destroyed after its unload,
+// and a module whose heap is nearly full is reloaded before its next compile (compile_gxp); when the
+// block or the mspace cannot be made, that module uses newlib's malloc. Measured on the console, the
+// private heap made compiles 3 to 6 times slower (gxm_compiler_heap.hpp). compileMutex covers every
+// use: compiles, the module's stop in a reload, and the heap's renewal.
+uint32_t compilerHeapBytes=0; // 0: newlib's malloc; --vita-shader-compiler-heap (test only) before init
+uint32_t compilerHeapReserve=0;
 SceUID compilerHeapBlock=-1;
-SceClibMspace compilerHeap=nullptr; // null: the newlib fallback
+SceClibMspace compilerHeap=nullptr; // null: newlib's malloc
 void* compilerHeapBase=nullptr;
 uint64_t compilerHeapPeakBytes=0;   // the mspace's peak in use, the highest of the session's heaps
 uint64_t compilerHeapInUse=0;       // the mspace's own count in use, at the last sample
@@ -301,21 +302,19 @@ void drop_compiler_heap() {
     sceKernelFreeMemBlock(compilerHeapBlock);
     compilerHeap=nullptr;compilerHeapBase=nullptr;compilerHeapBlock=-1;
 }
-// Before each load: a new private heap, else the newlib fallback; one gxm_compiler_heap receipt.
+// Before each load: with the test switch a new private heap, else (or when it cannot be made)
+// newlib's malloc; one gxm_compiler_heap receipt.
 void use_compiler_heap() {
     char why[32]="",text[64];
-    const bool made=create_compiler_heap(why,sizeof why);
+    const bool made=compilerHeapBytes && create_compiler_heap(why,sizeof why);
     compiler_heap_receipt(text,sizeof text,made,compilerHeapBytes,why);
     twv::vita::telemetryText("gxm_compiler_heap",text);
 }
 // What the compiler holds between compiles (allocated through these callbacks, usable sizes), and
-// what reloads left in the game's heap (the newlib fallback only: a private heap goes with its module).
-// 16-byte aligned, sizes rounded up to 16 (gxm_compiler_heap.hpp). Console, 27 Nov: with newlib's
-// malloc (8-byte alignment) the first compile of a session failed ("fatal internal error") after 6.6
-// minutes of play from the GXP cache, while a fresh launch compiled the same stages: a young heap may
-// hand out 16-aligned blocks by chance, an old one does not (and Vita3K does not fault on aligned NEON
-// accesses); 188 compiles in 27 minutes did not fail once aligned. A NULL is counted and fails the
-// compile it is in. Each compile logs its allocations and how many were not 16-aligned (0).
+// what reloads left in the game's heap (newlib's malloc only: a private heap goes with its module).
+// newlib: plain malloc and free, exactly as 0.9.0 (no rounding, no header, 8-byte aligned). Private
+// heap: 16-byte aligned, sizes rounded up to 16. A NULL is counted and fails the compile it is in.
+// Each compile logs its allocations and how many were not 16-aligned (not 0 with newlib's malloc).
 uint64_t compilerLiveBytes=0,compilerPeakBytes=0,compilerReleasedBytes=0,compilerAbandonedBytes=0;
 uint64_t compilerAllocFailures=0,compilerUnalignedAllocs=0;
 bool compileAllocFailed=false;                  // in the compile running now
@@ -324,15 +323,16 @@ uint32_t compileAllocs=0,compileUnalignedAllocs=0; // in the compile running now
 // (its chunk headers too; 0 where SceClibMspaceStats is not filled).
 uint64_t compiler_heap_in_use() {return compilerHeapInUse>compilerLiveBytes?compilerHeapInUse:compilerLiveBytes;}
 void* compiler_malloc(unsigned int size) {
-    uint32_t rounded=0,rawBytes=0;
     void* p=nullptr;size_t held=0;
-    if(compiler_request_bytes(size,rounded)) {
-        if(compilerHeap) {
+    if(compilerHeap) {
+        uint32_t rounded=0;
+        if(compiler_request_bytes(size,rounded)) {
             p=sceClibMspaceMemalign(compilerHeap,CompilerAlignment,rounded);
             if(p)held=sceClibMspaceMallocUsableSize(p);
-        } else if(aligned_raw_bytes(rounded,rawBytes)) {
-            if(void* raw=std::malloc(rawBytes)){p=aligned_place(raw,rounded);held=malloc_usable_size(raw);}
         }
+    } else {
+        p=std::malloc(size);
+        if(p)held=malloc_usable_size(p);
     }
     if(!p){++compilerAllocFailures;compileAllocFailed=true;return nullptr;}
     ++compileAllocs;
@@ -350,11 +350,8 @@ void compiler_free(void* p) {
         n=sceClibMspaceMallocUsableSize(p);
         sceClibMspaceFree(compilerHeap,p);
     } else {
-        void* raw=aligned_origin(p);
-        if(!raw){++compilerForeignFrees;return;}
-        n=malloc_usable_size(raw);
-        aligned_forget(p);
-        std::free(raw);
+        n=malloc_usable_size(p);
+        std::free(p);
     }
     compilerLiveBytes=n<=compilerLiveBytes?compilerLiveBytes-n:0;
 }
@@ -394,10 +391,10 @@ bool load_compiler() {
 // shark_init at the next compile): extensions off (they patch the loaded module), unload, load,
 // extensions on, allocator. No sceShaccCgReleaseCompiler: after a compile it hung the next compile
 // in Vita3K, after a failed compile it aborted there (halo-ce-vita), and a TuizaVita console build
-// died in the compiler right after one. Once the module is unloaded its private heap is destroyed,
-// with whatever the old module still held, and a new one is made for the next module (or the newlib
-// fallback, when it cannot be); on the newlib fallback what the old module held is forgotten, not
-// freed (gxm_compiler_policy.hpp). No compiler output outlives its compile (compile_once destroys it
+// died in the compiler right after one. With the test switch's private heap, once the module is
+// unloaded its heap is destroyed, with whatever the old module still held, and a new one is made for
+// the next module (or newlib's malloc, when it cannot be); on newlib's malloc (the default) what the
+// old module held is forgotten, not freed (gxm_compiler_policy.hpp). No compiler output outlives its compile (compile_once destroys it
 // before it returns), so nothing of ours points into the old heap. An unload that fails keeps the
 // heap: the module is still loaded; after a failure the compiler is then off, while a heap-full
 // reload keeps the module in use and tries again later. sceShaccCgExtDisableExtensions returns nothing (shacccg_ext.h),
@@ -563,9 +560,9 @@ void real_compiler_failure(const char* why,const char* kind) {
 // (real_compiler_failure); an injected one (fail:N) reloads the module and runs the same compile
 // once more. After an allocator NULL there is no compile again at once (memory is still short): on
 // the private heap a "heap full" reload comes before the next compile, apart from the failure
-// reloads, and a stage that ran short on a fresh heap is remembered (it cannot fit); on the newlib
-// fallback a failure reload, with whatever is free by then. So that no compile runs short in the
-// first place, the module is reloaded with a new heap before a compile when its private heap has
+// reloads, and a stage that ran short on a fresh heap is remembered (it cannot fit); on newlib's
+// malloc (the default) a failure reload, with whatever is free by then. So that no compile runs short
+// on a private heap in the first place, the module is reloaded with a new heap before a compile when it has
 // less than one compile's room left (also "heap full", compiler_heap_low): the compiler keeps about
 // 30 KB per compile. `remember` is set when the stage is not to be compiled again this session: a
 // source error, a real compiler failure, a NULL on a fresh heap, or any failure once the compiler is
@@ -1997,10 +1994,11 @@ extern "C" int twv_gxm_shader_compiler_reload_select(unsigned every,int fail) {
     (fail?compilerReloads.failEvery:compilerReloads.forceEvery)=every;
     return 1;
 }
-// --vita-shader-compiler-heap=MIB (main_vita.cpp, test only), before init: the compiler's private
-// heap is MIB MiB instead of 12, with its heap-full reserve clamped to the heap less 1 MiB
-// (compiler_heap_reserve), so a short console run reaches the "heap full" reloads. Combines with
-// --vita-shader-compiler-reload.
+// --vita-shader-compiler-heap=MIB (main_vita.cpp, test only), before init: the compiler allocates
+// from a private heap of MIB MiB instead of newlib's malloc, with its heap-full reserve clamped to
+// the heap less 1 MiB (compiler_heap_reserve), so a short console run reaches the "heap full"
+// reloads. Measured 3 to 6 times slower per compile than newlib's malloc (gxm_compiler_heap.hpp).
+// Combines with --vita-shader-compiler-reload.
 extern "C" int twv_gxm_shader_compiler_heap_select(unsigned mib) {
     if(ready || !compiler_heap_size_ok(mib))return 0;
     compilerHeapBytes=uint32_t(mib)<<20;

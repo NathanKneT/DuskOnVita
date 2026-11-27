@@ -607,9 +607,10 @@ int main(int, char**) {
     // option: the play profile stays. GXM only (vitaGL has its own copy of the compiler).
     long compilerReloadEvery = 0;
     bool compilerReloadFail = false;
-    // --vita-shader-compiler-heap=MIB (test only, gfx_gxm/gxm_backend.cpp): the GXM shader compiler's
-    // private heap is MIB MiB (4..64) instead of 12, so a short console run reaches its "heap full"
-    // reloads. Not a renderer option either; GXM only; combines with --vita-shader-compiler-reload.
+    // --vita-shader-compiler-heap=MIB (test only, gfx_gxm/gxm_backend.cpp): the GXM shader compiler
+    // allocates from a private heap of MIB MiB (4..64) instead of newlib's malloc (0.9.0's, the
+    // default), so a short console run reaches its "heap full" reloads; it makes compiles 3 to 6 times
+    // slower. Not a renderer option either; GXM only; combines with --vita-shader-compiler-reload.
     long compilerHeapMib = 0;
     // --vita-os-forget=on|count|off (test only, patches/dusklight/0079): how Dusklight's OS side
     // tables release the entries of dead guest objects. on (the default) erases them; count finds and
