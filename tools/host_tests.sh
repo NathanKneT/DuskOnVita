@@ -670,9 +670,9 @@ cp "$repo/external/dusklight/src/dusk/OSMutex.cpp" "$repo/external/dusklight/src
 python3 - "$repo/patches/dusklight/0079-vita-free-os-side-tables.patch" "$out/os_sync.patch" <<'PY'
 import re, sys
 from pathlib import Path
-parts = re.split(r'(?m)^(?=--- a/)', Path(sys.argv[1]).read_text())
-keep = [p for p in parts if p.startswith(('--- a/src/dusk/OSMutex.cpp', '--- a/src/dusk/stubs.cpp'))]
-assert len(keep) == 2
+parts = re.split(r'(?m)^(?=--- (?:a/|/dev/null))', Path(sys.argv[1]).read_text())
+keep = [p for p in parts if re.match(r'--- \S+\n\+\+\+ b/src/dusk/(OSMutex\.cpp|stubs\.cpp|os_side_table\.hpp)\n', p)]
+assert len(keep) == 3
 Path(sys.argv[2]).write_text(''.join(keep))
 PY
 patch -s -p1 -d "$out/os-sync" < "$out/os_sync.patch"
@@ -699,7 +699,7 @@ assert 'OSCountThreadObjects' in source[start:end] and 'GetQueueCvMap().erase' i
 Path(sys.argv[2]).write_text(source[start:end]+'\n'+source[jstart:jend])
 PY
 ${CXX:-g++} -std=c++20 -O1 -g -Wall -Wextra -Werror -fsanitize=address,undefined -pthread \
-  -I "$out" "$repo/tests/os_sync_tables_test.cpp" -o "$out/os_sync_tables_test"
+  -I "$out" -I "$out/os-sync/src" "$repo/tests/os_sync_tables_test.cpp" -o "$out/os_sync_tables_test"
 "$out/os_sync_tables_test"
 # Test-only scripted pad input (--vita-input-script).
 ${CXX:-g++} -std=c++20 -O1 -g -Wall -Wextra -Werror -fsanitize=address,undefined \
