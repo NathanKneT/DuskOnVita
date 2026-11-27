@@ -64,7 +64,8 @@ SDL3, the psp2 stubs) use it. Rules:
 ## Memory
 
 The newlib heap is 160 MiB (`_newlib_heap_size_user`, `main_vita.cpp`); GPU memory comes from vitaGL's
-own pools, split between RAM and CDRAM by `--vita-memory-pools` (the GXM backend has its own). The game's heaps are bounded for a
+own pools, split between RAM and CDRAM by `--vita-memory-pools` (the GXM backend has its own, and
+gives the shader compiler a 12 MiB heap outside newlib's: "Shaders" below). The game's heaps are bounded for a
 handheld (patch `dusklight/0009`): 64 MiB MEM1 and 16 MiB ARAM, twice the original archive and J2D
 heaps and six times the original game heap, instead of Dusklight's desktop reserves. These are initial
 capacities, not a validated full-game budget.
@@ -121,14 +122,26 @@ switches below.
   compiler, checked with `sceGxmProgramCheck` before use). The warm-up bundle fills the same cache.
   The compiler's allocations are 16-byte aligned (newlib's `malloc` gives 8; on the console the
   first compile after minutes of play could fail with "fatal internal error", and every compile
-  after it). If a compile still fails inside the compiler (no output, an internal error or any error
-  at line 0, no program without a source error), the module is unloaded and loaded again, with its
-  extensions and allocator set again, and that compile runs once more; a reload whose extensions
-  come back otherwise than at the first load counts as a failed load, so no stage is compiled or
-  cached without them. After an allocation that returned NULL the compile is not run again at once
-  (memory is still short): the module is reloaded before the next compile. At most 16 reloads per
-  process, since each leaves the old module's memory unreturned; past them, or when an unload
-  fails, the compiler is off for the session. A stage with a source error, one that breaks a fresh
+  after it), and come from a heap of its own, never from the game's newlib heap: a 12 MiB
+  `SceClibMspace` in one block of main memory, made when the module is loaded. It makes about
+  163,000 allocations per compile; with `memalign` on the newlib heap, after about 180 compiles
+  (a cold GXP cache) the whole game ran about twice as slow for the rest of the session, with
+  more free space scattered in that heap, while the same compiles with plain `malloc` kept full
+  speed. The compiler keeps about 30 KB per compile (5.5 MB after 183) and needs about 2.7 MB
+  more while one runs: when less than 4 MiB of the heap is left (about every 280 compiles), the
+  module is unloaded and loaded again before the next compile ("heap full"), with a new heap.
+  Those reloads have a cap of their own (64), apart from the failure reloads below. If the block
+  or the mspace cannot be made, that module allocates from newlib's `malloc` instead, aligned by
+  a header of its own rather than `memalign`. If a compile still fails inside the compiler (no
+  output, an internal error or any error at line 0, no program without a source error), the
+  module is unloaded and loaded again, with its extensions and allocator set again, and that
+  compile runs once more; after any unload the heap is destroyed, with whatever the old module
+  still held, and a new one is made for the new module. A reload whose extensions come back
+  otherwise than at the first load counts as a failed load, so no stage is compiled or cached
+  without them. After an allocation that returned NULL the compile is not run again at once: the
+  module is reloaded, with a new heap, before the next compile. At most 16 failure reloads per
+  process (on the newlib fallback each leaves the old module's memory unreturned); past them, or
+  when an unload fails (the module and its heap stay), the compiler is off for the session. A stage with a source error, one that breaks a fresh
   compiler, or any once the compiler is off, is not compiled again in the session; any other failed
   stage is kept nowhere. A pipeline whose program failed in the compiler asks again 30 frames later,
   then twice as long each time up to 1920 frames (failures of one frame spread 3 frames apart), so
