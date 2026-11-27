@@ -203,8 +203,9 @@ switches below.
   for real, it counts as a real failure); after any unload a private heap is destroyed, with
   whatever the old module still held, and a new one is made for the new module. A reload whose
   extensions come back otherwise than at the first load counts as a failed load, so no stage is
-  compiled or cached without them. On newlib's `malloc`, after an allocation that returned NULL the
-  compile is not run again at once: the module is reloaded before the next compile. At most 16
+  compiled or cached without them. On newlib's `malloc` an allocation that returned NULL is a real
+  failure (the game's heap is exhausted, and loading the module again there risks the same abort):
+  no reload, the stage remembered, and it counts toward the three in a row. At most 16
   failure reloads per process (on newlib's `malloc` each leaves the old module's memory unreturned); past them,
   or when the unload of a failure reload fails (the module and its heap stay), the compiler is off
   for the session. A stage with a source error, a real compiler failure, one that cannot fit in a

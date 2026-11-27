@@ -266,8 +266,8 @@ Buffered lines are written by a low-priority thread on core 2, and drained at a 
   at the third in a row with no program in between, or `...; compiler off (semaphore probe failed
   0x8002....)` once the area-change probe has failed. `shader_compiler_retry` (`vertex compiled`, `fragment
   internal error`...) is the compile run again after a reload for an injected failure; there is
-  none after an `allocator NULL`, which reloads before the next compile instead (a heap-full reload
-  on the private heap). With the other GXM receipts:
+  none after an `allocator NULL`: on newlib's `malloc` it is a real failure (the `no reload` receipt
+  above), on the private heap a heap-full reload before the next compile. With the other GXM receipts:
   `gxm_compiler_reloads`, `gxm_compiler_real_failures` (each one's stage remembered, none
   reloaded), `gxm_compiler_retry_successes`, `gxm_compiler_retry_failures`,
   `gxm_compiler_alloc_failures`, `gxm_compiler_unaligned_allocs`, `gxm_compiler_abandoned_bytes`

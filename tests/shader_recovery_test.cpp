@@ -108,21 +108,25 @@ static void allocator_nulls() {
     // On the private heap a NULL is a full heap: a heap reload before the next compile, not a failure
     // reload, and nothing remembered when the heap had compiled before.
     CompilerReloads r;
-    assert(!r.allocator_null(true,false) && r.heapPending && !r.pending);
+    assert(r.after_failure(false,true,true)==CompilerReloads::AllocatorNull);
+    assert(!r.allocator_null(false) && r.heapPending && !r.pending);
     assert(r.before_compile(false)==CompilerReloads::HeapFull);
     r.heap_attempted();
     assert(!r.heapPending && r.heapReloads==1 && r.done==0 && r.before_compile(false)==CompilerReloads::None);
     // On a fresh heap the stage cannot fit: remembered, so its pipeline does not spend reloads on it;
     // the module is still reloaded once (a NULL may leave libshacccg broken).
     CompilerReloads fresh;
-    assert(fresh.allocator_null(true,true) && fresh.heapPending);
+    assert(fresh.allocator_null(true) && fresh.heapPending);
     assert(fresh.before_compile(false)==CompilerReloads::HeapFull);
-    // On the newlib fallback, as before: a failure reload before the next compile, nothing remembered.
+    // On newlib's malloc (the default) a NULL means the game's heap is exhausted: a real failure, no
+    // reload (loading the module again there risks the abort the real-failure path avoids), the stage
+    // remembered by the caller, counted toward three in a row.
     CompilerReloads newlib;
-    assert(!newlib.allocator_null(false,true) && newlib.pending && !newlib.heapPending);
-    assert(newlib.before_compile(false)==CompilerReloads::Pending);
-    newlib.attempted();
-    assert(newlib.done==1 && newlib.heapReloads==0);
+    assert(newlib.after_failure(false,true,false)==CompilerReloads::Real);
+    assert(!newlib.real_failure() && !newlib.pending && !newlib.heapPending && !newlib.off);
+    assert(newlib.before_compile(false)==CompilerReloads::None && newlib.done==0);
+    assert(!newlib.real_failure() && newlib.real_failure() && newlib.off && newlib.realInRow==MaxRealFailuresInRow);
+    assert(newlib.done==0 && newlib.heapReloads==0);
     // Many NULLs on the private heap never use up the failure reloads, and stop at their own cap;
     // past it, a NULL takes the failure reloads while they last, then nothing.
     CompilerReloads many;
@@ -133,7 +137,7 @@ static void allocator_nulls() {
         case CompilerReloads::Pending:++failure;many.attempted();break;
         default:break;
         }
-        many.allocator_null(true,false);
+        many.allocator_null(false);
     }
     assert(heap==MaxHeapReloads && failure==MaxCompilerReloads && many.done==MaxCompilerReloads);
     assert(many.heapPending && many.before_compile(false)==CompilerReloads::None && !many.off);
@@ -184,13 +188,16 @@ static void injections() {
 
 static void real_failures() {
     // A real failure (not injected, no allocator NULL): never a reload. A NULL in a real compile goes
-    // to allocator_null; an injected failure reloads while reloads remain.
+    // to allocator_null on the private heap, and is a real failure on newlib's malloc, on either
+    // heap kind; an injected failure reloads while reloads remain.
     CompilerReloads r;
-    assert(r.after_failure(false,false)==CompilerReloads::Real);
-    assert(r.after_failure(false,true)==CompilerReloads::AllocatorNull);
-    assert(r.after_failure(true,false)==CompilerReloads::Reload && r.after_failure(true,true)==CompilerReloads::Reload);
+    assert(r.after_failure(false,false,true)==CompilerReloads::Real && r.after_failure(false,false,false)==CompilerReloads::Real);
+    assert(r.after_failure(false,true,true)==CompilerReloads::AllocatorNull);
+    assert(r.after_failure(false,true,false)==CompilerReloads::Real);
+    assert(r.after_failure(true,true,false)==CompilerReloads::Reload); // injected: as before
+    assert(r.after_failure(true,false,true)==CompilerReloads::Reload && r.after_failure(true,true,true)==CompilerReloads::Reload);
     r.done=MaxCompilerReloads;
-    assert(r.after_failure(true,false)==CompilerReloads::UsedUp && r.after_failure(false,false)==CompilerReloads::Real);
+    assert(r.after_failure(true,false,true)==CompilerReloads::UsedUp && r.after_failure(false,false,true)==CompilerReloads::Real);
     // One or two real failures keep the compiler on, with nothing pending changed; a program ends the
     // run; the third in a row turns it off.
     CompilerReloads k;k.pending=true;
@@ -207,7 +214,7 @@ static void real_failures() {
         assert(k.before_compile(true)==CompilerReloads::None);
         assert(k.injection()==CompilerReloads::NoInjection);
     }
-    assert(k.after_failure(true,false)==CompilerReloads::UsedUp);
+    assert(k.after_failure(true,false,true)==CompilerReloads::UsedUp);
     // Once the semaphore probe has failed (out of kernel objects), the first real failure turns it off.
     CompilerReloads probe;probe.kernelShort=true;probe.heapPending=true;
     assert(probe.real_failure() && probe.off && probe.realInRow==1 && !probe.heapPending);
@@ -224,12 +231,12 @@ static void real_failures() {
         if(run.before_compile()!=CompilerReloads::None){run.attempted();++reloads;}
         const auto inj=run.injection();
         if(i==21 || i==25 || i==29) { // odd compiles: never injected with fail:2
-            assert(inj==CompilerReloads::NoInjection && run.after_failure(false,false)==CompilerReloads::Real);
+            assert(inj==CompilerReloads::NoInjection && run.after_failure(false,false,true)==CompilerReloads::Real);
             assert(!run.real_failure());
             continue;
         }
         if(inj==CompilerReloads::NoInjection){run.program();continue;}
-        assert(run.after_failure(true,false)==CompilerReloads::Reload);
+        assert(run.after_failure(true,false,true)==CompilerReloads::Reload);
         run.attempted();++reloads;
         if(inj==CompilerReloads::InjectBoth)run.pending=true; // failed again: reload before the next
         else run.program();                                   // InjectFirst: the retry compiled
@@ -239,7 +246,7 @@ static void real_failures() {
     CompilerReloads row;
     for(uint32_t i=1;i<=MaxRealFailuresInRow;++i) {
         assert(row.before_compile()==CompilerReloads::None);
-        assert(row.after_failure(false,false)==CompilerReloads::Real);
+        assert(row.after_failure(false,false,true)==CompilerReloads::Real);
         assert(row.real_failure()==(i==MaxRealFailuresInRow));
     }
     assert(row.off && row.done==0 && !row.available());
@@ -247,14 +254,14 @@ static void real_failures() {
     CompilerReloads first;first.failEvery=1;
     first.before_compile();
     assert(first.injection()==CompilerReloads::InjectFirst);
-    assert(first.after_failure(true,false)==CompilerReloads::Reload);
+    assert(first.after_failure(true,false,true)==CompilerReloads::Reload);
     first.attempted();
-    assert(first.after_failure(false,false)==CompilerReloads::Real);
+    assert(first.after_failure(false,false,true)==CompilerReloads::Real);
     assert(!first.real_failure() && !first.off && first.done==1);
     // A NULL in that compile run once more: allocator_null, a heap reload on the private heap.
     CompilerReloads null;
-    assert(null.after_failure(false,true)==CompilerReloads::AllocatorNull);
-    assert(!null.allocator_null(true,false) && null.heapPending && !null.off);
+    assert(null.after_failure(false,true,true)==CompilerReloads::AllocatorNull);
+    assert(!null.allocator_null(false) && null.heapPending && !null.off);
 }
 
 static void program_retries() {

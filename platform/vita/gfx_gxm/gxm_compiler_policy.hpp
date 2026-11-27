@@ -66,9 +66,8 @@ struct CompilerReloads {
     uint32_t realInRow=0;    // real failures since the last compile that gave a program
     bool kernelShort=false;  // the area-change semaphore probe failed (gxm_backend.cpp sets it before
                              // real_failure): the process is out of kernel objects
-    bool pending=false;      // reload before the next compile: it failed again after a reload, a
-                             // load failed or loaded it differently, or an allocation on the newlib
-                             // malloc returned NULL
+    bool pending=false;      // reload before the next compile: it failed again after an injected
+                             // failure's reload, or a load failed or loaded it differently
     bool heapPending=false;  // heap reload before the next compile: an allocation on the private
                              // heap returned NULL, or a heap reload could not unload the module
     bool off=false;          // given up (real failures, real_failure; an unload that failed; or an
@@ -91,28 +90,29 @@ struct CompilerReloads {
     }
     void attempted() {++done;pending=false;heapPending=false;}
     void heap_attempted() {++heapReloads;pending=false;heapPending=false;}
-    // After a compile whose allocator returned NULL (not an injected failure); no compile again at
-    // once, memory is short. On the private heap it is the heap that is full, not the compiler that is
-    // broken: a heap reload before the next compile (its own cap), and when the heap was fresh (no
-    // compile had completed on it) the stage cannot fit at all, so it is remembered as failed for the
-    // session (the return value) rather than asked for again by its pipeline, a reload each time. On
-    // newlib's malloc a failure reload before the next compile, as before, nothing remembered.
-    bool allocator_null(bool privateHeap,bool freshHeap) {
-        if(!privateHeap){pending=true;return false;}
+    // After a compile whose allocator returned NULL on the private heap (the test switch's; not an
+    // injected failure): no compile again at once, the heap is full, not the compiler broken. A heap
+    // reload before the next compile (its own cap), and when the heap was fresh (no compile had
+    // completed on it) the stage cannot fit at all, so it is remembered as failed for the session
+    // (the return value) rather than asked for again by its pipeline, a reload each time.
+    bool allocator_null(bool freshHeap) {
         heapPending=true;
         return freshHeap;
     }
     // After a compile that failed in the compiler (CompileVerdict::CompilerFailure), and again after
     // the compile run once more following a reload. injected: this result was replaced by fail:N;
-    // allocatorNull: the allocator returned NULL during it. AllocatorNull: allocator_null decides (a
+    // allocatorNull: the allocator returned NULL during it; privateHeap: the compile ran on the test
+    // switch's private heap. AllocatorNull: a NULL on the private heap, allocator_null decides (a
     // real compile only). Real: any other real failure, never a reload (the console's real failures
     // came from a process out of kernel objects, and loading the module again then aborted it in the
-    // module's start); real_failure decides whether the compiler stays on. An injected one: Reload
-    // (and compile once more), or UsedUp when no reload is left; after the compile run once more, the
-    // caller reloads before the next compile instead.
+    // module's start); real_failure decides whether the compiler stays on. A NULL from newlib's malloc
+    // is one too: the game's heap is exhausted, and loading the module again in a process out of
+    // memory risks the same abort. An injected one: Reload (and compile once more), or UsedUp when no
+    // reload is left; after the compile run once more, the caller reloads before the next compile
+    // instead.
     enum AfterFailure {AllocatorNull,Real,UsedUp,Reload};
-    AfterFailure after_failure(bool injected,bool allocatorNull) const {
-        if(!injected)return allocatorNull?AllocatorNull:Real;
+    AfterFailure after_failure(bool injected,bool allocatorNull,bool privateHeap) const {
+        if(!injected)return allocatorNull && privateHeap?AllocatorNull:Real;
         return available()?Reload:UsedUp;
     }
     // A real failure: the caller remembers its stage as failed for the session. true when the

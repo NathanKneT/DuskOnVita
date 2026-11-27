@@ -561,7 +561,7 @@ void real_compiler_failure(const char* why,const char* kind) {
 // once more. After an allocator NULL there is no compile again at once (memory is still short): on
 // the private heap a "heap full" reload comes before the next compile, apart from the failure
 // reloads, and a stage that ran short on a fresh heap is remembered (it cannot fit); on newlib's
-// malloc (the default) a failure reload, with whatever is free by then. So that no compile runs short
+// malloc (the default) it is a real failure, no reload (the game's heap is exhausted). So that no compile runs short
 // on a private heap in the first place, the module is reloaded with a new heap before a compile when it has
 // less than one compile's room left (also "heap full", compiler_heap_low): the compiler keeps about
 // 30 KB per compile. `remember` is set when the stage is not to be compiled again this session: a
@@ -585,15 +585,16 @@ std::vector<unsigned char> compile_gxp(uint32_t stage,const char* source,bool& r
     }
     const auto inject=compilerReloads.injection();
     // A NULL on the private heap is a full heap (CompilerReloads::allocator_null): fresh is whether
-    // no compile had completed on this heap before this one.
+    // no compile had completed on this heap before this one. A NULL from newlib's malloc is a real
+    // failure (after_failure): no reload in a process out of memory.
     bool privateHeap=compilerHeap!=nullptr,freshHeap=privateHeap && !compilerHeapCompiles;
     CompileResult r=compile_once(stage,inject!=CompilerReloads::NoInjection);
     if(r.verdict==CompileVerdict::CompilerFailure) {
         const char* kind=stage==StageVertex?"vertex":"fragment";
         char text[120];
-        switch(compilerReloads.after_failure(inject!=CompilerReloads::NoInjection,compileAllocFailed)) {
+        switch(compilerReloads.after_failure(inject!=CompilerReloads::NoInjection,compileAllocFailed,privateHeap)) {
         case CompilerReloads::AllocatorNull:
-            remember=compilerReloads.allocator_null(privateHeap,freshHeap);
+            remember=compilerReloads.allocator_null(freshHeap);
             break;
         case CompilerReloads::Real:
             real_compiler_failure(r.why,kind);remember=true;
@@ -615,8 +616,8 @@ std::vector<unsigned char> compile_gxp(uint32_t stage,const char* source,bool& r
             twv::vita::telemetryText("shader_compiler_retry",text);
             if(r.verdict!=CompileVerdict::CompilerFailure)break;
             // InjectFirst: the compile run once more was real, and failed for real (or ran short).
-            switch(compilerReloads.after_failure(inject==CompilerReloads::InjectBoth,compileAllocFailed)) {
-            case CompilerReloads::AllocatorNull:remember=compilerReloads.allocator_null(privateHeap,freshHeap);break;
+            switch(compilerReloads.after_failure(inject==CompilerReloads::InjectBoth,compileAllocFailed,privateHeap)) {
+            case CompilerReloads::AllocatorNull:remember=compilerReloads.allocator_null(freshHeap);break;
             case CompilerReloads::Real:real_compiler_failure(r.why,kind);remember=true;break;
             default:compilerReloads.pending=true;break; // injected again: reload before the next compile
             }
@@ -1511,7 +1512,7 @@ void gxm_report() {
     twv::vita::telemetryEvent("gxm_compiler_peak_bytes",compilerPeakBytes);
     twv::vita::telemetryEvent("gxm_compiler_released_bytes",compilerReleasedBytes);
     // Compiler recovery (compile_gxp): reload attempts, retries after one, allocator NULLs, what the
-    // reloads left unreturned (newlib fallback only), whether the compiler is in use, and stages
+    // reloads left unreturned (newlib's malloc only), whether the compiler is in use, and stages
     // failed without compiling; the private heaps' peak in use, frees of pointers it never gave.
     twv::vita::telemetryEvent("gxm_compiler_reloads",compilerReloads.done);
     twv::vita::telemetryEvent("gxm_compiler_real_failures",compilerReloads.realFailures);
