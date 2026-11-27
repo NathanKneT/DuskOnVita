@@ -1,10 +1,16 @@
 // Shader compiler recovery: what a compile's result means and when the compiler module is reloaded
-// (gfx_gxm/gxm_compiler_policy.hpp, used by gxm_backend.cpp compile_gxp), and when a failed pipeline
-// variant is asked for again (gfx_vgl/program_retry.hpp, used by backend.cpp push_draw_command).
+// (gfx_gxm/gxm_compiler_policy.hpp, used by gxm_backend.cpp compile_gxp), the compiler's allocations
+// (gfx_gxm/gxm_compiler_heap.hpp: sizes, the private heap's range, the newlib fallback's aligned
+// header, the gxm_compiler_heap receipt), and when a failed pipeline variant is asked for again
+// (gfx_vgl/program_retry.hpp, used by backend.cpp push_draw_command).
+#include "gfx_gxm/gxm_compiler_heap.hpp"
 #include "gfx_gxm/gxm_compiler_policy.hpp"
 #include "gfx_vgl/program_retry.hpp"
 #include <cassert>
 #include <cstdio>
+#include <cstdlib>
+#include <cstring>
+#include <string>
 #include <vector>
 
 using namespace twv::gxm;
@@ -61,6 +67,41 @@ static void reloads() {
     uint32_t n=0;
     for(int i=0;i<40;++i)if(every.before_compile()==CompilerReloads::Forced){++n;every.attempted();}
     assert(n==MaxCompilerReloads && every.realCompiles==40);
+}
+
+static void heap_reloads() {
+    // A nearly full private heap reloads before the compile, and never counts toward the failure cap.
+    CompilerReloads r;
+    assert(r.before_compile(false)==CompilerReloads::None);
+    assert(r.before_compile(true)==CompilerReloads::HeapFull);
+    r.heap_attempted();
+    assert(r.heapReloads==1 && r.done==0 && r.available() && r.before_compile(false)==CompilerReloads::None);
+    // Pending and forced reloads come first (they make a new heap too), while the failure cap lasts.
+    r.pending=true;
+    assert(r.before_compile(true)==CompilerReloads::Pending);
+    r.attempted();
+    CompilerReloads f;f.forceEvery=2;
+    assert(f.before_compile(true)==CompilerReloads::HeapFull);f.heap_attempted();
+    assert(f.before_compile(true)==CompilerReloads::Forced);f.attempted();
+    assert(f.done==1 && f.heapReloads==1);
+    // With the failure reloads used up, a heap reload still runs, also for the NULL that set pending
+    // (it gives the new heap the NULL asked for), and clears pending.
+    CompilerReloads spent;spent.done=MaxCompilerReloads;spent.pending=true;
+    assert(!spent.available() && spent.before_compile(false)==CompilerReloads::None);
+    assert(spent.before_compile(true)==CompilerReloads::HeapFull);
+    spent.heap_attempted();
+    assert(!spent.pending && spent.done==MaxCompilerReloads);
+    // Their own cap, so nothing reloads without end; never once off.
+    CompilerReloads many;
+    uint32_t n=0;
+    for(int i=0;i<200;++i)if(many.before_compile(true)==CompilerReloads::HeapFull){++n;many.heap_attempted();}
+    assert(n==MaxHeapReloads && !many.heap_reload_available() && many.done==0 && many.available());
+    CompilerReloads off;off.off=true;
+    assert(off.before_compile(true)==CompilerReloads::None);
+    // Injections are unaffected by heap reloads: the failure cap alone decides.
+    CompilerReloads inj;inj.failEvery=1;inj.heapReloads=MaxHeapReloads;
+    inj.before_compile(true);
+    assert(inj.injection()!=CompilerReloads::NoInjection);
 }
 
 static void injections() {
@@ -133,12 +174,107 @@ static void program_retries() {
     assert(wrapped==19 && !program_retry_due(late,wrapped,UINT32_MAX) && program_retry_due(late,wrapped,19));
 }
 
+static void compiler_heap() {
+    // Sizes: rounded up to 16, 0 asks for 16, and the largest that still rounds is the last one taken.
+    uint32_t rounded=0;
+    assert(compiler_request_bytes(0,rounded) && rounded==16);
+    assert(compiler_request_bytes(1,rounded) && rounded==16);
+    assert(compiler_request_bytes(16,rounded) && rounded==16);
+    assert(compiler_request_bytes(17,rounded) && rounded==32);
+    assert(compiler_request_bytes(UINT32_MAX-15,rounded) && rounded==UINT32_MAX-15);
+    assert(!compiler_request_bytes(UINT32_MAX-14,rounded) && !compiler_request_bytes(UINT32_MAX,rounded));
+    // The private heap's range: [base, base+bytes).
+    std::vector<unsigned char> block(64);
+    const unsigned char* base=block.data()+16;
+    assert(in_heap(base,base,32) && in_heap(base+31,base,32));
+    assert(!in_heap(base+32,base,32) && !in_heap(base-1,base,32) && !in_heap(nullptr,base,32) && !in_heap(base,nullptr,32));
+    assert(!in_heap(base,base,0));
+    // The fallback's raw size: the block, the header and up to 15 bytes to align, never wrapping.
+    uint32_t raw=0;
+    assert(aligned_raw_bytes(16,raw) && raw==16+AlignedSlack && AlignedSlack==31);
+    assert(aligned_raw_bytes(UINT32_MAX-15-AlignedSlack,raw) && !aligned_raw_bytes(UINT32_MAX-15,raw));
+    // Wherever malloc's block starts, the result is 16-aligned, its header and its bytes fit in the
+    // raw block, and the header gives the raw address and size back.
+    std::vector<unsigned char> arena(4096);
+    for(uint32_t offset=0;offset<32;++offset)for(uint32_t bytes:{16u,32u,48u,1024u}) {
+        unsigned char* start=arena.data()+offset;
+        assert(aligned_raw_bytes(bytes,raw));
+        void* p=aligned_place(start,bytes);
+        auto* at=static_cast<unsigned char*>(p);
+        assert(reinterpret_cast<uintptr_t>(p)%16==0);
+        assert(at-start>=16 && at-start<=31 && at+bytes<=start+raw);
+        std::memset(p,0xA5,bytes); // the block's bytes never reach its header
+        uint32_t size=0;
+        assert(aligned_origin(p,&size)==start && size==bytes && aligned_origin(p)==start);
+        aligned_forget(p); // freed: a second free finds no header
+        assert(aligned_origin(p)==nullptr);
+    }
+    // Real malloc blocks, as the fallback uses them; freed through the header.
+    std::vector<void*> live;
+    for(uint32_t size:{0u,1u,7u,15u,16u,100u,4000u,65536u}) {
+        assert(compiler_request_bytes(size,rounded) && aligned_raw_bytes(rounded,raw));
+        void* start=std::malloc(raw);
+        assert(start);
+        void* p=aligned_place(start,rounded);
+        assert(reinterpret_cast<uintptr_t>(p)%16==0);
+        std::memset(p,0x5A,rounded);
+        live.push_back(p);
+    }
+    for(void* p:live) {
+        void* start=aligned_origin(p);
+        assert(start);
+        aligned_forget(p);
+        std::free(start);
+    }
+    // A pointer that is not one of these: misaligned, or without the magic, or whose header names
+    // an address too far away.
+    std::vector<unsigned char> other(128,0);
+    unsigned char* aligned=other.data()+((16-reinterpret_cast<uintptr_t>(other.data())%16)%16)+64;
+    assert(aligned_origin(aligned)==nullptr && aligned_origin(aligned+1)==nullptr && aligned_origin(nullptr)==nullptr);
+    const AlignedHeader far{aligned-48,16,AlignedMagic},near{aligned-8,16,AlignedMagic};
+    std::memcpy(aligned-16,&far,sizeof far);
+    assert(aligned_origin(aligned)==nullptr);
+    std::memcpy(aligned-16,&near,sizeof near);
+    assert(aligned_origin(aligned)==nullptr);
+    const AlignedHeader good{aligned-20,16,AlignedMagic};
+    std::memcpy(aligned-16,&good,sizeof good);
+    assert(aligned_origin(aligned)==aligned-20);
+    // The gxm_compiler_heap receipt.
+    char text[64];
+    compiler_heap_receipt(text,sizeof text,true,CompilerHeapBytes,nullptr);
+    assert(std::string(text)=="private 12288 KiB");
+    compiler_heap_receipt(text,sizeof text,false,CompilerHeapBytes,"block 0x80020400");
+    assert(std::string(text)=="newlib fallback block 0x80020400");
+    compiler_heap_receipt(text,sizeof text,false,0,"");
+    assert(std::string(text)=="newlib fallback ?");
+    // Heap full: less than the reserve left, once a compile ran on the heap.
+    constexpr uint32_t cap=CompilerHeapBytes,reserve=CompilerHeapReserveBytes;
+    assert(!compiler_heap_low(cap,0,1) && !compiler_heap_low(cap,cap-reserve,1));
+    assert(compiler_heap_low(cap,cap-reserve+1,1) && compiler_heap_low(cap,cap,1) && compiler_heap_low(cap,uint64_t(cap)*2,1));
+    assert(!compiler_heap_low(cap,cap,0)); // a fresh heap: that compile fails instead (allocator NULL)
+    assert(compiler_heap_low(1024,600,3,512) && !compiler_heap_low(1024,512,3,512));
+    // The console's numbers: 5.5 MB kept after 183 compiles leaves room; about 280 compiles' worth
+    // (30 KB each) does not.
+    assert(!compiler_heap_low(cap,5520000,183) && compiler_heap_low(cap,280ull*30*1024+200000,280));
+    // Free room in KiB for the reload receipt.
+    assert(compiler_heap_free_kib(cap,0)==12288 && compiler_heap_free_kib(cap,cap-4096)==4);
+    assert(compiler_heap_free_kib(cap,cap)==0 && compiler_heap_free_kib(cap,uint64_t(cap)+1)==0);
+    // The budget: whole 4 KiB pages for the memory block; the reserve holds the measured 2.7 MB peak
+    // of one compile with half as much again to spare, and what 183 compiles kept (5.52 MB) fits
+    // beside it.
+    static_assert(CompilerHeapBytes%4096==0 && CompilerHeapReserveBytes>=2700000u*3/2);
+    static_assert(CompilerHeapBytes-CompilerHeapReserveBytes>=5520000u);
+}
+
 int main() {
     verdicts();
     reloads();
+    heap_reloads();
     injections();
+    compiler_heap();
     program_retries();
     std::puts("shader_recovery_test: compile verdicts, reload cap, forced and injected failures, off for good, "
+              "heap full reloads and their own cap, compiler heap sizes, range, room and aligned fallback header, "
               "program retry back-off, stagger and lasting failures passed");
     return 0;
 }
