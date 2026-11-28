@@ -33,8 +33,11 @@ Fixes
   current search on a PC), so the entries are now found in a sorted index, their objects are kept
   for reuse (up to 256 of each kind), and what is deleted is deleted outside the tables' lock. The
   log writes what releasing them costs, and a test switch (`--vita-os-forget=on|count|off`)
-  compares it. The console check of this version is pending ⟨rc8: compile times and frame rates
-  back to 0.9.0's, tables level past the 24th area change⟩.
+  compares it. On the console (rc9, 28 Nov), with an empty shader cache, on the route that broke
+  at the 24th area change: 41 area changes and 290 compiles with no failure, and no compiler
+  reload. The mutex table was back to 535 to 546 entries at every area change. Compiles took
+  0.52 s on average, against 0.50 s for the same route on 0.9.0 with the texture fix below, the
+  build that broke there. Frame times matched that build minute by minute (39 ms median for both).
   Hardening, kept: a shader the compiler really fails on is no longer followed by loading the
   compiler again (with the kernel's objects used up, that stopped the game): that shader is not
   compiled again in the session, so what needs it stays undrawn, and after three such failures in
