@@ -37,14 +37,17 @@ constexpr const char* FastActorModeNames[] = {"off", "on", "verify"};
 //  pad-events (aurora 0024, with pad on): the kept values are not dropped at each pump but brought
 //    up to date by SDL's own gamepad button and axis events; SDL is asked only for a value not seen
 //    since the pad was added or remapped. Verify asks every time and counts the differences.
+//  gd-write (dusklight 0081): a material's diff (each tick's draw step) writes its display list with
+//    each u16/u32 value stored at once instead of byte by byte through a reloaded cursor: the same
+//    bytes. Not limited to actor execute. Verify writes each list both ways and compares them.
 enum FastActorSwitch : int { FastObstacle = 0, FastSearch = 1, FastBgList = 2, FastFlowBind = 3,
                              FastMtx = 4, FastSearchIndex = 5, FastHair = 6, FastRnd = 7, FastEnvelopes = 8,
-                             FastPad = 9, FastPadEvents = 10,
+                             FastPad = 9, FastPadEvents = 10, FastGdWrite = 11,
                              FastActorSwitchCount };
 constexpr const char* FastActorSwitchNames[FastActorSwitchCount] = {"obstacle", "search", "bg-list",
                                                                     "flow-bind", "mtx", "search-index",
                                                                     "hair", "rnd", "envelopes", "pad",
-                                                                    "pad-events"};
+                                                                    "pad-events", "gd-write"};
 
 // "--vita-fast-<name>=off|on|verify" for a known name: 1 (choices[name] set), -1 for another value
 // or a second time, 0 for any other token.

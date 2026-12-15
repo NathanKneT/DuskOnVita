@@ -133,6 +133,11 @@ constexpr int FastActorPlay[twv::vita::FastActorSwitchCount] = {
     // The pad values kept from SDL's events (aurora 0024): on since 13 Nov. Verified on the console
     // on 12 Nov and on in every console run since, the hand-played ones included.
     twv::vita::FastActorOn,  // pad-events
+    // The material diff's display list writes (dusklight 0081): on since the console session of
+    // 15 Dec. The diff went from 2.7 to 1.5 ms per tick in Ordon centre and from 2.3 to 1.3 in
+    // Kakariko; Ordon 14.0 -> 14.6 FPS standing and 16.0 -> 17.2 walking, Kakariko 17.8 -> 19.1 and
+    // 19.2 -> 20.5. Verify compared 430,220 lists in the two places, no difference.
+    twv::vita::FastActorOn,  // gd-write
 };
 // GXM additions the play profile turns on unless the command line chooses (console, 10 Nov):
 // the pipeline memo (with gen-mode and pipeline-info the worker's pipeline step fell from 10.7 to

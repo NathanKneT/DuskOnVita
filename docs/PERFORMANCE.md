@@ -118,6 +118,12 @@ Added from 10 to 13 Nov (the first seven rows are the defaults that came with 0.
 | `--vita-shader-compiler-heap=MIB` | off (newlib `malloc`) | test only, MIB 4-64 (digits only, once), GXM backend only (refused with vitaGL). The GXM shader compiler allocates from a private heap of MIB MiB instead of newlib's `malloc` (0.9.0's, the default). Measured on the console it makes every compile 3 to 6 times slower (12 MiB: 1.7 to 3.1 s on average instead of 0.5 s, up to 8.8 s), so it is for testing the `heap full` reloads only: the reload comes when less than the reserve is left, 4 MiB but at most the heap less 1 MiB (4 MiB: 3 MiB, after about 35 compiles; 6 MiB: after about 65). Combines with `--vita-shader-compiler-reload`. Keeps the play profile; `shader_compiler_heap_requested` at boot |
 | `--vita-os-forget=on\|count\|off` | on | test only, once, any renderer. How Dusklight's OS side tables release the entries of dead guest objects (patch `dusklight/0079`): `on` erases them (their objects pooled for reuse); `count` finds and counts them but erases nothing, so the tables grow as before 0079 and the process runs out of kernel objects after about 24 area changes; `off` does nothing. For comparing the release's cost on the console, one session per mode (`os_sync_forget`). Keeps the play profile; `os_forget_requested` at boot |
 
+Added on 15 Dec:
+
+| Switch | Default | Effect |
+| --- | --- | --- |
+| `--vita-fast-gd-write=off\|on\|verify` | `on` with the profile since 15 Dec | the material diff in each game tick's draw step writes its display lists with each 16- and 32-bit value stored at once instead of byte by byte, the same bytes (dusklight 0081); `verify` writes each list both ways and counts lists that differ. Console, 15 Dec (references repeated): the diff from 2.7 to 1.5 ms per tick in Ordon centre and 2.3 to 1.3 in Kakariko; Ordon 14.0 to 14.6 FPS standing and 16.0 to 17.2 walking, Kakariko 17.8 to 19.1 and 19.2 to 20.5. Verify compared 430,220 lists in the two places, no difference |
+
 The play profile also renders at 75 % (`--vita-gxm-scale=75`) unless the command line chooses a
 scale: drawn full width, Link's house needs about 67 ms of GPU per frame at 100 % and about 43 at 75 %.
 

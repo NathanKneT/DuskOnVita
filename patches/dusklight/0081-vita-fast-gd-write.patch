@@ -1,0 +1,136 @@
+Vita: --vita-fast-gd-write=off|on|verify (platform/vita/runtime/fast_actors.hpp switch "gd-write").
+J3DMaterial::diff writes each material's display list again in every game tick's draw step (the J3D
+"diff" part: 2.6 ms per tick in Ordon village centre on the console, 15 Dec 2026) through J3DGD.h's
+helpers, which store one byte at a time and reload the GD cursor for every byte (a byte store may
+alias it). On, the u16 and u32 helpers store the big-endian value at the cursor at once and move
+the cursor once, while a material's diff runs: the same bytes at the same addresses. Every other
+GD write keeps the original helpers. Verify writes the list the fast way, keeps the bytes, writes
+it again the original way from the same start (the game keeps these) and counts lists that differ.
+
+--- a/libs/JSystem/include/JSystem/J3DGraphBase/J3DGD.h
++++ b/libs/JSystem/include/JSystem/J3DGraphBase/J3DGD.h
+@@ -4,16 +4,51 @@
+ #include <gx.h>
+ #include <gd.h>
+ 
++#if TARGET_VITA
++// Vita (patches/dusklight/0081, --vita-fast-gd-write): 1 while J3DMaterial::diff writes a
++// material's display list, 0 everywhere else. The original helpers store one byte at a time and
++// reload the cursor for every byte (a byte store may alias it); the fast ones store the big-endian
++// value at the cursor at once and move the cursor once: the same bytes at the same addresses.
++extern "C" unsigned char twv_fast_gd_write;
++static_assert(__BYTE_ORDER__ == __ORDER_LITTLE_ENDIAN__, "the fast GD writes swap to big-endian");
++
++inline void twv_gd_write_be16(u16 data) {
++    u8* const p = __GDCurrentDL->ptr;
++    const u16 be = __builtin_bswap16(data);
++    __builtin_memcpy(p, &be, sizeof be);
++    __GDCurrentDL->ptr = p + sizeof be;
++}
++
++inline void twv_gd_write_be32(u32 data) {
++    u8* const p = __GDCurrentDL->ptr;
++    const u32 be = __builtin_bswap32(data);
++    __builtin_memcpy(p, &be, sizeof be);
++    __GDCurrentDL->ptr = p + sizeof be;
++}
++#endif
++
+ inline void J3DGDWrite_u8(u8 data) {
+     __GDWrite(data);
+ }
+ 
+ inline void J3DGDWrite_u16(u16 data) {
++#if TARGET_VITA
++    if (twv_fast_gd_write) {
++        twv_gd_write_be16(data);
++        return;
++    }
++#endif
+     __GDWrite((u8)((data >> 8)));
+     __GDWrite((u8)((data >> 0) & 0xFF));
+ }
+ 
+ inline void J3DGDWrite_u32(u32 data) {
++#if TARGET_VITA
++    if (twv_fast_gd_write) {
++        twv_gd_write_be32(data);
++        return;
++    }
++#endif
+     __GDWrite((u8)((data >> 24) & 0xFF));
+     __GDWrite((u8)((data >> 16) & 0xFF));
+     __GDWrite((u8)((data >> 8) & 0xFF));
+--- a/libs/JSystem/src/J3DGraphBase/J3DMaterial.cpp
++++ b/libs/JSystem/src/J3DGraphBase/J3DMaterial.cpp
+@@ -8,6 +8,23 @@
+ #include "JSystem/J3DGraphAnimator/J3DMaterialAnm.h"
+ #endif
+ 
++#if TARGET_VITA
++#include <cstring>
++// Vita (patches/dusklight/0081, --vita-fast-gd-write=off|on|verify): a material's diff writes its
++// display list through the fast GD helpers (J3DGD.h): the same bytes, each value stored at once.
++// Verify writes the list the fast way, keeps those bytes, writes it again the original way over
++// them (the game keeps these) and counts the lists whose size or bytes differ.
++extern "C" int twv_vita_fast_actor_mode(int which);
++extern "C" void twv_vita_fast_actor_count(int which, int fast, int mismatch);
++extern "C" {
++unsigned char twv_fast_gd_write = 0;
++}
++namespace {
++constexpr int TwvFastGdWrite = 11; // platform/vita/runtime/fast_actors.hpp FastGdWrite
++u8 sTwvGdFastBytes[0x2000];
++}
++#endif
++
+ J3DColorBlock* J3DMaterial::createColorBlock(u32 flags) {
+     J3DColorBlock* rv = NULL;
+     switch (flags) {
+@@ -254,6 +271,9 @@
+     if (j3dSys.getMatPacket()->isEnabled_Diff()) {
+         j3dSys.getMatPacket()->beginDiff();
+ 
++#if TARGET_VITA
++        auto twvDiff = [&] {
++#endif
+         mTevBlock->diff(diffFlags);
+         mIndBlock->diff(diffFlags);
+         mPEBlock->diff(diffFlags);
+@@ -263,6 +283,36 @@
+         }
+         mTexGenBlock->diff(diffFlags);
+         mColorBlock->diff(diffFlags);
++#if TARGET_VITA
++        };
++        const int twvMode = twv_vita_fast_actor_mode(TwvFastGdWrite);
++        if (twvMode == 2) {
++            // The blocks' diffs only write the list (and loadTexNo's scale table, the same values
++            // both times), so writing it twice from the same start leaves the original bytes.
++            const u32 start = GDGetCurrOffset();
++            twv_fast_gd_write = 1;
++            twvDiff();
++            twv_fast_gd_write = 0;
++            const u32 fastSize = GDGetCurrOffset() - start;
++            const bool kept = fastSize <= sizeof sTwvGdFastBytes;
++            if (kept) std::memcpy(sTwvGdFastBytes, __GDCurrentDL->start + start, fastSize);
++            GDSetCurrOffset(start);
++            twvDiff();
++            const u32 size = GDGetCurrOffset() - start;
++            int mismatch = -1; // a list longer than the kept bytes is compared by size only
++            if (size != fastSize) {
++                mismatch = 1;
++            } else if (kept) {
++                mismatch = std::memcmp(sTwvGdFastBytes, __GDCurrentDL->start + start, size) != 0;
++            }
++            twv_vita_fast_actor_count(TwvFastGdWrite, 0, mismatch);
++        } else {
++            twv_fast_gd_write = twvMode == 1;
++            twvDiff();
++            twv_fast_gd_write = 0;
++            if (twvMode == 1) twv_vita_fast_actor_count(TwvFastGdWrite, 1, -1);
++        }
++#endif
+ 
+         j3dSys.getMatPacket()->endDiff();
+     }

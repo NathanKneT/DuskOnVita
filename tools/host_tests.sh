@@ -742,6 +742,33 @@ PY
 ${CXX:-g++} -std=c++20 -O1 -g -Wall -Wextra -Werror -fsanitize=address,undefined \
   -I "$out" "$repo/tests/fast_pad_test.cpp" -o "$out/fast_pad_test"
 "$out/fast_pad_test"
+# The material diff's display list writes (patches/dusklight/0081, --vita-fast-gd-write): J3DGD.h's
+# write helpers, taken from the patched header, write the same bytes fast and original.
+mkdir -p "$out/gd-write/libs/JSystem/include/JSystem/J3DGraphBase"
+cp "$repo/external/dusklight/libs/JSystem/include/JSystem/J3DGraphBase/J3DGD.h" \
+  "$out/gd-write/libs/JSystem/include/JSystem/J3DGraphBase/"
+python3 - "$repo/patches/dusklight/0081-vita-fast-gd-write.patch" "$out/gd_write.patch" <<'PY'
+import re, sys
+from pathlib import Path
+parts = re.split(r'(?m)^(?=--- (?:a/|/dev/null))', Path(sys.argv[1]).read_text())
+keep = [p for p in parts if re.match(r'--- \S+\n\+\+\+ b/libs/JSystem/include/JSystem/J3DGraphBase/J3DGD\.h\n', p)]
+assert len(keep) == 1
+Path(sys.argv[2]).write_text(''.join(keep))
+PY
+patch -s -p1 -d "$out/gd-write" < "$out/gd_write.patch"
+python3 - "$out/gd-write/libs/JSystem/include/JSystem/J3DGraphBase/J3DGD.h" "$out/fast_gd_write.inc" <<'PY'
+from pathlib import Path
+import sys
+source=Path(sys.argv[1]).read_text();start=source.index('#if TARGET_VITA')
+end=source.index('inline void J3DGXCmd1f32ptr(',start)
+assert 'twv_gd_write_be32' in source[start:end] and 'J3DGDWriteXFCmdHdr' in source[start:end]
+Path(sys.argv[2]).write_text(source[start:end])
+PY
+for opt in O1 O2; do
+  ${CXX:-g++} -std=c++20 -$opt -g -Wall -Wextra -Werror -fsanitize=address,undefined -DTARGET_VITA=1 \
+    -I "$out" "$repo/tests/fast_gd_write_test.cpp" -o "$out/fast_gd_write_test_$opt"
+  "$out/fast_gd_write_test_$opt"
+done
 # The draw hand-over queue (gfx_vgl/submit_queue.hpp, --vita-gxm-submit-thread) on two real threads,
 # with and without the thread sanitizer.
 ${CXX:-g++} -std=c++20 -O1 -g -Wall -Wextra -Werror -fsanitize=address,undefined -pthread \
