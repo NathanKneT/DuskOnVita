@@ -3,6 +3,28 @@
 Dates are the days the work was checked on a PS Vita 1000. Frame rates are console measurements;
 [docs/benchmarks.csv](docs/benchmarks.csv) has the runs.
 
+## 0.9.2 (December 2026)
+
+A small version: the villages run faster, and the game says where to report a bug. No game data
+is included: you need your own dump of the GameCube disc.
+
+Speed
+- The villages run 4 to 8 % faster, with the same picture and game state. In every game tick the
+  game writes the GPU commands of each material it draws again (J3D's material "diff"), one byte
+  at a time. These writes now store each 16- or 32-bit value at once: the same bytes in the same
+  places (patch `dusklight/0081`, `--vita-fast-gd-write`, on by default). On a PS Vita 1000
+  (15 Dec), that step went from 2.7 to 1.5 ms per tick in Ordon village centre and from 2.3 to 1.3
+  in Kakariko: Ordon 14.0 to 14.6 FPS standing and 16.0 to 17.2 walking, Kakariko 17.8 to 19.1 and
+  19.2 to 20.5, each reference run twice. In verify mode the game wrote every list both ways and
+  compared them, with no difference: 430,220 lists in the two villages, and 1,783,264 over 40 area
+  changes on the route of 0.9.1's console check (Ordon, Faron Woods, the Forest Temple's door,
+  Hyrule Field, Castle Town and its sewers).
+
+Other
+- The settings page (its last section, "This page") and the start-up screens say who made the
+  port and what it is built on, give the project's address, and say how to report a bug: open an
+  issue on GitHub and attach `ux0:data/twilight-vita/runtime.jsonl`, the game's log.
+
 ## 0.9.1 (November 2026)
 
 A fix version. No game data is included: you need your own dump of the GameCube disc.

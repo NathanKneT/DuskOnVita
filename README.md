@@ -15,14 +15,18 @@ Vita side of things: a renderer that turns Aurora's GX commands into GXM (or
 [vitaGL](https://github.com/Rinnegatamante/vitaGL)), audio, input, memory, a lot of logging, and a
 small stack of patches on top of the pinned upstreams.
 
-## Where it's at (28 Nov 2026, version 0.9.1)
+## Where it's at (15 Dec 2026, version 0.9.2)
 
 - **You can install it and play, but it's not comfy yet.** On my PS Vita 1000 it boots from your
   disc image to the title screen, a new game starts, the opening in Ordon plays, and saving works.
 - **It's getting faster, but it's not there yet.** 10 to 29 FPS in the places I've measured, where
-  the original runs at 30. The villages are the slowest: Ordon 14 to 16 FPS and about 10 when you
-  stand in the middle and look across the whole village, Kakariko 18 to 19. The game keeps its
+  the original runs at 30. The villages are the slowest: Ordon 15 to 17 FPS and about 10 when you
+  stand in the middle and look across the whole village, Kakariko 19 to 20. The game keeps its
   normal speed down to 15 FPS; below that, everything slows down with it.
+- **New in 0.9.2 (15 Dec):** the villages run 4 to 8 % faster (Ordon 15 to 17 FPS, Kakariko
+  19 to 20), with the same picture and game state as before: the game's material commands are
+  written a value at a time instead of byte by byte. The settings page and the start-up screens
+  now say where to report a bug: an issue on GitHub, with the game's log attached.
 - **New in 0.9.1 (28 Nov):** the grey areas some players got after a while are fixed. The game
   leaked a few hundred of the console's kernel objects at every area change; around the 24th change
   there were none left, the shader compiler the game loads from the Vita failed, and every area
@@ -96,6 +100,10 @@ The heaviest places, console session of 13 Nov, at normal game speed, with the s
 That session ran on a build made just before this version's settings page and HUD work, with a
 prepared shader set, which a release doesn't ship (a first visit compiles its shaders). In every
 one of these places the main thread is the limit.
+
+0.9.2 (console, 15 Dec): Ordon village centre 14.6 standing / 17.2 walking, Kakariko 19.1 / 20.5,
+against 14.0 / 16.0 and 17.8 / 19.2 on the same build with the new speed-up off (each reference
+run twice).
 
 What changed on 10 Nov, all exact and on by default: the GX worker (the thread that turns the game's
 GX commands into GXM draws) no longer checks again a pipeline that didn't change, no longer receives
@@ -277,7 +285,7 @@ times the damage, no heart drops (the two halves of the HD version's Hero Mode t
 mirrored picture). Cheats: infinite hearts, arrows, bombs, rupees, lantern oil and air. Game settings go to Dusklight's `config.json`, the
 port's own to `ux0:data/twilight-vita/vita_settings.json`.
 
-## Known issues (0.9.1)
+## Known issues (0.9.2)
 
 - Slow places: Ordon village 14 to 16 FPS (about 10 in its widest view), the Palace of Twilight
   entrance and the enemy areas of Hyrule Field around 14, Kakariko 18 to 19, Snowpeak Ruins 19, the

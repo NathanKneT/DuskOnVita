@@ -6,6 +6,15 @@ and complain about the most. One rule for everything here: the game has to behav
 original. Anything that changes the picture, or how random events roll, is a setting, and the
 default stays faithful.
 
+## Done on 15 Dec 2026, version 0.9.2
+
+- The material diff (each game tick's draw step rewrites every drawn material's GPU commands)
+  stores each 16- or 32-bit value at once instead of byte by byte, the same bytes
+  (`dusklight/0081`): Ordon village centre 14.0 to 14.6 FPS standing and 16.0 to 17.2 walking,
+  Kakariko 17.8 to 19.1 and 19.2 to 20.5 on the console.
+- Who made the port, the project's address and how to report a bug, on the settings page and the
+  start-up screens.
+
 ## Done on 26-28 Nov 2026, version 0.9.1
 
 - Areas drawn plain grey after a while in one session, until the game was restarted (a player's
