@@ -65,12 +65,12 @@ void write_ppm(const char* name, const std::vector<uint32_t>& px) {
 
 void render(const char* name, const MessageText& t) {
     assert(t.message.title && *t.message.title && t.kind[0]);
-    const ui::Layout measured = ui::draw_message(nullptr, t.message);
+    const ui::Layout measured = ui::draw_message(nullptr, t.message, TWV_CREDIT_WHO("0.9.2"));
     if (!measured.fits) std::fprintf(stderr, "%s: %d lines, bottom %d\n", name, measured.lines, measured.bottom);
     assert(measured.fits);
     std::vector<uint32_t> px(std::size_t(ui::ScreenWidth) * ui::ScreenHeight, 0);
     const ui::Canvas c{px.data(), ui::ScreenWidth, ui::ScreenHeight, ui::ScreenWidth};
-    const ui::Layout drawn = ui::draw_message(&c, t.message);
+    const ui::Layout drawn = ui::draw_message(&c, t.message, TWV_CREDIT_WHO("0.9.2"));
     assert(drawn.lines == measured.lines && drawn.bottom == measured.bottom);
     std::size_t lit = 0;
     for (uint32_t p : px) {
@@ -78,12 +78,29 @@ void render(const char* name, const MessageText& t) {
         lit += p != ui::palette::Background;
     }
     assert(lit > 2000);
+    // The bug line (ui/credit.hpp) under the footer: drawn, inside the screen.
+    std::size_t bugs = 0;
+    for (int y = ui::BugsY; y < ui::BugsY + ui::font::Small.lineHeight; ++y)
+        for (int x = 0; x < ui::ScreenWidth; ++x) bugs += px[std::size_t(y) * ui::ScreenWidth + x] != ui::palette::Background;
+    assert(bugs > 300);
     write_ppm(name, px);
 }
 } // namespace
 
 int main(int argc, char** argv) {
     if (argc > 1) outDir = argv[1];
+
+    // The credit (ui/credit.hpp) on the message screens: who at the top left and the address at the
+    // top right keep 24 pixels apart even with a two-digit version; the bug line fits the width and
+    // the screen's height, under the footer.
+    {
+        namespace cr = ui::credit;
+        assert(ui::Margin + cr::line_width(ui::font::Small, "DuskOnVita 10.10.10 by NathanKneT") + 24 <=
+               ui::ScreenWidth - ui::Margin - ui::text_width(ui::font::Small, cr::Url));
+        assert(ui::Margin + ui::text_width(ui::font::Small, cr::Bugs) <= ui::ScreenWidth - ui::Margin);
+        assert(ui::BugsY > ui::ScreenHeight - 54 + ui::font::Body.lineHeight &&
+               ui::BugsY + ui::font::Small.lineHeight <= ui::ScreenHeight - 4);
+    }
 
     // Font: built at compile time; spot checks and the '?' fallback.
     static_assert(ui::Font['A' - ui::FontFirst][3] == 0x1F && ui::Font['A' - ui::FontFirst][0] == 0x0E);

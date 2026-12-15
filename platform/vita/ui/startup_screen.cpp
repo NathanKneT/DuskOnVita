@@ -11,6 +11,13 @@
 
 #include <cstdio>
 
+#if __has_include("twv_build_version.h")
+#include "twv_build_version.h"
+#endif
+#ifndef TWV_DISPLAY_VERSION
+#define TWV_DISPLAY_VERSION "?"
+#endif
+
 namespace twv::vita {
 // ui/settings_screen.cpp (graphics builds): how to open the settings page, for the bottom line.
 const char* settingsOpenHint() __attribute__((weak));
@@ -18,6 +25,7 @@ const char* settingsOpenHint() __attribute__((weak));
 namespace {
 
 constexpr uint32_t ScreenBytes = ui::ScreenWidth * ui::ScreenHeight * 4;
+constexpr const char* CreditWho = TWV_CREDIT_WHO(TWV_DISPLAY_VERSION); // ui/credit.hpp
 constexpr uint64_t RedrawUs = 100000, GraceUs = 1500000;
 
 int show(void* base) {
@@ -106,7 +114,7 @@ void startupErrorExit(const MessageText& text, int code) {
         for (;;) sceKernelDelayThread(1000000);
     }
     const ui::Canvas canvas{static_cast<uint32_t*>(base), ui::ScreenWidth, ui::ScreenHeight, ui::ScreenWidth};
-    const ui::Layout layout = ui::draw_message(&canvas, text.message);
+    const ui::Layout layout = ui::draw_message(&canvas, text.message, CreditWho);
     telemetryEvent("startup_screen_fits", layout.fits);
     telemetryEvent("startup_screen_display", show(base));
     telemetrySync();
@@ -130,7 +138,7 @@ void startupNotice(const MessageText& text, uint32_t seconds) {
         return;
     }
     const ui::Canvas canvas{static_cast<uint32_t*>(base), ui::ScreenWidth, ui::ScreenHeight, ui::ScreenWidth};
-    ui::draw_message(&canvas, text.message);
+    ui::draw_message(&canvas, text.message, CreditWho);
     telemetryEvent("startup_notice_display", show(base));
     const uint64_t shownAt = processTimeUs(), until = shownAt + uint64_t(seconds) * 1000000u;
     while ((buttons() || processTimeUs() - shownAt < GraceUs) && processTimeUs() < until) sceKernelDelayThread(16000);

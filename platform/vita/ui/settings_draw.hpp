@@ -8,6 +8,7 @@
 // What a row shows: a dot when its value is not the default, the label, "next start" or "next area"
 // when the change waits for one, and the value as a switch (Off / On), a stepped slider (sizes and
 // sensitivities), a choice with arrows on the chosen row, or a button (actions).
+#include "ui/credit.hpp"
 #include "ui/settings_page.hpp"
 #include "ui/ui_paint.hpp"
 
@@ -24,6 +25,7 @@ struct Backdrop {
 struct PageText {
     const char* build = "";      // "DuskOnVita 00.01 build 1a2b3c4d (2026-10-28)"
     const char* disc = "";       // "Disc GZ2P01 (Europe)"
+    const char* credit = twv::ui::credit::Who; // "DuskOnVita 0.9.2 by NathanKneT" (ui/credit.hpp)
     const char* opens = "";      // how the page opens, for the footer
     const char* confirm = "X";   // the confirm button's name ("X" or "O")
     const char* back = "O";
@@ -39,6 +41,11 @@ constexpr uint32_t Dim = rgb(8, 10, 14), Sidebar = rgb(13, 11, 22), Panel = rgb(
                    Rule = rgb(54, 51, 78), Button = rgb(60, 56, 96);
 constexpr unsigned SidebarAlpha = 238, PanelAlpha = 218;
 } // namespace colors
+
+// The credit block under the last section's entries (draw_page): its two Body lines and its Small
+// line, and the space kept above it and above the help.
+constexpr int CreditGap = 22;
+constexpr int CreditHeight = font::Body.lineHeight + 2 + font::Body.lineHeight + 6 + font::Small.lineHeight;
 
 // Fills a rectangle with the dimmed backdrop (nearest sample, a quarter of the brightness).
 inline void fill_backdrop(const Canvas& c, const Backdrop& b, int x, int y, int w, int h) {
@@ -243,6 +250,19 @@ inline void draw_page(const Canvas& c, const Page& page, const Backdrop& backdro
     for (int k = 0; k < count; ++k)
         draw_text(c, font::Small, ContentX + 4, HelpY + k * HelpLineHeight, page.status ? colors::Status : colors::Help,
                   help + lines[k].start, lines[k].length);
+
+    // --- under the last section's entries: who made the port and where bugs go (ui/credit.hpp) ---
+    if (current == SectionCount - 1) {
+        int y = ListTop + n * RowHeight + CreditGap;
+        if (y + CreditHeight <= HelpY - CreditGap) {
+            fill_rect(c, ContentX, y - CreditGap / 2, ContentRight - ContentX, 1, colors::Rule);
+            credit::draw_line(c, font::Body, LabelX, y, colors::Label, t.credit);
+            y += font::Body.lineHeight + 2;
+            draw_text(c, font::Body, LabelX, y, colors::Accent, credit::Url);
+            y += font::Body.lineHeight + 6;
+            draw_text(c, font::Small, LabelX, y, colors::Help, credit::Bugs);
+        }
+    }
 
     // --- the controls, the Close button, how the page opens ---
     if (t.releaseWait) {

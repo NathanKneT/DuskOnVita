@@ -27,6 +27,9 @@
 #ifndef TWV_BUILD_VERSION
 #define TWV_BUILD_VERSION "unknown build"
 #endif
+#ifndef TWV_DISPLAY_VERSION
+#define TWV_DISPLAY_VERSION "?"
+#endif
 
 // The game side (dusk/settings_bridge.cpp) is always linked: strong references (settings_screen.hpp)
 // pull it in. Weak: pieces some builds leave out; the entries they serve are then not shown.
@@ -550,6 +553,7 @@ extern "C" int twv_settings_open(void) {
     if (twv_vita_scene_snapshot) twv_vita_scene_snapshot("settings_open");
     load_values();
     s.text.build = s.build;
+    s.text.credit = TWV_CREDIT_WHO(TWV_DISPLAY_VERSION);
     s.text.disc = s.disc;
     s.text.opens = s.hint;
     s.text.confirm = confirm_on_circle() ? "O" : "X";

@@ -8,6 +8,7 @@
 #include "ui/settings_gesture.hpp"
 #include "ui/settings_page.hpp"
 
+#include <algorithm>
 #include <cassert>
 #include <cstdio>
 #include <cstdlib>
@@ -678,6 +679,56 @@ void drawing(const char* ppm) {
     }
     std::puts("settings_page_test: page drawn opaque over the dimmed game frame, plain without one");
 }
+
+// The credit (ui/credit.hpp): under the last section's entries only, above the help, inside the
+// panel even with a two-digit version.
+void credit(const char* ppm) {
+    namespace cr = twv::ui::credit;
+    static_assert(st::CreditGap > 0 && st::CreditHeight > 3 * twv::ui::font::Small.lineHeight);
+    assert(st::LabelX + cr::line_width(twv::ui::font::Body, "DuskOnVita 10.10.10 by NathanKneT") <= st::ContentRight);
+    assert(st::LabelX + twv::ui::text_width(twv::ui::font::Body, cr::Url) <= st::ContentRight);
+    assert(st::LabelX + twv::ui::text_width(twv::ui::font::Small, cr::Bugs) <= st::ContentRight);
+    std::vector<uint32_t> pixels(std::size_t(st::Width) * st::Height, 0);
+    const twv::ui::Canvas c{pixels.data(), st::Width, st::Height, st::Width};
+    st::PageText t;
+    t.credit = TWV_CREDIT_WHO("0.9.2");
+    const auto accent_in_band = [&](const st::Page& page) {
+        std::fill(pixels.begin(), pixels.end(), 0u);
+        st::draw_page(c, page, st::Backdrop{}, t);
+        int rows[st::VisibleRows];
+        const int top = st::ListTop + page.visible(rows) * st::RowHeight;
+        int n = 0;
+        for (int y = top; y < st::HelpY; ++y)
+            for (int x = st::ContentX; x < st::ContentRight; ++x)
+                n += pixels[std::size_t(y) * st::Width + x] == st::colors::Accent;
+        return n;
+    };
+    st::Page page;
+    page.open_section(st::SectionCount - 1);
+    int rows[st::VisibleRows];
+    assert(st::ListTop + page.visible(rows) * st::RowHeight + st::CreditGap + st::CreditHeight <=
+           st::HelpY - st::CreditGap);
+    assert(accent_in_band(page) > 150); // the address, in the accent colour
+    if (ppm) {
+        std::FILE* f = std::fopen(ppm, "wb");
+        assert(f);
+        std::fprintf(f, "P6\n%d %d\n255\n", st::Width, st::Height);
+        for (uint32_t p : pixels) {
+            const unsigned char rgb[3] = {static_cast<unsigned char>(p), static_cast<unsigned char>(p >> 8),
+                                          static_cast<unsigned char>(p >> 16)};
+            std::fwrite(rgb, 1, 3, f);
+        }
+        std::fclose(f);
+    }
+    for (int k = 0; k + 1 < st::SectionCount; ++k) {
+        st::Page other;
+        other.open_section(k);
+        int shown[st::VisibleRows];
+        if (other.visible(shown) == st::VisibleRows) continue; // a full list: no band left to check
+        assert(accent_in_band(other) == 0);
+    }
+    std::puts("settings_page_test: credit under the last section only, inside the panel");
+}
 } // namespace
 
 int main(int argc, char** argv) {
@@ -692,6 +743,7 @@ int main(int argc, char** argv) {
     storage();
     script();
     drawing(argc > 1 ? argv[1] : nullptr);
+    credit(argc > 2 ? argv[2] : nullptr);
     std::puts("settings_page_test: passed");
     return 0;
 }

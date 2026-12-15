@@ -4,6 +4,7 @@
 // is prepared, and plain message screens (what is missing and where it goes, the first-run screen).
 // The CPU draws them into a display buffer, so they work before GXM starts and when it cannot
 // (ui/startup_screen.cpp). SDK-free.
+#include "ui/credit.hpp"
 #include "ui/ui_paint.hpp"
 
 #include <array>
@@ -14,6 +15,8 @@ namespace twv::ui {
 
 constexpr const char* AppName = "DuskOnVita";
 constexpr int ScreenWidth = 960, ScreenHeight = 544, Margin = 56;
+// The credit's bug line, under the footer (draw_message).
+constexpr int BugsY = ScreenHeight - 54 + font::Body.lineHeight + 2;
 
 enum class Style : uint8_t { Text, Path, Note };
 struct MessageItem {
@@ -30,14 +33,16 @@ struct Layout {
     bool fits = false;
 };
 
-// Draws the whole message screen; with a null canvas only measures. `fits`: every line is on the
+// Draws the whole message screen, `who` at the top (ui/credit.hpp); with a null canvas only measures. `fits`: every line is on the
 // screen above the footer. A path sits in a box of its own, a note is smaller and dimmer.
-inline Layout draw_message(const Canvas* c, const Message& m) {
+inline Layout draw_message(const Canvas* c, const Message& m, const char* who = credit::Who) {
     constexpr int FooterY = ScreenHeight - 54, TextWidth = ScreenWidth - 2 * Margin, PathPad = 14;
     Layout out;
     if (c) {
         fill_rect(*c, 0, 0, c->width, c->height, palette::Background);
-        draw_text(*c, font::Small, Margin, 30, palette::Name, AppName);
+        // Who made the port at the top left, its address at the top right (ui/credit.hpp).
+        credit::draw_line(*c, font::Small, Margin, 30, palette::Name, who);
+        draw_text_right(*c, font::Small, ScreenWidth - Margin, 30, palette::Name, credit::Url);
     }
     int y = 60;
     TextLine lines[12];
@@ -75,6 +80,8 @@ inline Layout draw_message(const Canvas* c, const Message& m) {
         fill_rect(*c, Margin, FooterY - 12, TextWidth, 1, palette::Rule);
         draw_text(*c, font::Body, Margin, FooterY, palette::Note, m.footer);
     }
+    // Where bugs go, under the footer.
+    if (c) draw_text(*c, font::Small, Margin, BugsY, palette::Name, credit::Bugs);
     return out;
 }
 
