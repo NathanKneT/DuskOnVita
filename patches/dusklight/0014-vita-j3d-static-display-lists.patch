@@ -194,7 +194,7 @@ backend's mode off, GXCallDisplayListStatic is GXCallDisplayList.
  }
  
  }  // namespace
-@@ -148,6 +158,9 @@ void J3DShapeDraw::addTexMtxIndexInDL(u32 stride, u32 attrOffs, u32 valueBase) {
+@@ -102,6 +112,9 @@ void J3DShapeDraw::addTexMtxIndexInDL(u32 stride, u32 attrOffs, u32 valueBase) {
      mDisplayListSize = realSize;
      mDisplayList = newDLStart;
      DCStoreRange(newDLStart, mDisplayListSize);
@@ -202,8 +202,8 @@ backend's mode off, GXCallDisplayListStatic is GXCallDisplayList.
 +    GXInvalidateDisplayListStatic(newDLStart);
 +#endif
  }
- #endif
- 
+ #else
+ void J3DShapeDraw::addTexMtxIndexInDL(u32 stride, u32 attrOffs, u32 valueBase) {
 @@ -173,7 +186,11 @@ J3DShapeDraw::J3DShapeDraw(
  
  void J3DShapeDraw::draw() const {
