@@ -84,6 +84,9 @@ constexpr const char* FastActorModeNames[] = {"off", "on", "verify"};
 //    time, and the samples for the console are rounded eight at a time. Verify makes one 80-sample subframe
 //    in sixteen both ways from the same state, and compares the samples and the state left. On also lets
 //    the game's thread take the sound lock first (dusklight 0100, audio/audio_out.hpp).
+//  unpack (dusklight 0103, runtime/fast_unpack.hpp): while a place loads, a compressed file is read from the
+//    disc in pieces of 128 KiB instead of 16 and unpacked by copies of eight and sixteen bytes instead of one.
+//    Verify runs the game's loop, then this one on the same file, and compares.
 enum FastActorSwitch : int { FastObstacle = 0, FastSearch = 1, FastBgList = 2, FastFlowBind = 3,
                              FastMtx = 4, FastSearchIndex = 5, FastHair = 6, FastRnd = 7, FastEnvelopes = 8,
                              FastPad = 9, FastPadEvents = 10, FastGdWrite = 11,
@@ -91,6 +94,7 @@ enum FastActorSwitch : int { FastObstacle = 0, FastSearch = 1, FastBgList = 2, F
                              FastAnimKeys = 15, FastHiddenShadow = 16, FastBgBoxes = 17,
                              FastBgPrisms = 18, FastHiddenWeights = 19, FastHiddenLines = 20,
                              FastJoints = 21, FastCrowd = 22, FastSoundMix = 23,
+                             FastUnpack = 24,
                              FastActorSwitchCount };
 constexpr const char* FastActorSwitchNames[FastActorSwitchCount] = {"obstacle", "search", "bg-list",
                                                                     "flow-bind", "mtx", "search-index",
@@ -100,7 +104,7 @@ constexpr const char* FastActorSwitchNames[FastActorSwitchCount] = {"obstacle", 
                                                                     "anim-keys", "hidden-shadow", "bg-boxes",
                                                                     "bg-prisms", "hidden-weights",
                                                                     "hidden-lines", "joints", "crowd",
-                                                                    "sound-mix"};
+                                                                    "sound-mix", "unpack"};
 // The switches of this version that wait for a console session, for --vita-fast-new (main_vita.cpp).
 constexpr bool fastActorIsNew(int which) { return which >= FastGdBlocks; }
 

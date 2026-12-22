@@ -218,6 +218,9 @@ set_property(SOURCE "${DUSK_ROOT}/libs/JSystem/src/J3DGraphAnimator/J3DJoint.cpp
 set_property(SOURCE "${DUSK_ROOT}/libs/JSystem/src/J3DGraphBase/J3DMatBlock.cpp"
                     "${DUSK_ROOT}/libs/JSystem/src/J3DGraphBase/J3DShapeMtx.cpp" APPEND PROPERTY
     INCLUDE_DIRECTORIES "${CMAKE_SOURCE_DIR}/platform/vita")
+# patches/dusklight/0103: JKRDvdRipper.cpp includes the faster unpacking (runtime/fast_unpack.hpp).
+set_property(SOURCE "${DUSK_ROOT}/libs/JSystem/src/JKernel/JKRDvdRipper.cpp" APPEND PROPERTY
+    INCLUDE_DIRECTORIES "${CMAKE_SOURCE_DIR}/platform/vita")
 # J3D probe build (measurement only, patches/dusklight/0036): repeats one joint-calc step per profile
 # window on sampled frames, so the console splits the calc's cost. Never in a play or release build.
 option(TWV_VITA_J3D_PROBE "Repeat one J3D joint-calc step per profile window (measurement build)" OFF)

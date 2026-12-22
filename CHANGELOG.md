@@ -29,6 +29,11 @@ First visits
   places, 239 instead of 366. Off until it is measured on the console too.
 - One vertex shader can serve any number of lights, instead of one shader per number
   (`--vita-gxm-light-loop`). With the change above, 212 shaders over the same tour instead of 239. Off as well.
+Loading
+- An area change is mostly a wait for the disc image, which was read 1 KiB at a time whatever the game
+  asked. It can be read as the game asks for it (`--vita-disc-reads=direct`, patch `aurora/0038`), and the
+  game's compressed files unpacked by larger copies (`--vita-fast-unpack=on`, patch `dusklight/0103`), with
+  the same bytes. Both off until they are measured on the console.
 
 Fixed
 - The fights in Hyrule Field stopped for 0.2 to 0.7 seconds again and again: at every step the game

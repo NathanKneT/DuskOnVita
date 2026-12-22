@@ -40,8 +40,10 @@ target_compile_options(twv_platform_headers INTERFACE -fsigned-char)
 
 # --- nod (disc reader) ---
 # disc_image.hpp: ISO, CISO and GCZ (inflated with miniz); disc_locate.cpp: the start-up disc
-# search and probe main_vita.cpp calls (disc/disc_report.h, plain C types).
-add_library(twv_nod STATIC platform/vita/disc/gcm_nod.cpp platform/vita/disc/disc_locate.cpp)
+# search and probe main_vita.cpp calls (disc/disc_report.h, plain C types); disc_file.cpp: the image
+# read without the C library's stdio (--vita-disc-reads=direct).
+add_library(twv_nod STATIC platform/vita/disc/gcm_nod.cpp platform/vita/disc/disc_locate.cpp
+        platform/vita/disc/disc_file.cpp)
 target_include_directories(twv_nod PUBLIC "${TWV_NOD_INCLUDE}" PRIVATE "${CMAKE_SOURCE_DIR}/platform/vita")
 target_link_libraries(twv_nod PRIVATE twv_miniz)
 

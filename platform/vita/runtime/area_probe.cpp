@@ -2,13 +2,20 @@
 // original game's int-enum ABI; game thread only, at each frame end (aurora/aurora_vita.cpp), in
 // every build. Reads the place the game started from; changes nothing.
 #include "d/d_com_inf_game.h"
+#include "f_pc/f_pc_create_tag.h"
+#include "../disc/disc_file.hpp"
+#include "loading_watch.hpp"
 #include "telemetry.hpp"
+#include <chrono>
 #include <cstdio>
 #include <cstring>
 
 // gfx_vgl/textures.cpp: the memory receipts at the next frame end, and the textures no frame drew
 // since let go a few frames later (absent in a build without that renderer).
 extern "C" void twv_vgl_area_changed(void) __attribute__((weak));
+extern "C" void twv_vgl_area_opened(void) __attribute__((weak)); // that area is there
+// gfx_vgl/shader_preparation.cpp: the shaders compiled or loaded so far, and the microseconds they took.
+extern "C" void twv_vgl_shaders_made(uint32_t* count, uint32_t* microseconds) __attribute__((weak));
 // patches/dusklight/0079 (src/dusk/stubs.cpp): the live entries of Dusklight's OSMutex, OSCond and
 // OSMessageQueue side tables, each a host object with a kernel semaphore.
 extern "C" void OSCountSyncObjects(unsigned* mutexes, unsigned* conds, unsigned* queues);
@@ -20,6 +27,9 @@ extern "C" void OSTakeSyncForgetStats(unsigned* values, unsigned count);
 // patches/dusklight/0080 (src/dusk/OSThread.cpp): the same for the thread tables, a condition
 // variable per thread queue and the native data per thread (counted, not cleaned).
 extern "C" void OSCountThreadObjects(unsigned* queues, unsigned* threads);
+// patches/dusklight/0103 (JKRDvdRipper.cpp): the compressed files unpacked since the last call: files, bytes read,
+// bytes written, microseconds in all, and of these the wait for the disc.
+extern "C" void twv_unpack_take(unsigned* values);
 // runtime/system_probe.cpp (SDK side): one kernel semaphore made and deleted.
 extern "C" int twv_vita_semaphore_probe(int* deleteResult);
 // gfx_gxm/gxm_backend.cpp: told when the probe could not make one, so that a real shader compiler
@@ -58,6 +68,57 @@ void os_sync_receipts(const char* tag) {
         if (created < 0 && twv_gxm_semaphore_probe_failed) twv_gxm_semaphore_probe_failed(created);
     }
 }
+
+// How long a place takes to load, and what was read, unpacked and compiled meanwhile (area_ready): from the area
+// change to the first frame end with its own Link (link_ms) and nothing left to create (ms, frames; pending: what
+// still was, past the watch's patience). A place without Link has no such row.
+struct Loading {
+    twv::vita::LoadingWatch watch;
+    bool first = true;
+    long long linkMs = 0;
+    uint32_t shaders = 0, shaderUs = 0; // at the area change
+    std::chrono::steady_clock::time_point start;
+
+    long long ms() const {
+        return std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - start).count();
+    }
+    void begin(unsigned now) {
+        watch.begin(now), start = std::chrono::steady_clock::now();
+        if (twv_vgl_shaders_made) twv_vgl_shaders_made(&shaders, &shaderUs);
+        TwvDiscReads reads{};
+        twv_disc_reads_take(&reads);
+        unsigned unpacked[5];
+        twv_unpack_take(unpacked);
+        if (!first) return;
+        first = false; // what the start-up read, up to the first place
+        char text[112];
+        std::snprintf(text, sizeof text, "direct=%u reads=%u read_kib=%llu read_ms=%llu longest_ms=%u",
+                      twv_disc_streams_opened() ? 1u : 0u, reads.calls, reads.bytes >> 10, reads.micros / 1000,
+                      reads.longest_us / 1000);
+        twv::vita::telemetryText("start_reads", text);
+    }
+    void step(unsigned now) {
+        const int pending = g_fpcCtTg_Queue.mSize;
+        const bool had = watch.link_here(), there = watch.step(now, dComIfGp_getPlayer(0) != nullptr, pending);
+        if (!had && watch.link_here()) linkMs = ms();
+        if (!there) return;
+        if (twv_vgl_area_opened) twv_vgl_area_opened();
+        TwvDiscReads reads{};
+        twv_disc_reads_take(&reads);
+        unsigned unpacked[5];
+        twv_unpack_take(unpacked);
+        uint32_t made = shaders, madeUs = shaderUs;
+        if (twv_vgl_shaders_made) twv_vgl_shaders_made(&made, &madeUs);
+        char text[256];
+        std::snprintf(text, sizeof text,
+                      "ms=%lld link_ms=%lld frames=%u pending=%d reads=%u read_kib=%llu read_ms=%llu longest_ms=%u "
+                      "files=%u packed_kib=%u unpacked_kib=%u unpack_ms=%u unpack_read_ms=%u shaders=%u shader_ms=%u",
+                      ms(), linkMs, watch.frames(now), pending, reads.calls, reads.bytes >> 10, reads.micros / 1000,
+                      reads.longest_us / 1000, unpacked[0], unpacked[1] >> 10, unpacked[2] >> 10, unpacked[3] / 1000,
+                      unpacked[4] / 1000, unsigned(made - shaders), unsigned(madeUs - shaderUs) / 1000);
+        twv::vita::telemetryText("area_ready", text);
+    }
+} loading;
 }
 
 // A new place the game started from (stage, room, spawn point, layer) is an area change: one
@@ -72,6 +133,7 @@ extern "C" void twv_vita_area_probe(unsigned frame) {
         settleFrame = 0;
         os_sync_receipts("settled");
     }
+    loading.step(frame);
     const char* stage = dComIfGp_getStartStageName();
     if (!stage || !stage[0]) return; // before the first stage is chosen
     const int room = dComIfGp_getStartStageRoomNo(), point = dComIfGp_getStartStagePoint(),
@@ -86,5 +148,6 @@ extern "C" void twv_vita_area_probe(unsigned frame) {
     twv::vita::telemetryText("area_change", text);
     os_sync_receipts("change");
     settleFrame = frame + 300;
+    loading.begin(frame);
     if (twv_vgl_area_changed) twv_vgl_area_changed();
 }

@@ -335,9 +335,22 @@ ${CXX:-g++} -std=c++20 -O1 -g -Wall -Wextra -fsanitize=address,undefined \
   "$repo/tests/gcm_nod_test.cpp" "$repo/platform/vita/disc/gcm_nod.cpp" "$out/miniz.o" -o "$out/gcm_nod_test"
 "$out/gcm_nod_test"
 ${CXX:-g++} -std=c++20 -O1 -g -Wall -Wextra -Werror -fsanitize=address,undefined \
-  -I "$repo/platform/vita" -isystem "$work/deps/miniz" \
-  "$repo/tests/disc_image_test.cpp" "$repo/platform/vita/disc/disc_locate.cpp" "$out/miniz.o" -o "$out/disc_image_test"
+  -isystem "$work/deps/nodheaders/nod-ffi/include" -I "$repo/platform/vita" -isystem "$work/deps/miniz" \
+  "$repo/tests/disc_image_test.cpp" "$repo/platform/vita/disc/disc_locate.cpp" "$repo/platform/vita/disc/disc_file.cpp" \
+  "$out/miniz.o" -o "$out/disc_image_test"
 "$out/disc_image_test"
+# The image read without the C library's stdio, alone and through the nod API; and the game's compressed files
+# unpacked by runs (on the console with NEON, here also through the stand-in), against what the streams say.
+${CXX:-g++} -std=c++20 -O1 -g -Wall -Wextra -Werror -fsanitize=address,undefined \
+  -isystem "$work/deps/nodheaders/nod-ffi/include" -I "$repo/platform/vita" -isystem "$work/deps/miniz" \
+  "$repo/tests/disc_file_test.cpp" "$repo/platform/vita/disc/disc_file.cpp" "$repo/platform/vita/disc/gcm_nod.cpp" \
+  "$out/miniz.o" -o "$out/disc_file_test"
+"$out/disc_file_test"
+for neon in "" "-D__ARM_NEON -I $repo/tests/fake_neon"; do
+  ${CXX:-g++} -std=c++20 -O1 -g -Wall -Wextra -Werror -fsanitize=address,undefined $neon \
+    -I "$repo/platform/vita" "$repo/tests/fast_unpack_test.cpp" -o "$out/fast_unpack_test"
+  "$out/fast_unpack_test"
+done
 # Language and confirm button (runtime/player_settings.hpp), with the input script's CROSS/CIRCLE.
 ${CXX:-g++} -std=c++20 -O1 -g -Wall -Wextra -Werror -fsanitize=address,undefined \
   -I "$repo/platform/vita" "$repo/tests/player_settings_test.cpp" -o "$out/player_settings_test"

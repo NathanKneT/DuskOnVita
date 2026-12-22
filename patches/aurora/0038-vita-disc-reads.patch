@@ -1,0 +1,55 @@
+Vita: --vita-disc-reads=stdio|direct (platform/vita/disc/disc_file.cpp). The disc image is a file on the card,
+and SDL opens it with the C library's stdio, whose buffer is 1 KiB: a read of 16 KiB becomes sixteen system
+calls, each with a copy. direct: a read of the game is one read of the file, straight into the game's memory
+(for a compressed image, one per block). stdio (the default) is SDL's stream, as before.
+
+--- a/lib/dolphin/dvd/dvd.cpp
++++ b/lib/dolphin/dvd/dvd.cpp
+@@ -645,6 +645,12 @@
+ 
+ } // namespace
+ 
++#if defined(__vita__)
++// Vita (platform/vita/disc/disc_file.cpp), --vita-disc-reads=direct: the image over the system's own calls. SDL's
++// stream reads through the C library, 1 KiB at a time. False with the option off, or when the file does not open.
++extern "C" bool twv_disc_stream_open(const char* path, NodDiscStream* out);
++#endif
++
+ extern "C" {
+ 
+ bool aurora_dvd_open(const char* disc_path) {
+@@ -655,17 +661,24 @@
+   s_worker.stop();
+   clearState();
+ 
+-  SDL_IOStream* io = SDL_IOFromFile(disc_path, "rb");
+-  if (io == nullptr) {
+-    return false;
++  NodDiscStream stream{};
++#if defined(__vita__)
++  const bool direct = twv_disc_stream_open(disc_path, &stream);
++#else
++  constexpr bool direct = false;
++#endif
++  if (!direct) {
++    SDL_IOStream* io = SDL_IOFromFile(disc_path, "rb");
++    if (io == nullptr) {
++      return false;
++    }
++    stream = {
++        .user_data = io,
++        .read_at = sdlStreamReadAt,
++        .stream_len = sdlStreamLen,
++        .close = sdlStreamClose,
++    };
+   }
+-
+-  const NodDiscStream stream{
+-      .user_data = io,
+-      .read_at = sdlStreamReadAt,
+-      .stream_len = sdlStreamLen,
+-      .close = sdlStreamClose,
+-  };
+   const NodDiscOptions options{
+       .preloader_threads = 1,
+   };

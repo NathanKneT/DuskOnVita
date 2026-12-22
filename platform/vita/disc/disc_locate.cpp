@@ -2,9 +2,11 @@
 // each candidate (through disc_image.hpp, so CISO and GCZ show their logical disc header), and the
 // read-speed test. Host-tested (tests/disc_image_test.cpp) with synthetic images in a temp folder.
 #include "disc/disc_report.h"
+#include "disc/disc_file.hpp"
 #include "disc/disc_image.hpp"
 
 #include <miniz.h>
+#include <nod.h>
 
 #include <dirent.h>
 #include <sys/stat.h>
@@ -248,11 +250,16 @@ int twv_disc_read_test(const char* path, unsigned mib, unsigned chunk_bytes, Twv
     *out = TwvDiscReadTest{};
     struct stat info{};
     if (!path || stat(path, &info) != 0 || chunk_bytes == 0) return 0;
-    FILE* file = std::fopen(path, "rb");
-    if (!file) return 0;
+    // As the game will read it (--vita-disc-reads).
+    NodDiscStream stream{};
+    const bool direct = twv_disc_stream_open(path, &stream);
+    FILE* file = direct ? nullptr : std::fopen(path, "rb");
+    if (!direct && !file) return 0;
     twv::disc::Image image;
     std::string error;
-    int ok = image.open({file, file_read_at, uint64_t(info.st_size)}, inflate_block, error) ? 1 : 0;
+    const twv::disc::Source source = direct ? twv::disc::Source{stream.user_data, stream.read_at, uint64_t(info.st_size)}
+                                            : twv::disc::Source{file, file_read_at, uint64_t(info.st_size)};
+    int ok = image.open(source, inflate_block, error) ? 1 : 0;
     std::vector<uint8_t> buffer(chunk_bytes);
     const uint64_t want = std::min<uint64_t>(uint64_t(mib) << 20, image.size());
     const auto start = std::chrono::steady_clock::now();
@@ -263,7 +270,8 @@ int twv_disc_read_test(const char* path, unsigned mib, unsigned chunk_bytes, Twv
         else done += uint64_t(n);
     }
     const auto micros = std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::steady_clock::now() - start);
-    std::fclose(file);
+    if (direct) stream.close(stream.user_data);
+    else std::fclose(file);
     out->bytes = done;
     out->micros = (unsigned long long)micros.count();
     out->blocks_inflated = image.blocks_inflated();

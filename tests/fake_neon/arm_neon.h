@@ -39,6 +39,8 @@ inline float32x4_t vsetq_lane_f32(float x, float32x4_t v, int lane) {v[lane] = x
 inline float32x4_t vsubq_f32(float32x4_t a, float32x4_t b) {return a - b;}
 inline uint8x16_t vld1q_u8(const std::uint8_t* p) {uint8x16_t v; std::memcpy(&v, p, 16); return v;}
 inline void vst1q_u8(std::uint8_t* p, uint8x16_t v) {std::memcpy(p, &v, 16);}
+inline uint8x8_t vld1_u8(const std::uint8_t* p) {uint8x8_t v; std::memcpy(&v, p, 8); return v;}
+inline void vst1_u8(std::uint8_t* p, uint8x8_t v) {std::memcpy(p, &v, 8);}
 inline uint8x16_t vreinterpretq_u8_u32(uint32x4_t v) {uint8x16_t r; std::memcpy(&r, &v, 16); return r;}
 inline uint32x4_t vdupq_n_u32(std::uint32_t x) {return uint32x4_t{x, x, x, x};}
 inline uint32x4_t vsetq_lane_u32(std::uint32_t x, uint32x4_t v, int lane) {v[lane] = x; return v;}

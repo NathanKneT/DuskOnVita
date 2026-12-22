@@ -5,6 +5,7 @@
 //
 //   tools/host_tests.sh   (builds with the host compiler and miniz, then runs)
 #include "disc/disc_image.hpp"
+#include "disc/disc_file.hpp"
 #include "disc/disc_report.h"
 
 #include <miniz.h>
@@ -304,6 +305,11 @@ int main() {
     // Read test through the container.
     TwvDiscReadTest t{};
     CHECK(twv_disc_read_test(r.path, 1, 32 << 10, &t) == 1 && t.bytes == (1u << 20) && t.blocks_inflated == 64);
+    CHECK(twv_disc_streams_opened() == 0);
+    twv_vita_disc_reads_select(1); // --vita-disc-reads=direct: the same, through that reader
+    CHECK(twv_disc_read_test(r.path, 1, 32 << 10, &t) == 1 && t.bytes == (1u << 20) && t.blocks_inflated == 64);
+    CHECK(twv_disc_streams_opened() == 1);
+    twv_vita_disc_reads_select(0);
     // Logical bytes through the container (the start-up check of the chosen image's file table).
     {
         const std::vector<uint8_t> plain = make_disc("GZ2J01", 1u << 20);

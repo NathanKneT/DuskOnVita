@@ -311,6 +311,11 @@ Spanish). The confirm button follows `--vita-confirm=`, then `vita.confirmButton
 Enter button: with Circle, A is on Circle and B on Cross, and the PlayStation prompts follow. A
 language from the console is passed as a `--cvar` and never written to `config.json`.
 
+While a place loads, the game's thread draws at 30 frames per second and waits for the loading thread,
+which reads the place's files and unpacks them. Aurora reads the image through SDL and the C library's
+stdio, 1 KiB at a time; with `--vita-disc-reads=direct` `disc/disc_file.cpp` reads it with the system's own
+calls instead. `--vita-fast-unpack` replaces the unpacking loop (`runtime/fast_unpack.hpp`).
+
 ## Settings page
 
 Two fingers held still on the rear touch pad for a second, or three fingers on the screen, open it

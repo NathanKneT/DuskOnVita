@@ -20,6 +20,7 @@
 #include "audio/audio_out.hpp"
 #include "runtime/fast_painter.hpp"
 #include "runtime/player_settings.hpp"
+#include "disc/disc_file.hpp"
 #include "disc/disc_report.h"
 
 #include <psp2/io/dirent.h>
@@ -701,6 +702,9 @@ int main(int, char**) {
     // --vita-shader-cache=off (test only, gfx_gxm/gxm_backend.cpp): compiled shaders are neither read
     // from the memory card nor written to it: every place is a first visit. GXM only.
     int shaderCache = -1;
+    // --vita-disc-reads=stdio|direct (disc/disc_file.hpp): the game's reads of the disc image through SDL and the
+    // C library, 1 KiB at a time, or each one read of the file.
+    int discReadsChoice = -1;
     // --vita-os-forget=on|count|off (test only, patches/dusklight/0079): how Dusklight's OS side
     // tables release the entries of dead guest objects. on (the default) erases them; count finds and
     // counts them but erases nothing (the tables grow as before 0079); off does nothing. Settles on
@@ -872,6 +876,13 @@ int main(int, char**) {
                     argsExit();
                 }
                 osForgetMode = mode;
+                continue;
+            }
+            if (const int choice = wordOption(token, "--vita-disc-reads=", "stdio", "direct", discReadsChoice)) {
+                if (choice < 0) {
+                    argsError("--vita-disc-reads needs stdio or direct, once");
+                    argsExit();
+                }
                 continue;
             }
             if (std::strncmp(token, "--vita-disc-read-test=", 22) == 0) {
@@ -1132,6 +1143,8 @@ int main(int, char**) {
                       systemEnter == SysEnterCircle ? ", console circle" : ", console cross") : "");
         telemetryText("confirm_button", text);
     }
+    twv_vita_disc_reads_select(discReadsChoice == 1);
+    if (discReadsChoice >= 0) twv::vita::telemetryText("disc_reads_mode", discReadsChoice ? "direct" : "stdio");
     if (discReadTestMib) {
         // Two passes over the same bytes: 1 MiB requests (whole files) and 32 KiB (small reads).
         static const unsigned chunks[] = {1u << 20, 32u << 10};

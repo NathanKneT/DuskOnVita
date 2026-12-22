@@ -74,6 +74,7 @@ struct EntryState {
     int compilerFail = -1;
     int compilerHeap = -1; // twv_gxm_shader_compiler_heap_select's argument, -1 when not called
     int compilerMemory = -1, shaderCache = -1; // the same for ..._memory_select and twv_gxm_shader_cache_select
+    int discReads = -1;                        // and for twv_vita_disc_reads_select
     int osForget = -1;     // OSSetSyncForgetMode's argument, -1 when not called
     // settingsConfigure (ui/settings_screen.cpp): what the settings page is given.
     bool configured = false;
@@ -380,6 +381,7 @@ extern "C" long long twv_disc_read(const char* path, unsigned long long offset, 
 extern "C" const char* twv_disc_status_name(int status) { return status == TWV_DISC_OK ? "ok" : "problem"; }
 extern "C" const char* twv_disc_card_folder(char region) { return region == 'P' ? "EUR" : "USA"; }
 extern "C" int twv_disc_read_test(const char*, unsigned, unsigned, TwvDiscReadTest* out) { *out = {}; return 0; }
+extern "C" void twv_vita_disc_reads_select(int direct) { state.discReads = direct; } // disc/disc_file.cpp
 extern "C" int twv_vita_system_params(int* language, int* enter, int* init) {
     *language = systemLanguage; *enter = systemEnter; *init = 0; return systemLanguage >= 0;
 }
@@ -497,7 +499,7 @@ int main() {
                                                  twv::vita::FastPainterPlay[option]));
             painters += isNew;
         }
-        assert(actors == 12 && painters == 6);
+        assert(actors == 13 && painters == 6);
     }
     fixedTicks = -1;
     for (const char* bad : {"--vita-fast-new", "--vita-fast-new=", "--vita-fast-new=ON", "--vita-fast-new=1",
@@ -581,6 +583,14 @@ int main() {
         checkRejected(run(bad));
         assert(state.compilerMemory == -1 && state.shaderCache == -1);
     }
+    // The disc image through SDL unless asked otherwise.
+    assert(run(nullptr) == 7 && state.discReads == 0 && !state.text.count("disc_reads_mode"));
+    assert(run("--vita-disc-reads=direct") == 7 && state.discReads == 1 && state.text.at("disc_reads_mode") == "direct" &&
+           state.text.at("play_profile") == "on");
+    assert(run("--vita-disc-reads=stdio") == 7 && state.discReads == 0 && state.text.at("disc_reads_mode") == "stdio");
+    for (const char* bad : {"--vita-disc-reads", "--vita-disc-reads=", "--vita-disc-reads=on",
+                            "--vita-disc-reads=direct --vita-disc-reads=direct"})
+        checkRejected(run(bad));
     // --vita-os-forget keeps the play profile too, alone and beside another test switch; not typed,
     // Dusklight keeps its default (on) and no receipt is written.
     fixedTicks = -1;

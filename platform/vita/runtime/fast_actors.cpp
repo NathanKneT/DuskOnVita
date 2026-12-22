@@ -1,6 +1,6 @@
 // --vita-fast-<name> (fast_actors.hpp). The selection happens before game_main, and every count comes from
-// the game thread, but for sound-mix: the sound thread alone counts it, and leaves its totals to the
-// game thread's window (twv_vita_fast_actor_publish).
+// the game thread, but for sound-mix, counted by the sound thread alone, and unpack, by one loading thread
+// at a time: these leave their totals to the game thread's window (twv_vita_fast_actor_publish).
 #include "runtime/fast_actors.hpp"
 #include "runtime/telemetry.hpp"
 #include <cstdio>
@@ -76,7 +76,8 @@ extern "C" void twv_vita_fast_actor_count(int which, int fast, int mismatch) {
     s.fast += fast != 0;
     s.walks += fast == 2;
     // Seconds apart at dozens to hundreds of uses per tick; anim-keys counts every animated joint.
-    bool now = which != twv::vita::FastSoundMix && (s.calls & (which == twv::vita::FastAnimKeys ? 0x7FFFFu : 8191u)) == 0;
+    bool now = which != twv::vita::FastSoundMix && which != twv::vita::FastUnpack &&
+               (s.calls & (which == twv::vita::FastAnimKeys ? 0x7FFFFu : 8191u)) == 0;
     if (mismatch >= 0) {
         ++s.verified;
         if (mismatch) {

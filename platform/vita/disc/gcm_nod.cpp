@@ -26,12 +26,14 @@
 // thread-safe.
 #include <nod.h>
 
+#include "disc/disc_file.hpp"
 #include "disc/disc_image.hpp"
 
 #include <miniz.h>
 
 #include <algorithm>
 #include <array>
+#include <chrono>
 #include <cstdint>
 #include <cstring>
 #include <memory>
@@ -49,6 +51,10 @@ constexpr std::size_t kApploaderHeader = 0x20; // date[16], entry, size, trailer
 constexpr std::size_t kDolHeader = 0x100;
 constexpr std::size_t kFstNode = 12;
 constexpr std::uint32_t kHandleMagic = 0x4e4f4448; // 'NODH'
+
+// What nod_read did since twv_disc_reads_take: the game's reads, on Aurora's disc thread; taken on the game's.
+std::mutex sReadsLock;
+TwvDiscReads sReads{};
 
 thread_local std::string tLastError;
 thread_local bool tHasError = false;
@@ -334,6 +340,12 @@ NodResult nod_partition_open_file(NodHandle* partition, uint32_t fst_index, NodH
   return NOD_RESULT_OK;
 }
 
+void twv_disc_reads_take(TwvDiscReads* out) {
+  std::lock_guard guard{sReadsLock};
+  *out = sReads;
+  sReads = {};
+}
+
 void nod_free(NodHandle* handle) {
   if (handle != nullptr && handle->magic == kHandleMagic) {
     handle->magic = 0;
@@ -354,7 +366,17 @@ int64_t nod_read(NodHandle* handle, uint8_t* buf, size_t len) {
     return 0;
   }
   const std::size_t want = static_cast<std::size_t>(std::min<std::uint64_t>(len, handle->length - handle->pos));
+  const auto start = std::chrono::steady_clock::now();
   const std::int64_t n = handle->image->read_at(handle->base + handle->pos, buf, want);
+  const auto us = static_cast<unsigned>(
+      std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::steady_clock::now() - start).count());
+  {
+    std::lock_guard guard{sReadsLock};
+    ++sReads.calls;
+    sReads.micros += us;
+    sReads.longest_us = std::max(sReads.longest_us, us);
+    sReads.bytes += n > 0 ? static_cast<unsigned long long>(n) : 0;
+  }
   if (n < 0) {
     fail(NOD_RESULT_ERR_IO, "Failed to read from the disc stream");
     return -1;

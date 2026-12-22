@@ -1,0 +1,163 @@
+Vita: --vita-fast-unpack=off|on|verify (platform/vita/runtime/fast_unpack.hpp, switch 24). While a place loads,
+the game's thread draws at 30 frames per second and waits for the thread that reads and unpacks its files. The
+unpacking loop writes one byte at a time with its counters in memory, between reads of 16 KiB. On, it reads up to
+128 KiB at a time and copies eight or sixteen bytes at once: the same bytes; a file it cannot unpack (damaged, or
+not whole) is left to the game's loop. Verify runs that loop, then the other on the same file, and compares. In every
+mode the files unpacked, their sizes and the time are counted for the receipts at an area change.
+
+--- a/libs/JSystem/src/JKernel/JKRDvdRipper.cpp
++++ b/libs/JSystem/src/JKernel/JKRDvdRipper.cpp
+@@ -15,6 +15,14 @@
+ 
+ #include "JSystem/JKernel/JKRExpHeap.h"
+ 
++#if TARGET_VITA
++#include <atomic>
++#include <chrono>
++#include <cstdlib>
++#include <malloc.h>
++#include "runtime/fast_unpack.hpp"
++#endif
++
+ static int JKRDecompressFromDVD(JKRDvdFile*, void*, u32, u32, u32, u32, u32*);
+ static int decompSZS_subroutine(u8*, u8*);
+ static u8* firstSrcData();
+@@ -274,6 +282,70 @@ static u32* tsPtr;
+ 
+ static u32 tsArea;
+ 
++#if TARGET_VITA
++// Vita (patches/dusklight/0103): --vita-fast-unpack=off|on|verify (platform/vita/runtime/fast_unpack.hpp,
++// switch 24). A compressed file is read in pieces of 128 KiB instead of 16 and unpacked by copies of
++// eight and sixteen bytes instead of one: the same bytes. Verify runs the loop below for the game,
++// then the other on the same file into a buffer of its own, and compares.
++extern "C" int twv_vita_fast_actor_mode(int which);
++extern "C" void twv_vita_fast_actor_count(int which, int fast, int mismatch);
++
++// For the receipts at an area change (platform/vita/runtime/area_probe.cpp), whatever the switch:
++// files, bytes read, bytes written, microseconds in all, and of these waiting for the disc.
++static std::atomic<unsigned> unpackTotals[5];
++extern "C" void twv_unpack_take(unsigned* values) {
++    for (int i = 0; i < 5; i++) {
++        values[i] = unpackTotals[i].exchange(0);
++    }
++}
++
++static unsigned microsSince(std::chrono::steady_clock::time_point start) {
++    return std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::steady_clock::now() - start).count();
++}
++#endif
++
++// The read of both loops, once.
++static s32 readSrcData(JKRDvdFile* file, u8* to, u32 length, u32 offset) {
++#if TARGET_VITA
++    const auto start = std::chrono::steady_clock::now();
++    const s32 result = DVDReadPrio(file->getFileInfo(), to, length, offset, 2);
++    unpackTotals[4] += microsSince(start);
++    if (result > 0) {
++        unpackTotals[1] += result;
++    }
++    return result;
++#else
++    return DVDReadPrio(file->getFileInfo(), to, length, offset, 2);
++#endif
++}
++
++#if TARGET_VITA
++// The whole stream at `from` in the file, `bytes` long, to dst. Called with decompMutex held: one buffer
++// is enough, made at the first use and kept. 0, -1 when a read gave up, as decompSZS_subroutine, or 1: left to it.
++static int unpackFast(JKRDvdFile* file, u8* dst, u32 bytes, u32 most, u32 from, u32* written) {
++    static u8* room = (u8*)memalign(64, twv::unpack::RoomBytes);
++    if (room == NULL) {
++        return 1;
++    }
++    bool cut = false; // less came than was asked, but for the rounding to 32: an error of the card
++    const s64 n = twv::unpack::file(room, bytes, dst, most, [&](u8* to, u32 length, u32 at) {
++        while (true) {
++            const s32 result = readSrcData(file, to, length, from + at);
++            if (result >= 0) {
++                cut = (u32)result + 31 < length;
++                return !cut;
++            }
++            if (result == -3 || !JKRDvdRipper::isErrorRetry()) {
++                return false;
++            }
++            VIWaitForRetrace();
++        }
++    });
++    *written = n < 0 ? 0 : (u32)n;
++    return cut || n == twv::unpack::NotDone ? 1 : n < 0 ? -1 : 0;
++}
++#endif
++
+ static int JKRDecompressFromDVD(JKRDvdFile* dvdFile, void* dst, u32 fileSize, u32 inMaxDest,
+                                 u32 inFileOffset, u32 inSrcOffset, u32* inTsPtr) {
+     BOOL interrupts = OSDisableInterrupts();
+@@ -285,6 +357,27 @@ static int JKRDecompressFromDVD(JKRDvdFile* dvdFile, void* dst, u32 fileSize, u3
+     OSRestoreInterrupts(interrupts);
+     OSLockMutex(&decompMutex);
+     u32 result = 0;
++#if TARGET_VITA
++    const auto unpackStart = std::chrono::steady_clock::now();
++    const int unpackMode = inFileOffset == 0 ? twv_vita_fast_actor_mode(24) : 0;
++    if (unpackMode == 1) {
++        u32 written = 0;
++        const int done = unpackFast(dvdFile, (u8*)dst, fileSize - inSrcOffset, inMaxDest, inSrcOffset, &written);
++        if (done <= 0) {
++            if (inTsPtr) {
++                *inTsPtr = written;
++            }
++            unpackTotals[0] += 1;
++            unpackTotals[2] += written;
++            unpackTotals[3] += microsSince(unpackStart);
++            twv_vita_fast_actor_count(24, 1, -1);
++            DCStoreRangeNoSync(dst, written);
++            OSUnlockMutex(&decompMutex);
++            return done;
++        }
++        twv_vita_fast_actor_count(24, 0, -1);
++    }
++#endif
+     u32 szsBufferSize = JKRDvdRipper::getSZSBufferSize();
+ #if TARGET_PC
+     szpBuf = (u8 *)JKRAllocFromHeap(JKRDvdRipper::getHeap(), szsBufferSize, -0x20);
+@@ -326,6 +419,21 @@ static int JKRDecompressFromDVD(JKRDvdFile* dvdFile, void* dst, u32 fileSize, u3
+         JKRFree(refBuf);
+     }
+     DCStoreRangeNoSync(dst, *tsPtr);
++#if TARGET_VITA
++    unpackTotals[0] += 1;
++    unpackTotals[2] += *tsPtr;
++    unpackTotals[3] += microsSince(unpackStart);
++    if (unpackMode == 2 && result == 0) {
++        u32 written = 0;
++        u8* other = (u8*)malloc(*tsPtr);
++        int differ = -1;
++        if (other != NULL && unpackFast(dvdFile, other, fileSize - inSrcOffset, inMaxDest, inSrcOffset, &written) == 0) {
++            differ = written != *tsPtr || memcmp(other, dst, written) != 0;
++        }
++        free(other);
++        twv_vita_fast_actor_count(24, 0, differ);
++    }
++#endif
+     OSUnlockMutex(&decompMutex);
+     return result;
+ }
+@@ -453,7 +561,7 @@ static u8* firstSrcData() {
+     u32 length = transLeft < bufSize ? transLeft : bufSize;
+ 
+     while (true) {
+-        int result = DVDReadPrio(srcFile->getFileInfo(), buffer, length, srcOffset, 2);
++        int result = readSrcData(srcFile, buffer, length, srcOffset);
+         if (result >= 0) {
+             break;
+         }
+@@ -488,7 +596,7 @@ static u8* nextSrcData(u8* src) {
+ 
+     while (true)
+     {
+-        s32 result = DVDReadPrio(srcFile->getFileInfo(), (dest + limit), transSize, srcOffset, 2);
++        s32 result = readSrcData(srcFile, (dest + limit), transSize, srcOffset);
+         if (result >= 0)
+             break;
+         // bug: supposed to call isErrorRetry, but didn't

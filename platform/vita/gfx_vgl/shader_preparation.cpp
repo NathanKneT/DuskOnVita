@@ -1,6 +1,7 @@
 #include "shader_preparation.hpp"
 #include "runtime/telemetry.hpp"
 #include "runtime/run_control.hpp"
+#include <atomic>
 #include <cstdio>
 #include <memory>
 #include <new>
@@ -26,6 +27,8 @@ size_t capturedBytes=0;
 uint64_t compiles=0,compileUs=0,playCompiles=0,playCompileUs=0,playCompileMaxUs=0,playSlowCompiles=0;
 // A cached GXP loads in about 10 ms on a Vita; a real Cg compile takes hundreds.
 constexpr uint64_t SlowCompileUs=50000;
+// The same two totals for the game's thread (twv_vgl_shaders_made); they wrap.
+std::atomic<uint32_t> made{0},madeUs{0};
 }
 const char* shader_bundle_path() {
 #if TWV_VITA_APP_WARMUP_BUNDLE
@@ -125,6 +128,7 @@ void capture_shader_source(uint32_t stage,const char* source) {
 }
 void observe_shader_compile(uint64_t microseconds) {
     ++compiles;compileUs+=microseconds;
+    made.store(uint32_t(compiles),std::memory_order_relaxed);madeUs.store(uint32_t(compileUs),std::memory_order_relaxed);
     if(!twv::vita::runControlPlayerSeen())return;
     ++playCompiles;playCompileUs+=microseconds;
     if(microseconds>playCompileMaxUs)playCompileMaxUs=microseconds;
@@ -149,4 +153,8 @@ extern "C" int twv_vita_shader_capture_select(int enabled) {
 #else
     return enabled==0;
 #endif
+}
+// runtime/area_probe.cpp: the shaders compiled or loaded so far, and the microseconds they took.
+extern "C" void twv_vgl_shaders_made(uint32_t* count,uint32_t* microseconds) {
+    *count=twv::vgl::made.load(std::memory_order_relaxed);*microseconds=twv::vgl::madeUs.load(std::memory_order_relaxed);
 }
