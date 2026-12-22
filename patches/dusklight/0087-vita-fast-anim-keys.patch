@@ -1,0 +1,135 @@
+Vita: --vita-fast-anim-keys=off|on|verify (switch "anim-keys" of
+platform/vita/runtime/fast_actors.hpp). A model's joints are animated in every game tick: 40 model
+calcs, 4.5 ms per tick in Ordon village (console, 15 Dec 2026). Each joint looks up to nine curves up,
+and for each the keys around the frame are searched with float comparisons, which cost this CPU a
+conversion and a copy of the float flags every time. On, the times are compared as integers, which
+order the same: same keys, same interpolation function, same transform bit for bit. A negative,
+infinite or undefined frame goes to the original. Verify runs both for every joint and compares.
+
+--- a/libs/JSystem/include/JSystem/J3DGraphAnimator/J3DAnimation.h
++++ b/libs/JSystem/include/JSystem/J3DGraphAnimator/J3DAnimation.h
+@@ -557,6 +557,9 @@ public:
+     }
+ 
+     void calcTransform(f32, u16, J3DTransformInfo*) const;
++#if TARGET_VITA
++    void twvCalcTransform(f32, u16, J3DTransformInfo*) const; // patches/dusklight/0087: the original
++#endif
+ 
+     virtual ~J3DAnmTransformKey() {}
+     virtual s32 getKind() const { return 8; }
+--- a/libs/JSystem/src/J3DGraphAnimator/J3DAnimation.cpp
++++ b/libs/JSystem/src/J3DGraphAnimator/J3DAnimation.cpp
+@@ -650,7 +650,112 @@ f32 J3DGetKeyFrameInterpolation(f32 frame, J3DAnmKeyTableBase* pKeyTable, T* pDa
+     }
+ }
+ 
++#if TARGET_VITA
++// Vita (patches/dusklight/0087): --vita-fast-anim-keys=off|on|verify (switch "anim-keys" of
++// platform/vita/runtime/fast_actors.hpp). Each animated joint looks up to nine curves up at every
++// calc, and J3DGetKeyFrameInterpolation compares the frame with a key's time as floats, some seven
++// times a curve: an int to float conversion for the rotations' s16 times, and a copy of the float
++// flags, which stalls this CPU. Here the times are compared as integers: against the frame's whole
++// part for s16 times, and by their bits for float times, which order as the numbers do when the
++// frame is not negative. The same keys are found, and the same function interpolates between them.
++extern "C" int twv_vita_fast_actor_mode(int which);
++extern "C" void twv_vita_fast_actor_count(int which, int fast, int mismatch);
++static constexpr int TwvFastAnimKeys = 15; // FastAnimKeys
++
++struct TwvAnmFrame {
++    f32 value;
++    s32 whole, bits;
++    // False: negative (-0 too), not a number, or past 2^23. The original handles those.
++    bool set(f32 frame) {
++        value = frame;
++        memcpy(&bits, &frame, sizeof bits);
++        if (static_cast<u32>(bits) >= 0x4B000000) {
++            return false;
++        }
++        whole = static_cast<s32>(frame);
++        return true;
++    }
++    bool before(s16 key) const { return whole < key; }
++    bool before(const f32& key) const {
++        s32 other;
++        memcpy(&other, &key, sizeof other);
++        return bits < other;
++    }
++};
++
++template <typename T>
++static f32 twvKeyFrame(const TwvAnmFrame& frame, const J3DAnmKeyTableBase& table, u32 count, T* data) {
++    if (frame.before(data[0])) {
++        return data[1];
++    }
++    const bool twoSlopes = table.mType != 0;
++    const u32 stride = twoSlopes ? 4 : 3;
++    T* const last = data + (count - 1) * stride;
++    if (!frame.before(last[0])) {
++        return last[1];
++    }
++    while (count > 1) {
++        const u32 half = count >> 1;
++        T* const middle = data + half * stride;
++        if (frame.before(middle[0])) {
++            count = half;
++        } else {
++            data = middle;
++            count -= half;
++        }
++    }
++    T* const next = data + stride;
++    return J3DHermiteInterpolation(frame.value, &data[0], &data[1], &data[stride - 1], &next[0], &next[1], &next[2]);
++}
++
++template <typename T>
++static f32 twvCurve(const TwvAnmFrame& frame, const J3DAnmKeyTableBase& table, T* values, f32 none) {
++    const u32 count = table.mMaxFrame;
++    if (count == 0) {
++        return none;
++    }
++    T* const data = &values[table.mOffset];
++    return count == 1 ? static_cast<f32>(data[0]) : twvKeyFrame(frame, table, count, data);
++}
++
++static void twvKeyTransform(const J3DAnmTransformKey& anm, const TwvAnmFrame& frame, u16 jointNo,
++                            J3DTransformInfo* out) {
++    const J3DAnmTransformKeyTable* const axis = &anm.mAnmTable[jointNo * 3];
++    f32* const scale = &out->mScale.x;
++    s16* const rotation = &out->mRotation.x;
++    f32* const translate = &out->mTranslate.x;
++    for (int i = 0; i < 3; i++) {
++        scale[i] = twvCurve(frame, axis[i].mScaleInfo, anm.mScaleData, 1.0f);
++        rotation[i] = (int)twvCurve(frame, axis[i].mRotationInfo, anm.mRotData, 0.0f) << anm.mDecShift;
++        translate[i] = twvCurve(frame, axis[i].mTranslateInfo, anm.mTransData, 0.0f);
++    }
++}
++#endif
++
+ void J3DAnmTransformKey::calcTransform(f32 frame, u16 jointNo, J3DTransformInfo* pTransform) const {
++#if TARGET_VITA
++    const int twvMode = twv_vita_fast_actor_mode(TwvFastAnimKeys);
++    TwvAnmFrame twvFrame;
++    if (twvMode != 0 && twvFrame.set(frame)) {
++        twvKeyTransform(*this, twvFrame, jointNo, pTransform);
++        if (twvMode == 1) {
++            twv_vita_fast_actor_count(TwvFastAnimKeys, 1, -1);
++            return;
++        }
++        // Verify: once more, by the original.
++        const J3DTransformInfo twvFast = *pTransform;
++        twvCalcTransform(frame, jointNo, pTransform);
++        twv_vita_fast_actor_count(TwvFastAnimKeys, 0,
++                                  memcmp(&twvFast.mScale, &pTransform->mScale, sizeof(Vec)) != 0 ||
++                                      memcmp(&twvFast.mRotation, &pTransform->mRotation, 3 * sizeof(s16)) != 0 ||
++                                      memcmp(&twvFast.mTranslate, &pTransform->mTranslate, sizeof(Vec)) != 0);
++        return;
++    }
++    twvCalcTransform(frame, jointNo, pTransform);
++}
++
++void J3DAnmTransformKey::twvCalcTransform(f32 frame, u16 jointNo, J3DTransformInfo* pTransform) const {
++#endif
+     J3D_ASSERT_RANGE(829, jointNo >= 0 && jointNo < field_0x1e);
+     J3D_ASSERT_NULLPTR(830, pTransform != NULL);
+ 

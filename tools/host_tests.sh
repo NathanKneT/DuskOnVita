@@ -769,6 +769,188 @@ for opt in O1 O2; do
     -I "$out" "$repo/tests/fast_gd_write_test.cpp" -o "$out/fast_gd_write_test_$opt"
   "$out/fast_gd_write_test_$opt"
 done
+# The material diff's kept lights and fog (patches/dusklight/0083, --vita-fast-gd-blocks): the
+# patch's light loop and the kept blocks against the game's own encoders.
+python3 - "$repo/external/dusklight/libs/JSystem/src/J3DGraphBase" \
+  "$repo/patches/dusklight/0083-vita-fast-gd-blocks.patch" "$out" <<'PY'
+from pathlib import Path
+import sys
+base,patch,out=Path(sys.argv[1]),Path(sys.argv[2]).read_text(),Path(sys.argv[3])
+gd=(base/'J3DGD.cpp').read_text();tevs=(base/'J3DTevs.cpp').read_text()
+def cut(text,start,end='\n}\n'):
+    begin=text.index(start);return text[begin:text.index(end,begin)+len(end)]
+joined=(base.parents[3]/'libs/dolphin/include/dolphin/gd/GDPixel.h').read_text().replace('\\\n',' ')
+fogs='\n'.join(l for l in joined.split('\n') if l.startswith('#define BP_FOG_'))
+(out/'gd_encoders.inc').write_text(''.join(cut(gd,'void J3DGDSetLight'+n+'(') for n in ('Attn','Color','Pos','Dir'))+
+    fogs+'\n'+
+    gd[gd.index('void J3DGDSetFog('):gd.index('\n}\n',gd.index('void J3DGDSetFogRangeAdj('))+3])
+(out/'gd_light_load.inc').write_text(cut(tevs,'void J3DLightObj::load('))
+lines=patch.split('\n');start=lines.index('+#include "runtime/fast_gd_blocks.hpp"')
+end=lines.index('+#endif',start)
+assert all(l.startswith('+') for l in lines[start:end])
+(out/'gd_blocks.inc').write_text('\n'.join(l[1:] for l in lines[start:end])+'\n')
+PY
+for opt in O1 O2; do
+  ${CXX:-g++} -std=c++20 -$opt -g -Wall -Wextra -Werror -fno-strict-aliasing -fsanitize=address,undefined \
+    -DTARGET_VITA=1 -I "$out" -I "$repo/platform/vita" "$repo/tests/fast_gd_blocks_test.cpp" \
+    -o "$out/fast_gd_blocks_test_$opt"
+  "$out/fast_gd_blocks_test_$opt"
+done
+# The grass and flower blocks (patches/dusklight/0082, --vita-fast-leaves) against Dusklight's own
+# vertex functions, cut from its sources: with the scalar matrix product and with the NEON one.
+python3 - "$repo/external/dusklight/src/d/actor" "$out/leaves_original.inc" <<'PY'
+from pathlib import Path
+import sys
+def cut(name, start):
+    source=(Path(sys.argv[1])/name).read_text();begin=source.index(start)
+    return source[begin:source.index('\n}\n',begin)+3]
+Path(sys.argv[2]).write_text(
+    cut('d_grass.inc','static void transform_positions(')+cut('d_grass.inc','static void blade_emit(')+
+    cut('d_flower.inc','static void flower_emit('))
+PY
+${CC:-gcc} -O2 -g -ffp-contract=off -I "$repo/external/dusklight/extern/aurora/include" \
+  -c "$repo/external/dusklight/extern/aurora/lib/dolphin/mtx/mtxvec.c" -o "$out/mtxvec.o"
+for form in "" "-D__ARM_NEON=1 -I $repo/tests/fake_neon"; do
+  # shellcheck disable=SC2086 # the form's options are separate words
+  ${CXX:-g++} -std=c++20 -O2 -g -Wall -Wextra -Werror -ffp-contract=off -fsanitize=address,undefined $form \
+    -I "$repo/platform/vita" -I "$repo/external/dusklight/include" \
+    -I "$repo/external/dusklight/extern/aurora/include" -I "$out" \
+    "$repo/tests/fast_leaves_test.cpp" "$out/mtxvec.o" -o "$out/fast_leaves_test"
+  "$out/fast_leaves_test"
+done
+# The grass and flower updates and draws (patches/dusklight/0085 and 0082, --vita-fast-leaves-update and
+# --vita-fast-leaves): the grass actor's own file with every patch that touches it, the game and the GX
+# functions around it replaced.
+leaves="$out/leaves_update"
+mkdir -p "$leaves"
+for file in src/d/actor/d_grass.inc src/d/actor/d_flower.inc src/dusk/game_clock.h include/d/d_menu_window.h \
+  libs/JSystem/include/JSystem/J3DGraphBase/J3DPacket.h src/m_Do/m_Do_mtx.cpp include/m_Do/m_Do_mtx.h \
+  extern/aurora/include/dolphin/gx/GXVert.h extern/aurora/include/dolphin/gx/GXTransform.h \
+  extern/aurora/lib/dolphin/mtx/mtx.c; do
+  mkdir -p "$leaves/$(dirname "$file")"
+  cp "$repo/external/dusklight/$file" "$leaves/$file"
+done
+(
+  cd "$leaves"
+  export GIT_CEILING_DIRECTORIES="$out"
+  for patch in "$repo"/patches/dusklight/*.patch; do
+    for file in $(find src include libs -type f); do git apply --include="$file" "$patch"; done
+  done
+  cd extern/aurora
+  for patch in "$repo"/patches/aurora/*.patch; do
+    for file in $(find include lib -type f); do git apply --include="$file" "$patch"; done
+  done
+)
+game="$repo/external/dusklight"
+leaves_flags="-O2 -g -w -fsigned-char -fno-strict-aliasing -ffunction-sections -fdata-sections -DAURORA
+  -DAURORA_ENABLE_GX -DAVOID_UB=1 -DDUSK_BUILDING_GAME=1 -DDUSK_HAS_FUNCHOOK=0 -DDUSK_HAS_PREPATCH=0 -DMTX_USE_PS=1
+  -DPARTIAL_DEBUG=1 -DTARGET_PC=1 -DTARGET_VITA=1 -DVERSION=0 -DWIDESCREEN_SUPPORT=1 -DDEBUG_DEFINED=0
+  -DNDEBUG_DEFINED=1 -I $repo/platform/vita -I $repo/tests/fake_neon -I $repo/tests/fake_aurora"
+for tree in "$leaves" "$game"; do
+  leaves_flags="$leaves_flags -I $tree/include -I $tree/libs/JSystem/include -I $tree/extern/aurora/include/dolphin
+    -I $tree/extern/aurora/include -I $tree/src"
+done
+leaves_flags="$leaves_flags -I $game/assets/GZ2E01 -I $game/sdk/include -I $game/extern -I $game/libs/freeverb/include -I $game/libs"
+for file in "$repo/tests/fast_leaves_update_test.cpp" "$leaves/src/m_Do/m_Do_mtx.cpp" \
+  "$game/libs/JSystem/src/JMath/JMATrigonometric.cpp"; do
+  # shellcheck disable=SC2086 # separate words
+  ${CXX:-g++} -std=gnu++20 -fpermissive -include dolphin/types.h -include global.h -include tracy/Tracy.hpp \
+    $leaves_flags -c "$file" -o "$leaves/$(basename "$file" .cpp).o" &
+done
+# shellcheck disable=SC2086
+${CC:-gcc} -Wno-implicit-function-declaration $leaves_flags \
+  -c "$leaves/extern/aurora/lib/dolphin/mtx/mtx.c" -o "$leaves/mtx.o" &
+# shellcheck disable=SC2086
+${CC:-gcc} $leaves_flags -c "$game/extern/aurora/lib/dolphin/mtx/mtxvec.c" -o "$leaves/mtxvec.o" &
+for job in $(jobs -p); do wait "$job"; done
+${CXX:-g++} -no-pie -Wl,--gc-sections -Wl,--unresolved-symbols=ignore-all "$leaves"/*.o -o "$out/fast_leaves_update_test"
+"$out/fast_leaves_update_test"
+# The GX functions' commands with one move of the FIFO's write position (patches/aurora/0032): the same
+# calls through Dusklight's sources and through the patched ones print the same bytes.
+for side in original patched; do
+  gx="$out/gx-$side/lib"
+  mkdir -p "$gx/dolphin/gx" "$gx/gx" "$gx/gfx" "$out/gx-$side/include/dolphin/gx"
+  cp "$repo/external/dusklight/extern/aurora/include/dolphin/gx/GXTev.h" "$out/gx-$side/include/dolphin/gx/"
+  cp "$repo/external/dusklight/extern/aurora/lib/internal.hpp" "$repo/tests/fake_aurora/logging.hpp" "$gx/"
+  cp "$repo/tests/fake_aurora/gx/gx.hpp" "$repo/external/dusklight/extern/aurora/lib/gx/fifo.hpp" "$gx/gx/"
+  sed -n '/^struct GXLightObj_ {/,/^#endif/p' "$repo/external/dusklight/extern/aurora/lib/gx/gx.hpp" > "$gx/gx/light_object.inc"
+  { echo '#pragma once'; echo '#include <algorithm>'; echo '#include <dolphin/gx.h>'
+    echo 'namespace aurora::gfx {constexpr u32 InvalidTextureFormat = -1;}'
+    sed -n '/^struct GXTexObj_ {/,/GXTlutObj too small/p' "$repo/external/dusklight/extern/aurora/lib/gfx/texture.hpp"
+  } > "$gx/gfx/texture.hpp"
+  for name in __gx.h gx.hpp GXVert.cpp GXTransform.cpp GXTexture.cpp GXTev.cpp GXLighting.cpp GXBump.cpp GXPixel.cpp \
+      GXGeometry.cpp GXManage.cpp GXCull.cpp; do
+    cp "$repo/external/dusklight/extern/aurora/lib/dolphin/gx/$name" "$gx/dolphin/gx/"
+  done
+done
+python3 - "$repo/patches/aurora" "$out" <<'PY'
+import re, subprocess, sys
+from pathlib import Path
+# Every Aurora patch's changes to these files, in order, for the patched side; the patches before
+# 0032 only, for the other.
+root = Path(sys.argv[2])
+names = ('lib/dolphin/gx/', 'lib/gx/fifo.hpp', 'include/dolphin/gx/GXTev.h')
+for patch in sorted(Path(sys.argv[1]).glob('*.patch')):
+    parts = re.split(r'(?m)^(?=--- (?:a/|/dev/null))', patch.read_text())
+    for side in ('original', 'patched'):
+        base = root/('gx-'+side)
+        if side == 'original' and patch.name >= '0032': continue
+        keep = ''.join(p for p in parts if (m := re.match(r'--- \S+\n\+\+\+ b/(\S+)', p)) and
+                       m.group(1).startswith(names) and (base/m.group(1)).exists())
+        if keep: subprocess.run(['patch', '-s', '-p1', '-d', str(base)], input=keep, text=True, check=True)
+PY
+for side in original patched; do
+  for name in GXVert GXTransform GXTev GXLighting GXBump GXPixel GXGeometry GXManage GXCull GXTexture; do
+    ${CXX:-g++} -std=c++20 -O2 -g -DNDEBUG -DTARGET_PC=1 -DTARGET_VITA=1 -fno-strict-aliasing \
+      -fsanitize=address,undefined -fno-sanitize=alignment -I "$out/gx-$side/include" \
+      -I "$repo/external/dusklight/extern/aurora/include" -I "$repo/tests/fake_aurora" \
+      -c "$out/gx-$side/lib/dolphin/gx/$name.cpp" -o "$out/gx-$side/$name.o" &
+  done
+  for job in $(jobs -p); do wait "$job"; done
+  ${CXX:-g++} -std=c++20 -O2 -g -DTARGET_PC=1 -fsanitize=address,undefined -fno-sanitize=alignment -I "$out/gx-$side/lib" \
+    -I "$repo/external/dusklight/extern/aurora/include" "$repo/tests/gx_commands_test.cpp" "$out/gx-$side"/*.o \
+    -o "$out/gx_commands_$side"
+  "$out/gx_commands_$side" > "$out/gx_commands_$side.bin"
+done
+cmp "$out/gx_commands_original.bin" "$out/gx_commands_patched.bin"
+echo "gx_commands_test ok ($(stat -c %s "$out/gx_commands_patched.bin") bytes)"
+# The HUD's TEV blocks written once per register (patches/dusklight/0086 and patches/aurora/0033,
+# --vita-fast-hud): Dusklight's own J2D classes and the patched GX functions built above. Those classes
+# also name parts of the game that no test calls, hence the unresolved symbols.
+mkdir -p "$out/j2d/libs/JSystem/src/J2DGraph"
+cp "$repo/external/dusklight/libs/JSystem/src/J2DGraph/"{J2DMatBlock,J2DTevs}.cpp "$out/j2d/libs/JSystem/src/J2DGraph/"
+patch -s -p1 -d "$out/j2d" < "$repo/patches/dusklight/0086-vita-fast-hud.patch"
+j2d=(-std=c++20 -O1 -g -w -DNDEBUG -DTARGET_PC=1 -DTARGET_VITA=1 -fno-strict-aliasing -fpermissive
+  -fsanitize=address -I "$out/gx-patched/include" -I "$repo/external/dusklight/include" -I "$repo/external/dusklight/src"
+  -I "$repo/external/dusklight/libs/JSystem/include" -I "$repo/external/dusklight/libs"
+  -I "$repo/external/dusklight/extern/aurora/include" -I "$repo/external/dusklight/extern/aurora/include/dolphin")
+for name in J2DMatBlock J2DTevs; do
+  ${CXX:-g++} "${j2d[@]}" -c "$out/j2d/libs/JSystem/src/J2DGraph/$name.cpp" -o "$out/j2d/$name.o" &
+done
+${CXX:-g++} "${j2d[@]}" -UNDEBUG -I "$out/gx-patched/lib" -c "$repo/tests/fast_hud_test.cpp" -o "$out/j2d/test.o" &
+for job in $(jobs -p); do wait "$job"; done
+${CXX:-g++} -g -no-pie -fsanitize=address,undefined -Wl,--unresolved-symbols=ignore-all "$out"/j2d/*.o \
+  "$out"/gx-patched/*.o -o "$out/fast_hud_test"
+"$out/fast_hud_test"
+# The animation curves' key search (patches/dusklight/0087, --vita-fast-anim-keys): the patched
+# J3DAnimation.cpp itself, at the Vita build's -O2 and at -O1 with the sanitizers.
+mkdir -p "$out/anim/libs/JSystem/src/J3DGraphAnimator" "$out/anim/libs/JSystem/include/JSystem/J3DGraphAnimator"
+for file in src/J3DGraphAnimator/J3DAnimation.cpp include/JSystem/J3DGraphAnimator/J3DAnimation.h; do
+  cp "$repo/external/dusklight/libs/JSystem/$file" "$out/anim/libs/JSystem/$file"
+done
+patch -s -p1 -d "$out/anim" < "$repo/patches/dusklight/0087-vita-fast-anim-keys.patch"
+for flags in "-O2" "-O1 -fsanitize=address"; do
+  for file in "$out/anim/libs/JSystem/src/J3DGraphAnimator/J3DAnimation.cpp" "$repo/tests/fast_anim_keys_test.cpp"; do
+    ${CXX:-g++} -std=c++20 $flags -g -w -DTARGET_PC=1 -DTARGET_VITA=1 -fno-strict-aliasing -fpermissive \
+      -I "$out/anim/libs/JSystem/include" -I "$repo/external/dusklight/include" -I "$repo/external/dusklight/src" \
+      -I "$repo/external/dusklight/libs/JSystem/include" -I "$repo/external/dusklight/libs" \
+      -I "$repo/external/dusklight/extern/aurora/include" -I "$repo/external/dusklight/extern/aurora/include/dolphin" \
+      -c "$file" -o "$out/anim/$(basename "$file" .cpp).o" &
+  done
+  for job in $(jobs -p); do wait "$job"; done
+  ${CXX:-g++} $flags -no-pie -Wl,--unresolved-symbols=ignore-all "$out"/anim/*.o -o "$out/fast_anim_keys_test"
+  "$out/fast_anim_keys_test"
+done
 # The draw hand-over queue (gfx_vgl/submit_queue.hpp, --vita-gxm-submit-thread) on two real threads,
 # with and without the thread sanitizer.
 ${CXX:-g++} -std=c++20 -O1 -g -Wall -Wextra -Werror -fsanitize=address,undefined -pthread \

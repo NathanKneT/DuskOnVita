@@ -40,7 +40,27 @@ uint32_t sLostReported = 0, sMismatchReported = 0, sGenModeReported = 0, sRegRep
          sDrawRunsReported = 0;
 
 uint32_t sShadowLists[3]; // patches/dusklight/0066: joined, plain, verify mismatches
+uint32_t sLeaves[4]; // patches/dusklight/0082: blocks, original calls, verified, mismatches
+uint32_t sLeavesReported = 0;
+uint32_t sHud[4]; // patches/dusklight/0086: written once, original calls, verified, mismatches
+uint32_t sHudReported = 0;
 void receipts() {
+    if (sModes[twv::vita::FastLeaves] != twv::vita::FastOff) {
+        twv::vita::telemetryEvent("fast_leaves_mode", sModes[twv::vita::FastLeaves]);
+        twv::vita::telemetryEvent("fast_leaves_blocks", sLeaves[0]);
+        twv::vita::telemetryEvent("fast_leaves_original", sLeaves[1]);
+        twv::vita::telemetryEvent("fast_leaves_verified", sLeaves[2]);
+        twv::vita::telemetryEvent("fast_leaves_mismatches", sLeaves[3]);
+        sLeavesReported = sLeaves[3];
+    }
+    if (sModes[twv::vita::FastHud] != twv::vita::FastOff) {
+        twv::vita::telemetryEvent("fast_hud_mode", sModes[twv::vita::FastHud]);
+        twv::vita::telemetryEvent("fast_hud_blocks", sHud[0]);
+        twv::vita::telemetryEvent("fast_hud_original", sHud[1]);
+        twv::vita::telemetryEvent("fast_hud_verified", sHud[2]);
+        twv::vita::telemetryEvent("fast_hud_mismatches", sHud[3]);
+        sHudReported = sHud[3];
+    }
     if (sModes[twv::vita::FastUnseenMap] != twv::vita::FastOff) {
         twv::vita::telemetryEvent("fast_unseen_map_mode", sModes[twv::vita::FastUnseenMap]);
         twv::vita::telemetryEvent("fast_unseen_map_maps", sUnseenMaps);
@@ -145,6 +165,20 @@ extern "C" int twv_vita_fast_shadow_lists(void) {return sModes[twv::vita::FastSh
 extern "C" void twv_vita_shadow_list_note(int what) {
     if (what >= 0 && what < 3) ++sShadowLists[what];
 }
+// patches/dusklight/0082: the leaves switch and one room's counts.
+extern "C" int twv_vita_fast_leaves(void) {return sModes[twv::vita::FastLeaves];}
+extern "C" void twv_vita_fast_leaves_note(uint32_t blades, uint32_t original, uint32_t verified,
+                                          uint32_t mismatches) {
+    sLeaves[0] += blades;
+    sLeaves[1] += original;
+    sLeaves[2] += verified;
+    sLeaves[3] += mismatches;
+}
+// patches/dusklight/0086: the hud switch and one TEV block's outcome.
+extern "C" int twv_vita_fast_hud(void) {return sModes[twv::vita::FastHud];}
+extern "C" void twv_vita_fast_hud_note(int what) {
+    if (what >= 0 && what < 4) ++sHud[what];
+}
 extern "C" int twv_vita_unseen_map_skip(void) {
     const int mode = sModes[twv::vita::FastUnseenMap];
     if (mode == twv::vita::FastOff || !twv_vita_offscreen_draws_dropped || !twv_vita_offscreen_draws_dropped())
@@ -154,7 +188,8 @@ extern "C" int twv_vita_unseen_map_skip(void) {
 }
 
 extern "C" void twv_vita_fast_painter_frame(void) {
-    bool now = ++sFrames % ReceiptFrames == 0;
+    bool now = ++sFrames % ReceiptFrames == 0 || sLeaves[3] != sLeavesReported ||
+               sHud[3] != sHudReported;
     // A lost wakeup or a static list mismatch reports at once (verify), not only with the group.
     if (!now && twv_gx_fast_wake_stats && sModes[twv::vita::FastGxWake] == twv::vita::FastVerify) {
         uint32_t c[5] = {};

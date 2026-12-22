@@ -53,6 +53,16 @@
 //     decoded 256 vertices at a time by the same decoder, so each block's output stays in the
 //     first-level cache across the decoder's passes. verify: the packet is also decoded in one
 //     piece and compared; that result is used, differences are counted.
+// Painter work on the game thread, the same bytes for the GX worker:
+//   leaves (patches/dusklight/0082, runtime/fast_leaves.hpp): the grass and the flowers write each
+//     blade's vertices into the FIFO as one block instead of four GX calls per vertex, and sort a
+//     room's blades into their buckets in one walk of the list. verify: the original calls draw,
+//     and every blade's bytes are compared with the block's.
+// Painter work with fewer commands, which leave the same registers:
+//   hud (patches/dusklight/0086, patches/aurora/0033): a J2D material's TEV registers are written
+//     once each, as one block, instead of by 13 GX calls and 9 more per stage that send some of
+//     them up to six times. verify: the original calls run, and the registers and Aurora's shadow
+//     state they leave are compared with the block's.
 #include <cstdint>
 #include <cstring>
 
@@ -61,13 +71,16 @@ enum : int { FastOff = 0, FastOn = 1, FastVerify = 2 };
 constexpr const char* FastModeNames[] = {"off", "on", "verify"};
 enum FastPainterOption : unsigned {
     FastGxWake, FastStaticDl, FastGenMode, FastPipelineInfo, FastUnseenMap, FastWideCache,
-    FastDecodeBlocks, FastPatientCache, FastRegRepeats, FastDrawRuns, FastShadowLists, FastPainterOptionCount
+    FastDecodeBlocks, FastPatientCache, FastRegRepeats, FastDrawRuns, FastShadowLists, FastLeaves,
+    FastHud,
+    FastPainterOptionCount
 };
 constexpr const char* FastPainterOptionNames[FastPainterOptionCount] = {"gx-wake", "static-dl", "gen-mode",
                                                                         "pipeline-info", "unseen-map",
                                                                         "wide-cache", "decode-blocks",
                                                                         "patient-cache", "reg-repeats",
-                                                                        "draw-runs", "shadow-lists"};
+                                                                        "draw-runs", "shadow-lists", "leaves",
+                                                                        "hud"};
 // Play-profile defaults: the first five on since the console session of 10 Nov
 // (docs/benchmarks.csv). Vita3K verify in the six bench-v2 places found no lost wakeup, no
 // different list id, no different pipeline and no differing draw digest; on the console the GX
@@ -84,8 +97,10 @@ constexpr const char* FastPainterOptionNames[FastPainterOptionCount] = {"gx-wake
 // 27,186 volumes joined, 0 mismatches.
 // reg-repeats: on since 13 Nov as well: no mismatch of BP writes or light loads in any console run
 // since 12 Nov.
+// leaves, hud: off until a console session.
 constexpr int FastPainterPlay[FastPainterOptionCount] = {FastOn, FastOn, FastOn, FastOn, FastOn, FastOn,
-                                                         FastOn, FastOn, FastOn, FastOn, FastOn};
+                                                         FastOn, FastOn, FastOn, FastOn, FastOn, FastOff,
+                                                         FastOff};
 
 // "--vita-fast-<name>=off|on|verify" for a name above: 1 (choices[option] set), -1 for another
 // value or a second time, 0 for any other token.

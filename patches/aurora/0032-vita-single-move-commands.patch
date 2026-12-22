@@ -1,0 +1,441 @@
+Vita: a GX command's values go into the FIFO with one check and one move of the write position. Every
+write_u8/write_u32 loaded the buffer's address, size and room again (a byte store makes the compiler
+forget them) and moved the size: about 20 instructions a value, two to fifteen values a command. The
+HUD writes some hundred commands per element, and the object lists, the particles and the sky use the
+same functions. write_values stores a command's values at once, big-endian and in order, and
+write_xf_floats a matrix; the register macros, the matrix loads, GXSetArray, GXLoadTexObj's record
+and the vertex functions use them. Same bytes; while a display list is recorded, or when the buffer
+would have to grow, the values are written one at a time as before.
+
+--- a/lib/dolphin/gx/GXGeometry.cpp
++++ b/lib/dolphin/gx/GXGeometry.cpp
+@@ -224,14 +224,11 @@ void GXSetArray(GXAttr attr, const void* data, u32 size, u8 stride, bool le) {
+ 
+   assert((cpIdx & ~0xF) == 0);
+ 
+-  // Write array base
+-  GX_WRITE_AURORA(GX_AURORA_LOAD_ARRAYBASE | cpIdx);
+-  GX_WRITE_U64(reinterpret_cast<u64>(data));
+-  GX_WRITE_U32(size);
+-  GX_WRITE_U8(le ? 1 : 0);
+-
+-  // Write array stride
+-  GX_WRITE_CP_REG(CP_REG_ARRAYSTRIDE_ID | cpIdx, stride);
++  // Write array base, then array stride
++  aurora::gx::fifo::write_values(static_cast<u8>(GX_AURORA), static_cast<u16>(GX_AURORA_LOAD_ARRAYBASE | cpIdx),
++                                 reinterpret_cast<u64>(data), size, static_cast<u8>(le ? 1 : 0),
++                                 static_cast<u8>(GX_LOAD_CP_REG), static_cast<u8>(CP_REG_ARRAYSTRIDE_ID | cpIdx),
++                                 static_cast<u32>(stride));
+ }
+ 
+ void GXSetTexCoordGen2(GXTexCoordID dst, GXTexGenType type, GXTexGenSrc src, u32 mtx, GXBool normalize, u32 postMtx) {
+--- a/lib/dolphin/gx/GXTexture.cpp
++++ b/lib/dolphin/gx/GXTexture.cpp
+@@ -78,16 +78,11 @@ void init_texobj_common(GXTexObj_& obj, const void* data, u16 width, u16 height,
+ }
+ 
+ void emit_loaded_texobj_metadata(const GXTexObj_& obj, GXTexMapID id) {
+-  GX_WRITE_AURORA(GX_AURORA_LOAD_TEXOBJ);
+-  GX_WRITE_U8(static_cast<u8>(id));
+-  GX_WRITE_U64(reinterpret_cast<u64>(obj.data));
+-  GX_WRITE_U32(obj.width());
+-  GX_WRITE_U32(obj.height());
+-  GX_WRITE_U32(obj.format());
+-  GX_WRITE_U32(static_cast<u32>(obj.tlut));
+-  GX_WRITE_U8(static_cast<u8>(obj.has_mips()));
+-  GX_WRITE_U32(obj.texObjId);
+-  GX_WRITE_U32(obj.texDataVersion);
++  aurora::gx::fifo::write_values(
++      static_cast<u8>(GX_AURORA), static_cast<u16>(GX_AURORA_LOAD_TEXOBJ), static_cast<u8>(id),
++      reinterpret_cast<u64>(obj.data), static_cast<u32>(obj.width()), static_cast<u32>(obj.height()),
++      static_cast<u32>(obj.format()), static_cast<u32>(obj.tlut), static_cast<u8>(obj.has_mips()),
++      static_cast<u32>(obj.texObjId), static_cast<u32>(obj.texDataVersion));
+ }
+ 
+ void emit_loaded_tlut_metadata(const GXTlutObj_& obj, u32 idx) {
+--- a/lib/dolphin/gx/GXTransform.cpp
++++ b/lib/dolphin/gx/GXTransform.cpp
+@@ -57,11 +57,7 @@ void GXLoadPosMtxImm(const void* mtx_, u32 id) {
+   CHECK(id >= GX_PNMTX0 && id <= GX_PNMTX9, "invalid pn mtx {}", static_cast<int>(id));
+   const auto* mtx = reinterpret_cast<const f32*>(mtx_);
+ 
+-  GX_WRITE_U8(0x10);
+-  GX_WRITE_U32((id * 4) | 0xB0000);
+-  for (int i = 0; i < 12; i++) {
+-    GX_WRITE_F32(mtx[i]);
+-  }
++  aurora::gx::fifo::write_xf_floats((id * 4) | 0xB0000, mtx, 12);
+ }
+ 
+ void GXLoadPosMtxIndx(u16 mtxIndx, u32 id) {
+@@ -76,18 +72,9 @@ void GXLoadNrmMtxImm(const void* mtx_, u32 id) {
+   CHECK(id >= GX_PNMTX0 && id <= GX_PNMTX9, "invalid pn mtx {}", static_cast<int>(id));
+   const auto* mtx = reinterpret_cast<const f32*>(mtx_);
+ 
+-  GX_WRITE_U8(0x10);
+-  GX_WRITE_U32((id * 3 + 0x400) | 0x80000);
+   // Write 3x3 from 3x4 matrix (skip translation column)
+-  GX_WRITE_F32(mtx[0]);
+-  GX_WRITE_F32(mtx[1]);
+-  GX_WRITE_F32(mtx[2]);
+-  GX_WRITE_F32(mtx[4]);
+-  GX_WRITE_F32(mtx[5]);
+-  GX_WRITE_F32(mtx[6]);
+-  GX_WRITE_F32(mtx[8]);
+-  GX_WRITE_F32(mtx[9]);
+-  GX_WRITE_F32(mtx[10]);
++  aurora::gx::fifo::write_values(u8{0x10}, static_cast<u32>((id * 3 + 0x400) | 0x80000), mtx[0], mtx[1], mtx[2],
++                                 mtx[4], mtx[5], mtx[6], mtx[8], mtx[9], mtx[10]);
+ }
+ 
+ void GXSetCurrentMtx(u32 id) {
+@@ -111,13 +98,7 @@ void GXLoadTexMtxImm(const void* mtx_, u32 id, GXTexMtxType type) {
+   u32 count = (type == GX_MTX2x4) ? 8 : 12;
+   u32 reg = addr | ((count - 1) << 16);
+ 
+-  GX_WRITE_U8(0x10);
+-  GX_WRITE_U32(reg);
+-
+-  const auto* mtx = reinterpret_cast<const f32*>(mtx_);
+-  for (u32 i = 0; i < count; i++) {
+-    GX_WRITE_F32(mtx[i]);
+-  }
++  aurora::gx::fifo::write_xf_floats(reg, reinterpret_cast<const f32*>(mtx_), count);
+ }
+ 
+ void GXSetViewport(float left, float top, float width, float height, float nearZ, float farZ) {
+--- a/lib/dolphin/gx/GXVert.cpp
++++ b/lib/dolphin/gx/GXVert.cpp
+@@ -46,8 +46,7 @@ void GXBegin(GXPrimitive primitive, GXVtxFmt vtxFmt, u16 nVerts) {
+     sBeginSizeOffset = aurora::gx::fifo::get_buffer_size();
+     GX_WRITE_U32(0);
+   } else {
+-    GX_WRITE_U8(drawCmd);
+-    GX_WRITE_U16(nVerts);
++    aurora::gx::fifo::write_values(drawCmd, nVerts);
+   }
+ 
+   post_begin(nVerts);
+@@ -92,58 +91,43 @@ void GXEnd() {
+ }
+ 
+ void GXPosition3f32(f32 x, f32 y, f32 z) {
+-  GX_WRITE_F32(x);
+-  GX_WRITE_F32(y);
+-  GX_WRITE_F32(z);
++  aurora::gx::fifo::write_values(static_cast<f32>(x), static_cast<f32>(y), static_cast<f32>(z));
+ }
+ 
+ void GXPosition3u16(u16 x, u16 y, u16 z) {
+-  GX_WRITE_U16(x);
+-  GX_WRITE_U16(y);
+-  GX_WRITE_U16(z);
++  aurora::gx::fifo::write_values(static_cast<u16>(x), static_cast<u16>(y), static_cast<u16>(z));
+ }
+ 
+ void GXPosition3s16(s16 x, s16 y, s16 z) {
+-  GX_WRITE_U16(static_cast<u16>(x));
+-  GX_WRITE_U16(static_cast<u16>(y));
+-  GX_WRITE_U16(static_cast<u16>(z));
++  aurora::gx::fifo::write_values(static_cast<u16>(x), static_cast<u16>(y), static_cast<u16>(z));
+ }
+ 
+ void GXPosition3u8(u8 x, u8 y, u8 z) {
+-  GX_WRITE_U8(x);
+-  GX_WRITE_U8(y);
+-  GX_WRITE_U8(z);
++  aurora::gx::fifo::write_values(static_cast<u8>(x), static_cast<u8>(y), static_cast<u8>(z));
+ }
+ 
+ void GXPosition3s8(s8 x, s8 y, s8 z) {
+-  GX_WRITE_U8(static_cast<u8>(x));
+-  GX_WRITE_U8(static_cast<u8>(y));
+-  GX_WRITE_U8(static_cast<u8>(z));
++  aurora::gx::fifo::write_values(static_cast<u8>(x), static_cast<u8>(y), static_cast<u8>(z));
+ }
+ 
+ void GXPosition2f32(f32 x, f32 y) {
+-  GX_WRITE_F32(x);
+-  GX_WRITE_F32(y);
++  aurora::gx::fifo::write_values(static_cast<f32>(x), static_cast<f32>(y));
+ }
+ 
+ void GXPosition2u16(u16 x, u16 y) {
+-  GX_WRITE_U16(x);
+-  GX_WRITE_U16(y);
++  aurora::gx::fifo::write_values(static_cast<u16>(x), static_cast<u16>(y));
+ }
+ 
+ void GXPosition2s16(s16 x, s16 y) {
+-  GX_WRITE_U16(static_cast<u16>(x));
+-  GX_WRITE_U16(static_cast<u16>(y));
++  aurora::gx::fifo::write_values(static_cast<u16>(x), static_cast<u16>(y));
+ }
+ 
+ void GXPosition2u8(u8 x, u8 y) {
+-  GX_WRITE_U8(x);
+-  GX_WRITE_U8(y);
++  aurora::gx::fifo::write_values(static_cast<u8>(x), static_cast<u8>(y));
+ }
+ 
+ void GXPosition2s8(s8 x, s8 y) {
+-  GX_WRITE_U8(static_cast<u8>(x));
+-  GX_WRITE_U8(static_cast<u8>(y));
++  aurora::gx::fifo::write_values(static_cast<u8>(x), static_cast<u8>(y));
+ }
+ 
+ void GXPosition1x16(u16 idx) { GX_WRITE_U16(idx); }
+@@ -151,21 +135,15 @@ void GXPosition1x16(u16 idx) { GX_WRITE_U16(idx); }
+ void GXPosition1x8(u8 idx) { GX_WRITE_U8(idx); }
+ 
+ void GXNormal3f32(f32 x, f32 y, f32 z) {
+-  GX_WRITE_F32(x);
+-  GX_WRITE_F32(y);
+-  GX_WRITE_F32(z);
++  aurora::gx::fifo::write_values(static_cast<f32>(x), static_cast<f32>(y), static_cast<f32>(z));
+ }
+ 
+ void GXNormal3s16(s16 x, s16 y, s16 z) {
+-  GX_WRITE_U16(static_cast<u16>(x));
+-  GX_WRITE_U16(static_cast<u16>(y));
+-  GX_WRITE_U16(static_cast<u16>(z));
++  aurora::gx::fifo::write_values(static_cast<u16>(x), static_cast<u16>(y), static_cast<u16>(z));
+ }
+ 
+ void GXNormal3s8(s8 x, s8 y, s8 z) {
+-  GX_WRITE_U8(static_cast<u8>(x));
+-  GX_WRITE_U8(static_cast<u8>(y));
+-  GX_WRITE_U8(static_cast<u8>(z));
++  aurora::gx::fifo::write_values(static_cast<u8>(x), static_cast<u8>(y), static_cast<u8>(z));
+ }
+ 
+ void GXNormal1x16(u16 index) { GX_WRITE_U16(index); }
+@@ -173,23 +151,16 @@ void GXNormal1x16(u16 index) { GX_WRITE_U16(index); }
+ void GXNormal1x8(u8 index) { GX_WRITE_U8(index); }
+ 
+ void GXColor4f32(f32 r, f32 g, f32 b, f32 a) {
+-  GX_WRITE_U8(static_cast<u8>(r * 255.0));
+-  GX_WRITE_U8(static_cast<u8>(g * 255.0));
+-  GX_WRITE_U8(static_cast<u8>(b * 255.0));
+-  GX_WRITE_U8(static_cast<u8>(a * 255.0));
++  aurora::gx::fifo::write_values(static_cast<u8>(r * 255.0), static_cast<u8>(g * 255.0), static_cast<u8>(b * 255.0),
++                                 static_cast<u8>(a * 255.0));
+ }
+ 
+ void GXColor4u8(u8 r, u8 g, u8 b, u8 a) {
+-  GX_WRITE_U8(r);
+-  GX_WRITE_U8(g);
+-  GX_WRITE_U8(b);
+-  GX_WRITE_U8(a);
++  aurora::gx::fifo::write_values(static_cast<u8>(r), static_cast<u8>(g), static_cast<u8>(b), static_cast<u8>(a));
+ }
+ 
+ void GXColor3u8(u8 r, u8 g, u8 b) {
+-  GX_WRITE_U8(r);
+-  GX_WRITE_U8(g);
+-  GX_WRITE_U8(b);
++  aurora::gx::fifo::write_values(static_cast<u8>(r), static_cast<u8>(g), static_cast<u8>(b));
+ }
+ 
+ void GXColor1u32(u32 clr) { GX_WRITE_U32(clr); }
+@@ -201,28 +172,23 @@ void GXColor1x16(u16 index) { GX_WRITE_U16(index); }
+ void GXColor1x8(u8 index) { GX_WRITE_U8(index); }
+ 
+ void GXTexCoord2f32(f32 s, f32 t) {
+-  GX_WRITE_F32(s);
+-  GX_WRITE_F32(t);
++  aurora::gx::fifo::write_values(static_cast<f32>(s), static_cast<f32>(t));
+ }
+ 
+ void GXTexCoord2u16(u16 s, u16 t) {
+-  GX_WRITE_U16(s);
+-  GX_WRITE_U16(t);
++  aurora::gx::fifo::write_values(static_cast<u16>(s), static_cast<u16>(t));
+ }
+ 
+ void GXTexCoord2s16(s16 s, s16 t) {
+-  GX_WRITE_U16(static_cast<u16>(s));
+-  GX_WRITE_U16(static_cast<u16>(t));
++  aurora::gx::fifo::write_values(static_cast<u16>(s), static_cast<u16>(t));
+ }
+ 
+ void GXTexCoord2u8(u8 s, u8 t) {
+-  GX_WRITE_U8(s);
+-  GX_WRITE_U8(t);
++  aurora::gx::fifo::write_values(static_cast<u8>(s), static_cast<u8>(t));
+ }
+ 
+ void GXTexCoord2s8(s8 s, s8 t) {
+-  GX_WRITE_U8(static_cast<u8>(s));
+-  GX_WRITE_U8(static_cast<u8>(t));
++  aurora::gx::fifo::write_values(static_cast<u8>(s), static_cast<u8>(t));
+ }
+ 
+ void GXTexCoord1f32(f32 s) { GX_WRITE_F32(s); }
+--- a/lib/dolphin/gx/__gx.h
++++ b/lib/dolphin/gx/__gx.h
+@@ -10,14 +10,11 @@
+ #define GX_WRITE_U32(ui) aurora::gx::fifo::write_u32(static_cast<uint32_t>(ui))
+ #define GX_WRITE_U64(ui) aurora::gx::fifo::write_u64(static_cast<uint64_t>(ui))
+ #define GX_WRITE_F32(f) aurora::gx::fifo::write_f32(static_cast<float>(f))
++// Vita (patches/aurora/0032): the commands below move the write position once each (write_values).
+ 
+ // XF register write: opcode 0x10, address in XF space (0x1000+addr), then value
+-#define GX_WRITE_XF_REG(addr, value)                                                                                   \
+-  do {                                                                                                                 \
+-    GX_WRITE_U8(0x10);                                                                                                 \
+-    GX_WRITE_U32(0x1000 + (addr));                                                                                     \
+-    GX_WRITE_U32(value);                                                                                               \
+-  } while (0)
++#define GX_WRITE_XF_REG(addr, value) \
++  aurora::gx::fifo::write_values(u8{0x10}, static_cast<u32>(0x1000 + (addr)), static_cast<u32>(value))
+ 
+ // XF register write for u32 data (no address header - used in bulk writes)
+ #define GX_WRITE_XF_REG_2(addr, value)                                                                                 \
+@@ -32,36 +29,20 @@
+   } while (0)
+ 
+ // BP (RAS) register write: opcode 0x61, then 32-bit value (upper 8 bits = reg ID)
+-#define GX_WRITE_RAS_REG(value)                                                                                        \
+-  do {                                                                                                                 \
+-    GX_WRITE_U8(0x61);                                                                                                 \
+-    GX_WRITE_U32(value);                                                                                               \
+-  } while (0)
++#define GX_WRITE_RAS_REG(value) aurora::gx::fifo::write_values(u8{0x61}, static_cast<u32>(value))
+ 
+ // CP register write with base/stride tracking for indexed arrays
+ // GX_WRITE_SOME_REG2: CP array base address
+-#define GX_WRITE_SOME_REG2(a, b, c, addr)                                                                              \
+-  do {                                                                                                                 \
+-    GX_WRITE_U8(a);                                                                                                    \
+-    GX_WRITE_U8(b);                                                                                                    \
+-    GX_WRITE_U32(c);                                                                                                   \
+-  } while (0)
++#define GX_WRITE_SOME_REG2(a, b, c, addr) \
++  aurora::gx::fifo::write_values(static_cast<u8>(a), static_cast<u8>(b), static_cast<u32>(c))
+ 
+ // GX_WRITE_SOME_REG3: CP array stride
+-#define GX_WRITE_SOME_REG3(a, b, c, addr)                                                                              \
+-  do {                                                                                                                 \
+-    GX_WRITE_U8(a);                                                                                                    \
+-    GX_WRITE_U8(b);                                                                                                    \
+-    GX_WRITE_U32(c);                                                                                                   \
+-  } while (0)
++#define GX_WRITE_SOME_REG3(a, b, c, addr) \
++  aurora::gx::fifo::write_values(static_cast<u8>(a), static_cast<u8>(b), static_cast<u32>(c))
+ 
+ // GX_WRITE_SOME_REG4: generic CP register write (VCD, VAT, matrix index)
+-#define GX_WRITE_SOME_REG4(a, b, c, addr)                                                                              \
+-  do {                                                                                                                 \
+-    GX_WRITE_U8(a);                                                                                                    \
+-    GX_WRITE_U8(b);                                                                                                    \
+-    GX_WRITE_U32(c);                                                                                                   \
+-  } while (0)
++#define GX_WRITE_SOME_REG4(a, b, c, addr) \
++  aurora::gx::fifo::write_values(static_cast<u8>(a), static_cast<u8>(b), static_cast<u32>(c))
+ 
+ #define GET_REG_FIELD(reg, size, shift) (static_cast<int>(((reg) >> (shift)) & ((1 << (size)) - 1)))
+ 
+@@ -70,18 +51,11 @@
+     (reg) = ((u32)(reg) & ~(((1u << (size)) - 1) << (shift))) | ((u32)(val) << (shift));                               \
+   } while (0)
+ 
+-#define GX_WRITE_AURORA(cmd)     \
+-  do {                           \
+-    GX_WRITE_U8(GX_AURORA);      \
+-    GX_WRITE_U16(cmd);           \
+-  } while (0)
++#define GX_WRITE_AURORA(cmd) \
++  aurora::gx::fifo::write_values(static_cast<u8>(GX_AURORA), static_cast<u16>(cmd))
+ 
+-#define GX_WRITE_CP_REG(addr, value)  \
+-  do {                                \
+-  GX_WRITE_U8(GX_LOAD_CP_REG);        \
+-  GX_WRITE_U8(addr);                  \
+-  GX_WRITE_U32(value);                \
+-  } while (0)
++#define GX_WRITE_CP_REG(addr, value) \
++  aurora::gx::fifo::write_values(static_cast<u8>(GX_LOAD_CP_REG), static_cast<u8>(addr), static_cast<u32>(value))
+ 
+ // Shadow register struct
+ struct __GXData_struct {
+--- a/lib/gx/fifo.hpp
++++ b/lib/gx/fifo.hpp
+@@ -2,6 +2,7 @@
+ 
+ #include "../internal.hpp"
+ 
++#include <bit>
+ #include <cstring>
+ 
+ namespace aurora::gx::fifo {
+@@ -91,6 +92,69 @@ inline void write_f32(const float val) {
+   write_data(&out, sizeof(out));
+ }
+ 
++// Vita (patches/aurora/0032): the values of one command, big-endian and in order, with one check and
++// one move of the write position. write_u8 and the others load and move it for every value, and a
++// byte store makes the compiler load it again. Same bytes; a display list or a buffer that would have
++// to grow takes the writers above, one value at a time.
++template <typename T>
++ALWAYS_INLINE void store_be(uint8_t* out, const T val) {
++  auto bits = std::bit_cast<typename uint_of_size<sizeof(T)>::type>(val);
++  if constexpr (sizeof(T) > 1) {
++    bits = bswap(bits);
++  }
++  std::memcpy(out, &bits, sizeof(bits));
++}
++
++template <typename T>
++inline void write_value(const T val) {
++  uint8_t bytes[sizeof(T)];
++  store_be(bytes, val);
++  write_data(bytes, sizeof(bytes));
++}
++
++template <typename... Ts>
++[[gnu::noinline, gnu::cold]] void write_values_apart(const Ts... values) {
++  (write_value(values), ...);
++}
++
++template <typename... Ts>
++ALWAYS_INLINE void write_values(const Ts... values) {
++  constexpr uint32_t length = (sizeof(Ts) + ...);
++  const uint32_t at = detail::sBufferSize;
++  if (!detail::sInDisplayList && length <= detail::sBufferCapacity - at)
++    LIKELY {
++      uint8_t* out = detail::sBufferData + at;
++      ((store_be(out, values), out += sizeof(Ts)), ...);
++      detail::sBufferSize = at + length;
++      return;
++    }
++  write_values_apart(values...);
++}
++
++// An XF load: its command byte, its header and count floats.
++inline void write_xf_floats(const uint32_t header, const float* values, const uint32_t count) {
++  const uint32_t at = detail::sBufferSize;
++  const uint32_t length = 5 + 4 * count;
++  if (!detail::sInDisplayList && length <= detail::sBufferCapacity - at)
++    LIKELY {
++      uint8_t* out = detail::sBufferData + at;
++      out[0] = 0x10;
++      store_be(out + 1, header);
++      for (uint32_t i = 0; i < count; ++i) {
++        uint32_t bits;
++        std::memcpy(&bits, values + i, sizeof(bits));
++        store_be(out + 5 + 4 * i, bits);
++      }
++      detail::sBufferSize = at + length;
++      return;
++    }
++  write_u8(0x10);
++  write_u32(header);
++  for (uint32_t i = 0; i < count; ++i) {
++    write_f32(values[i]);
++  }
++}
++
+ // Overwrites an unpublished u32 previously written at the given offset.
+ void patch_u32(uint32_t offset, uint32_t val);
+ 

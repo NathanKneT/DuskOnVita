@@ -185,6 +185,12 @@ set_property(SOURCE platform/vita/runtime/area_probe.cpp APPEND PROPERTY
 target_sources(twv_game PRIVATE platform/vita/runtime/visual_skips.cpp)
 set_property(SOURCE platform/vita/runtime/visual_skips.cpp APPEND PROPERTY
     INCLUDE_DIRECTORIES "${CMAKE_SOURCE_DIR}/platform/vita")
+# patches/dusklight/0082 (--vita-fast-leaves): the grass and flower blocks, runtime/fast_leaves.hpp.
+set_property(SOURCE "${DUSK_ROOT}/src/d/actor/d_a_grass.cpp" APPEND PROPERTY
+    INCLUDE_DIRECTORIES "${CMAKE_SOURCE_DIR}/platform/vita")
+# patches/dusklight/0083 (--vita-fast-gd-blocks): runtime/fast_gd_blocks.hpp.
+set_property(SOURCE "${DUSK_ROOT}/libs/JSystem/src/J3DGraphBase/J3DMatBlock.cpp" APPEND PROPERTY
+    INCLUDE_DIRECTORIES "${CMAKE_SOURCE_DIR}/platform/vita")
 # J3D probe build (measurement only, patches/dusklight/0036): repeats one joint-calc step per profile
 # window on sampled frames, so the console splits the calc's cost. Never in a play or release build.
 option(TWV_VITA_J3D_PROBE "Repeat one J3D joint-calc step per profile window (measurement build)" OFF)

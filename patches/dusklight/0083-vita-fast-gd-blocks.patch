@@ -1,0 +1,176 @@
+Vita: --vita-fast-gd-blocks=off|on|verify (platform/vita/runtime/fast_gd_blocks.hpp, switch
+"gd-blocks" of fast_actors.hpp). J3DMaterial::diff writes, for every material in every game tick, up
+to eight lights (72 bytes each) and the fog (up to 55 bytes, with divisions): most of a material's
+display list. The light setup gives all the materials of a model the same light objects and fog
+values. On, a light or a fog with the values of the last one encoded is copied instead of encoded
+again, and a material with the light objects of the one before it, in the same model's diff, takes
+all its lights in one copy: the same bytes. Verify writes each list both ways and compares them, as
+0081 does. The padding at the end of a list is stored at once (always; the same zero bytes).
+
+--- a/libs/JSystem/src/J3DGraphAnimator/J3DModel.cpp
++++ b/libs/JSystem/src/J3DGraphAnimator/J3DModel.cpp
+@@ -405,8 +405,18 @@ void J3DModel::calcDiffTexMtx() {
+     }
+ }
+ 
++#if TARGET_VITA
++// Vita (patches/dusklight/0083): one model's diff, during which nothing changes a light.
++extern "C" {
++u32 twv_gd_model_serial = 0;
++}
++#endif
++
+ void J3DModel::diff() {
+     TWV_J3D_PART(2);
++#if TARGET_VITA
++    ++twv_gd_model_serial;
++#endif
+     u16 matNum = mModelData->getMaterialNum();
+     for (u16 i = 0; i < matNum; i++) {
+         j3dSys.setMatPacket(&mMatPacket[i]);
+--- a/libs/JSystem/src/J3DGraphBase/J3DMatBlock.cpp
++++ b/libs/JSystem/src/J3DGraphBase/J3DMatBlock.cpp
+@@ -466,7 +466,49 @@ void J3DColorBlockLightOn::diffColorChan() {
+     mColorChan[3].load();
+ }
+ 
++#if TARGET_VITA
++// Vita (patches/dusklight/0083, --vita-fast-gd-blocks): the lights and the fog, the same for all the
++// materials of a model, are encoded once and copied (twilight-vita:
++// platform/vita/runtime/fast_gd_blocks.hpp).
++#include "runtime/fast_gd_blocks.hpp"
++extern "C" unsigned char twv_fast_gd_blocks; // J3DMaterial.cpp: 1 while a diff may use them
++extern "C" u32 twv_gd_model_serial;          // J3DModel.cpp: one more for every model's diff
++static_assert(sizeof(J3DLightInfo) == 0x34 && sizeof(J3DFogInfo) == 0x2C);
++static twv::vita::gd::KeptBlock<sizeof(J3DLightInfo) / 4, twv::vita::gd::LightBytes>
++    sTwvLight[twv::vita::gd::MaxLights];
++static twv::vita::gd::KeptLights sTwvLights;
++static twv::vita::gd::KeptBlock<sizeof(J3DFogInfo) / 4, twv::vita::gd::FogMaxBytes> sTwvFog;
++
++static void twvDiffLights(J3DLightObj* const* lights, u32 lightObjNum) {
++    u8* const start = __GDCurrentDL->ptr;
++    const void* const* const list = reinterpret_cast<const void* const*>(lights);
++    __GDCurrentDL->ptr += sTwvLights.put(twv_gd_model_serial, list, lightObjNum, start);
++    if (__GDCurrentDL->ptr != start) {
++        return;
++    }
++    for (u32 i = 0; i < lightObjNum; i++) {
++        if (lights[i] == NULL) {
++            continue;
++        }
++        const J3DLightInfo* const info = lights[i]->getLightInfo();
++        u8* const light = __GDCurrentDL->ptr;
++        __GDCurrentDL->ptr += sTwvLight[i].put(info, light);
++        if (__GDCurrentDL->ptr == light) {
++            lights[i]->load(i);
++            sTwvLight[i].keep(info, light, __GDCurrentDL->ptr - light);
++        }
++    }
++    sTwvLights.keep(twv_gd_model_serial, list, lightObjNum, start, __GDCurrentDL->ptr - start);
++}
++#endif
++
+ void J3DColorBlockLightOn::diffLightObj(u32 lightObjNum) {
++#if TARGET_VITA
++    if (twv_fast_gd_blocks && lightObjNum <= twv::vita::gd::MaxLights) {
++        twvDiffLights(mLight, lightObjNum);
++        return;
++    }
++#endif
+     for (u32 i = 0; i < lightObjNum; i ++) {
+         if (mLight[i] != NULL) {
+             mLight[i]->load(i);
+@@ -1550,6 +1592,18 @@ void J3DPEBlockFull::patch() {
+ 
+ void J3DPEBlockFull::diffFog() {
+     GDOverflowCheck(0x37);
++#if TARGET_VITA
++    if (twv_fast_gd_blocks) {
++        const J3DFogInfo* const info = &mFog;
++        u8* const start = __GDCurrentDL->ptr;
++        __GDCurrentDL->ptr += sTwvFog.put(info, start);
++        if (__GDCurrentDL->ptr == start) {
++            mFog.load();
++            sTwvFog.keep(info, start, __GDCurrentDL->ptr - start);
++        }
++        return;
++    }
++#endif
+     mFog.load();
+ }
+ 
+--- a/libs/JSystem/src/J3DGraphBase/J3DMaterial.cpp
++++ b/libs/JSystem/src/J3DGraphBase/J3DMaterial.cpp
+@@ -18,9 +18,13 @@ extern "C" int twv_vita_fast_actor_mode(int which);
+ extern "C" void twv_vita_fast_actor_count(int which, int fast, int mismatch);
+ extern "C" {
+ unsigned char twv_fast_gd_write = 0;
++// patches/dusklight/0083 (--vita-fast-gd-blocks=off|on|verify): 1 while a diff may copy its lights
++// and fog from the last ones encoded (J3DMatBlock.cpp). Verified with the same second writing.
++unsigned char twv_fast_gd_blocks = 0;
+ }
+ namespace {
+ constexpr int TwvFastGdWrite = 11; // platform/vita/runtime/fast_actors.hpp FastGdWrite
++constexpr int TwvFastGdBlocks = 12; // FastGdBlocks
+ u8 sTwvGdFastBytes[0x2000];
+ }
+ #endif
+@@ -285,14 +289,17 @@ void J3DMaterial::diff(u32 diffFlags) {
+         mColorBlock->diff(diffFlags);
+ #if TARGET_VITA
+         };
+-        const int twvMode = twv_vita_fast_actor_mode(TwvFastGdWrite);
+-        if (twvMode == 2) {
++        const int twvWrite = twv_vita_fast_actor_mode(TwvFastGdWrite);
++        const int twvBlocks = twv_vita_fast_actor_mode(TwvFastGdBlocks);
++        if (twvWrite == 2 || twvBlocks == 2) {
+             // The blocks' diffs only write the list (and loadTexNo's scale table, the same values
+             // both times), so writing it twice from the same start leaves the original bytes.
+             const u32 start = GDGetCurrOffset();
+-            twv_fast_gd_write = 1;
++            twv_fast_gd_write = twvWrite != 0;
++            twv_fast_gd_blocks = twvBlocks != 0;
+             twvDiff();
+             twv_fast_gd_write = 0;
++            twv_fast_gd_blocks = 0;
+             const u32 fastSize = GDGetCurrOffset() - start;
+             const bool kept = fastSize <= sizeof sTwvGdFastBytes;
+             if (kept) std::memcpy(sTwvGdFastBytes, __GDCurrentDL->start + start, fastSize);
+@@ -305,12 +312,16 @@ void J3DMaterial::diff(u32 diffFlags) {
+             } else if (kept) {
+                 mismatch = std::memcmp(sTwvGdFastBytes, __GDCurrentDL->start + start, size) != 0;
+             }
+-            twv_vita_fast_actor_count(TwvFastGdWrite, 0, mismatch);
++            if (twvWrite == 2) twv_vita_fast_actor_count(TwvFastGdWrite, 0, mismatch);
++            if (twvBlocks == 2) twv_vita_fast_actor_count(TwvFastGdBlocks, 0, mismatch);
+         } else {
+-            twv_fast_gd_write = twvMode == 1;
++            twv_fast_gd_write = twvWrite == 1;
++            twv_fast_gd_blocks = twvBlocks == 1;
+             twvDiff();
+             twv_fast_gd_write = 0;
+-            if (twvMode == 1) twv_vita_fast_actor_count(TwvFastGdWrite, 1, -1);
++            twv_fast_gd_blocks = 0;
++            if (twvWrite == 1) twv_vita_fast_actor_count(TwvFastGdWrite, 1, -1);
++            if (twvBlocks == 1) twv_vita_fast_actor_count(TwvFastGdBlocks, 1, -1);
+         }
+ #endif
+ 
+--- a/libs/JSystem/src/J3DGraphBase/J3DPacket.cpp
++++ b/libs/JSystem/src/J3DGraphBase/J3DPacket.cpp
+@@ -83,7 +83,15 @@ void J3DDisplayListObj::beginDL() {
+ }
+ 
+ u32 J3DDisplayListObj::endDL() {
++#if TARGET_VITA
++    // Vita (patches/dusklight/0083): GDPadCurr32's zero bytes up to the next 32, stored at once.
++    u8* const pad = __GDCurrentDL->ptr;
++    const u32 padSize = (0u - (u32)(uintptr_t)pad) & 0x1F;
++    memset(pad, 0, padSize);
++    __GDCurrentDL->ptr = pad + padSize;
++#else
+     GDPadCurr32();
++#endif
+     OSRestoreInterrupts(sInterruptFlag);
+     mSize = GDGetGDLObjOffset(&sGDLObj);
+     GDFlushCurrToMem();

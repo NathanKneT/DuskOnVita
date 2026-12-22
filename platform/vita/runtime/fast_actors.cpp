@@ -71,7 +71,8 @@ extern "C" void twv_vita_fast_actor_count(int which, int fast, int mismatch) {
     ++s.calls;
     s.fast += fast != 0;
     s.walks += fast == 2;
-    bool now = (s.calls & 8191) == 0; // seconds apart at dozens to hundreds of uses per tick
+    // Seconds apart at dozens to hundreds of uses per tick; anim-keys counts every animated joint.
+    bool now = (s.calls & (which == twv::vita::FastAnimKeys ? 0x7FFFFu : 8191u)) == 0;
     if (mismatch >= 0) {
         ++s.verified;
         if (mismatch) {

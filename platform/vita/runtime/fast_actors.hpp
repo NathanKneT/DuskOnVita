@@ -40,14 +40,32 @@ constexpr const char* FastActorModeNames[] = {"off", "on", "verify"};
 //  gd-write (dusklight 0081): a material's diff (each tick's draw step) writes its display list with
 //    each u16/u32 value stored at once instead of byte by byte through a reloaded cursor: the same
 //    bytes. Not limited to actor execute. Verify writes each list both ways and compares them.
+//  gd-blocks (dusklight 0083, runtime/fast_gd_blocks.hpp): in the same diff, the lights and the fog,
+//    which are the same for all the materials of a model, are encoded once and copied. Verify
+//    writes each list both ways and compares them, as for gd-write.
+//  hidden-diff (dusklight 0084): the lists a diff writes are read by the painter only, so in a game
+//    tick that another tick follows before the paint, whose diff writes them again, they are not
+//    written. Verify writes them all, and counts the lists the painter reads that the shown tick
+//    had not written (on: those are written then).
+//  leaves-update (dusklight 0085): each tick the grass and the flowers build 184 sway matrices and
+//    one matrix per blade in view. On, a sway matrix is built when the first blade uses it, and a
+//    blade's matrix, read by the painter only, is not built in a tick that another tick follows;
+//    the blades' state is the same. Verify runs both and compares the state and the matrices.
+//  anim-keys (dusklight 0087): a joint's animation curves are searched for the frame's keys with
+//    integer comparisons instead of float ones: the same keys, and the same interpolation between
+//    them. Not limited to actor execute. Verify runs both for every joint and compares the transforms.
 enum FastActorSwitch : int { FastObstacle = 0, FastSearch = 1, FastBgList = 2, FastFlowBind = 3,
                              FastMtx = 4, FastSearchIndex = 5, FastHair = 6, FastRnd = 7, FastEnvelopes = 8,
                              FastPad = 9, FastPadEvents = 10, FastGdWrite = 11,
+                             FastGdBlocks = 12, FastHiddenDiff = 13, FastLeavesUpdate = 14,
+                             FastAnimKeys = 15,
                              FastActorSwitchCount };
 constexpr const char* FastActorSwitchNames[FastActorSwitchCount] = {"obstacle", "search", "bg-list",
                                                                     "flow-bind", "mtx", "search-index",
                                                                     "hair", "rnd", "envelopes", "pad",
-                                                                    "pad-events", "gd-write"};
+                                                                    "pad-events", "gd-write", "gd-blocks",
+                                                                    "hidden-diff", "leaves-update",
+                                                                    "anim-keys"};
 
 // "--vita-fast-<name>=off|on|verify" for a known name: 1 (choices[name] set), -1 for another value
 // or a second time, 0 for any other token.

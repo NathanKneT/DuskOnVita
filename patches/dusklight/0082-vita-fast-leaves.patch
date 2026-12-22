@@ -1,0 +1,395 @@
+Vita: --vita-fast-leaves=off|on|verify (platform/vita/runtime/fast_leaves.hpp, switch "leaves" of
+fast_painter.hpp). Dusklight joins a room's grass blades (and flowers) into one draw: each blade's
+positions are multiplied by its matrix on the CPU, then every vertex goes out through four GX calls,
+ten FIFO writes that each reload and move the write position; and the room's list is walked once per
+bucket. On the console that is most of the "opa_packet" list: 6.4 ms per frame in Ordon village centre
+and 3.9 in Kakariko (15 Dec 2026). On, one walk sorts the blades into their buckets in the list's
+order, and each blade's vertices are written into the FIFO as one block (aurora 0031): the same
+bytes in the same order. Verify draws the original way and compares every blade's bytes and place.
+
+--- a/src/d/actor/d_flower.inc
++++ b/src/d/actor/d_flower.inc
+@@ -863,6 +863,9 @@ static void flower_emit(const batch::LeafTemplate& tpl, const Vec* xformedPos, G
+     }
+ }
+ 
++#if TARGET_VITA
++static TwvLeafLists<1000, 3> sTwvFlowerLists;
++#endif
+ void dFlower_packet_c::draw() {
+     ZoneScoped;
+     dScnKy_env_light_c* kankyo = dKy_getEnvlight();
+@@ -944,13 +947,41 @@ void dFlower_packet_c::draw() {
+         GXLoadPosMtxImm(identity, GX_PNMTX0);
+         GXLoadNrmMtxImm(j3dSys.getViewMtx(), 0);
+ 
++#if TARGET_VITA
++        // Vita (patches/dusklight/0082): --vita-fast-leaves, as in d_grass.inc.
++        const int twvLeaves = twv_vita_fast_leaves();
++        if (twvLeaves != 0) {
++            sTwvFlowerLists.clear();
++            for (dFlower_data_c* flower = first; flower != nullptr; flower = flower->mp_next) {
++                if (cLib_checkBit<u8>(flower->m_state, 4) ||
++                    cLib_checkBit<u8>(flower->m_state, 0x40))
++                {
++                    continue;
++                }
++                sTwvFlowerLists.add(cLib_checkBit<u8>(flower->m_state, 8) != 0, flower - m_data);
++            }
++        }
++        auto twvFlower = [&](u16 leaf) { return leaf == TwvLeafEnd ? nullptr : &m_data[leaf]; };
++        twv::vita::leaves::Tally twvTally;
++#endif
+         for (int bucket = 0; bucket < 2; bucket++) {
+             const bool cut = bucket != 0;
+             const batch::LeafTemplate& tpl = cut ? mTplHana00Cut : mTplHana00;
+ 
+             bool open = false;
+             u32 emitted = 0;
++#if TARGET_VITA
++            dFlower_data_c* twvExpected = nullptr;
++            if (twvLeaves != 0) {
++                twvExpected = twvFlower(sTwvFlowerLists.first[bucket]);
++            }
++            for (dFlower_data_c* flower = twvLeaves == 1 ? twvExpected : first; flower != nullptr;
++                 flower = twvLeaves == 1 ? twvFlower(sTwvFlowerLists.next[flower - m_data]) :
++                                           flower->mp_next)
++            {
++#else
+             for (dFlower_data_c* flower = first; flower != nullptr; flower = flower->mp_next) {
++#endif
+                 if (cLib_checkBit<u8>(flower->m_state, 4) ||
+                     cLib_checkBit<u8>(flower->m_state, 0x40))
+                 {
+@@ -963,18 +994,62 @@ void dFlower_packet_c::draw() {
+                 if (!open) {
+                     GXBegin(GX_TRIANGLES, GX_VTXFMT1, GX_AUTO);
+                     open = true;
++#if TARGET_VITA
++                    if (twvLeaves != 0) {
++                        sTwvLeafShape.prepare(tpl, reinterpret_cast<Vec*>(l_flowerPos),
++                                              static_cast<const GXColor*>(nullptr));
++                    }
++#endif
+                 }
+                 split_batch(emitted, tpl.vtxCount);
+ 
+                 Mtx interpMtx;
+                 MtxP mtx = get_model_mtx(flower->m_modelMtx, interpMtx);
++#if TARGET_VITA
++                const u32 twvBytes = sTwvLeafShape.vertices * twv::vita::leaves::FlowerStride;
++                if (twvLeaves == 1) {
++                    u8* const out = GXReserveVtxBlock(twvBytes);
++                    if (out != NULL) {
++                        const GXColor amb = hana00_amb_color(flower, tevstr);
++                        sTwvLeafShape.flower(out, mtx, amb.r, amb.g, amb.b, amb.a);
++                        GXCommitVtxBlock(twvBytes);
++                        twvTally.blades++;
++                        continue;
++                    }
++                    twvTally.original++;
++                }
++#endif
+                 transform_positions(tpl, reinterpret_cast<Vec*>(l_flowerPos), mtx, xfPos);
+                 flower_emit(tpl, xfPos, hana00_amb_color(flower, tevstr));
++#if TARGET_VITA
++                if (twvLeaves == 2) {
++                    const GXColor amb = hana00_amb_color(flower, tevstr);
++                    sTwvLeafShape.flower(sTwvLeafBytes, mtx, amb.r, amb.g, amb.b, amb.a);
++                    twvTally.verified++;
++                    if (twvExpected != flower || twv_leaf_bytes_differ(twvBytes)) {
++                        twvTally.mismatches++;
++                    }
++                    if (twvExpected != NULL) {
++                        twvExpected = twvFlower(sTwvFlowerLists.next[twvExpected - m_data]);
++                    }
++                }
++#endif
+             }
++#if TARGET_VITA
++            if (twvLeaves == 2 && twvExpected != NULL) {
++                twvTally.mismatches++;
++            }
++#endif
+             if (open) {
+                 GXEnd();
+             }
+         }
++#if TARGET_VITA
++        if (twvLeaves != 0) {
++            twv_vita_fast_leaves_note(twvTally.blades, twvTally.original, twvTally.verified,
++                                      twvTally.mismatches);
++        }
++#endif
+     }
+ 
+     // --- hana01 ---
+@@ -1027,13 +1102,47 @@ void dFlower_packet_c::draw() {
+ 
+         const batch::LeafTemplate* const buckets[3] = {
+             &mTplHana01, &mTplHana01Cut00, &mTplHana01Cut};
++#if TARGET_VITA
++        const int twvLeaves = twv_vita_fast_leaves();
++        static u8 sTwvFlowerIdx[1000];
++        if (twvLeaves != 0) {
++            sTwvFlowerLists.clear();
++            int listIdx = 0;
++            for (dFlower_data_c* flower = first; flower != NULL; flower = flower->mp_next, listIdx++) {
++                if (cLib_checkBit<u8>(flower->m_state, 4) ||
++                    !cLib_checkBit<u8>(flower->m_state, 0x40))
++                {
++                    continue;
++                }
++                sTwvFlowerIdx[flower - m_data] = listIdx & 7;
++                sTwvFlowerLists.add(cLib_checkBit<u8>(flower->m_state, 8)    ? 2 :
++                                    cLib_checkBit<u8>(flower->m_state, 0x10) ? 1 :
++                                                                               0,
++                                    flower - m_data);
++            }
++        }
++        auto twvFlower = [&](u16 leaf) { return leaf == TwvLeafEnd ? nullptr : &m_data[leaf]; };
++        twv::vita::leaves::Tally twvTally;
++#endif
+         for (int bucket = 0; bucket < 3; bucket++) {
+             const batch::LeafTemplate& tpl = *buckets[bucket];
+ 
+             bool open = false;
+             u32 emitted = 0;
+             int idx = 0;
++#if TARGET_VITA
++            dFlower_data_c* twvExpected = nullptr;
++            if (twvLeaves != 0) {
++                twvExpected = twvFlower(sTwvFlowerLists.first[bucket]);
++            }
++            for (dFlower_data_c* flower = twvLeaves == 1 ? twvExpected : first; flower != nullptr;
++                 flower = twvLeaves == 1 ? twvFlower(sTwvFlowerLists.next[flower - m_data]) :
++                                           flower->mp_next,
++                idx++)
++            {
++#else
+             for (dFlower_data_c* flower = first; flower != NULL; flower = flower->mp_next, idx++) {
++#endif
+                 if (cLib_checkBit<u8>(flower->m_state, 4) ||
+                     !cLib_checkBit<u8>(flower->m_state, 0x40))
+                 {
+@@ -1049,18 +1158,64 @@ void dFlower_packet_c::draw() {
+                 if (!open) {
+                     GXBegin(GX_TRIANGLES, GX_VTXFMT1, GX_AUTO);
+                     open = true;
++#if TARGET_VITA
++                    if (twvLeaves != 0) {
++                        sTwvLeafShape.prepare(tpl, mp_pos, static_cast<const GXColor*>(nullptr));
++                    }
++#endif
+                 }
+                 split_batch(emitted, tpl.vtxCount);
+ 
+                 Mtx interpMtx;
+                 MtxP mtx = get_model_mtx(flower->m_modelMtx, interpMtx);
++#if TARGET_VITA
++                const u32 twvBytes = sTwvLeafShape.vertices * twv::vita::leaves::FlowerStride;
++                if (twvLeaves == 1) {
++                    idx = sTwvFlowerIdx[flower - m_data]; // only idx & 7 counts
++                    u8* const out = GXReserveVtxBlock(twvBytes);
++                    if (out != NULL) {
++                        const GXColor amb = hana01_amb_color(idx, tevstr);
++                        sTwvLeafShape.flower(out, mtx, amb.r, amb.g, amb.b, amb.a);
++                        GXCommitVtxBlock(twvBytes);
++                        twvTally.blades++;
++                        continue;
++                    }
++                    twvTally.original++;
++                }
++#endif
+                 transform_positions(tpl, mp_pos, mtx, xfPos);
+                 flower_emit(tpl, xfPos, hana01_amb_color(idx, tevstr));
++#if TARGET_VITA
++                if (twvLeaves == 2) {
++                    const GXColor amb = hana01_amb_color(idx, tevstr);
++                    sTwvLeafShape.flower(sTwvLeafBytes, mtx, amb.r, amb.g, amb.b, amb.a);
++                    twvTally.verified++;
++                    if (twvExpected != flower || twv_leaf_bytes_differ(twvBytes) ||
++                        sTwvFlowerIdx[flower - m_data] != (idx & 7))
++                    {
++                        twvTally.mismatches++;
++                    }
++                    if (twvExpected != NULL) {
++                        twvExpected = twvFlower(sTwvFlowerLists.next[twvExpected - m_data]);
++                    }
++                }
++#endif
++            }
++#if TARGET_VITA
++            if (twvLeaves == 2 && twvExpected != NULL) {
++                twvTally.mismatches++;
+             }
++#endif
+             if (open) {
+                 GXEnd();
+             }
+         }
++#if TARGET_VITA
++        if (twvLeaves != 0) {
++            twv_vita_fast_leaves_note(twvTally.blades, twvTally.original, twvTally.verified,
++                                      twvTally.mismatches);
++        }
++#endif
+     }
+ 
+     GXSetNumTevStages(1);
+--- a/src/d/actor/d_grass.inc
++++ b/src/d/actor/d_grass.inc
+@@ -705,6 +705,43 @@ static void blade_emit(const batch::LeafTemplate& tpl, const Vec* xformedPos,
+     }
+ }
+ 
++#if TARGET_VITA
++// Vita (patches/dusklight/0082): --vita-fast-leaves=off|on|verify (twilight-vita:
++// platform/vita/runtime/fast_leaves.hpp, also used by d_flower.inc). On, the blades of a room are
++// sorted into their buckets in one walk of the list, in the list's order, and each blade's vertices
++// are written into the FIFO as one block: the same bytes as blade_emit's calls. Verify draws the
++// original way and compares every blade's bytes, and the buckets' order, with the fast way's.
++#include "runtime/fast_leaves.hpp"
++static_assert(batch::LeafTemplate::kMaxVtx <= twv::vita::leaves::MaxVertices &&
++              batch::LeafTemplate::kMaxPosRefs <= twv::vita::leaves::MaxPositions);
++static twv::vita::leaves::Shape sTwvLeafShape;
++static u8 sTwvLeafBytes[twv::vita::leaves::MaxVertices * twv::vita::leaves::FlowerStride];
++static constexpr u16 TwvLeafEnd = 0xFFFF;
++// The leaves of one room by bucket: first[bucket], then next[leaf], as places in m_data.
++template <int Leaves, int Buckets>
++struct TwvLeafLists {
++    u16 first[Buckets];
++    u16* last[Buckets];
++    u16 next[Leaves];
++    void clear() {
++        for (int i = 0; i < Buckets; i++) {
++            first[i] = TwvLeafEnd;
++            last[i] = &first[i];
++        }
++    }
++    void add(int bucket, u16 leaf) {
++        *last[bucket] = leaf;
++        next[leaf] = TwvLeafEnd;
++        last[bucket] = &next[leaf];
++    }
++};
++// The bytes the original calls have just written against the ones the fast way would have.
++static bool twv_leaf_bytes_differ(u32 nbytes) {
++    const u8* end = GXReserveVtxBlock(0);
++    return end == NULL || memcmp(end - nbytes, sTwvLeafBytes, nbytes) != 0;
++}
++#endif
++
+ void dGrass_packet_c::draw() {
+     ZoneScoped;
+     dScnKy_env_light_c* kankyo = dKy_getEnvlight();
+@@ -846,6 +883,26 @@ void dGrass_packet_c::draw() {
+ 
+         // buckets: (kusa05 vs tengusa) x (standing vs cut)
+         bool hasRegrowing = false;
++#if TARGET_VITA
++        const int twvLeaves = twv_vita_fast_leaves();
++        static TwvLeafLists<1500, 4> twvLists;
++        if (twvLeaves != 0) {
++            twvLists.clear();
++            for (dGrass_data_c* blade = first; blade != NULL; blade = blade->mp_next) {
++                if (cLib_checkBit<u8>(blade->field_0x01, 2)) {
++                    continue;
++                }
++                if (blade->field_0x02 < -1) {
++                    hasRegrowing = true;
++                    continue;
++                }
++                const bool bladeKusaTex = blade->field_0x05 <= 3 || blade->field_0x05 >= 10;
++                twvLists.add((bladeKusaTex ? 0 : 2) + (blade->field_0x02 < 0), blade - m_data);
++            }
++        }
++        auto twvBlade = [&](u16 leaf) { return leaf == TwvLeafEnd ? NULL : &m_data[leaf]; };
++        twv::vita::leaves::Tally twvTally;
++#endif
+         for (int bucket = 0; bucket < 4; bucket++) {
+             const bool kusaTex = bucket < 2;
+             const bool cut = (bucket & 1) != 0;
+@@ -854,7 +911,17 @@ void dGrass_packet_c::draw() {
+ 
+             bool open = false;
+             u32 emitted = 0;
++#if TARGET_VITA
++            dGrass_data_c* twvExpected = NULL; // verify: the bucket's next blade by its list
++            if (twvLeaves != 0) {
++                twvExpected = twvBlade(twvLists.first[bucket]);
++            }
++            for (dGrass_data_c* blade = twvLeaves == 1 ? twvExpected : first; blade != NULL;
++                 blade = twvLeaves == 1 ? twvBlade(twvLists.next[blade - m_data]) : blade->mp_next)
++            {
++#else
+             for (dGrass_data_c* blade = first; blade != NULL; blade = blade->mp_next) {
++#endif
+                 if (cLib_checkBit<u8>(blade->field_0x01, 2)) {
+                     continue;  // clipped
+                 }
+@@ -891,20 +958,64 @@ void dGrass_packet_c::draw() {
+                     GFSetTevColorS10(GX_TEVREG1, reg1);
+                     GXBegin(GX_TRIANGLES, GX_VTXFMT1, GX_AUTO);
+                     open = true;
++#if TARGET_VITA
++                    if (twvLeaves != 0) {
++                        sTwvLeafShape.prepare(tpl, mp_pos, mp_colors);
++                    }
++#endif
+                 }
+ 
+                 split_batch(emitted, tpl.vtxCount);
+ 
+                 Mtx interpMtx;
+                 MtxP mtx = get_model_mtx(blade->m_modelMtx, interpMtx);
++#if TARGET_VITA
++                const u32 twvBytes = sTwvLeafShape.vertices * twv::vita::leaves::GrassStride;
++                if (twvLeaves == 1) {
++                    u8* const out = GXReserveVtxBlock(twvBytes);
++                    if (out != NULL) {
++                        const GXColor amb = blade_amb_color(blade, tevstr);
++                        sTwvLeafShape.grass(out, mtx, amb.r, amb.g, amb.b);
++                        GXCommitVtxBlock(twvBytes);
++                        twvTally.blades++;
++                        continue;
++                    }
++                    twvTally.original++; // the original calls grow the buffer
++                }
++#endif
+                 transform_positions(tpl, mp_pos, mtx, xfPos);
+                 blade_emit(tpl, xfPos, mp_colors, blade_amb_color(blade, tevstr));
++#if TARGET_VITA
++                if (twvLeaves == 2) {
++                    const GXColor amb = blade_amb_color(blade, tevstr);
++                    sTwvLeafShape.grass(sTwvLeafBytes, mtx, amb.r, amb.g, amb.b);
++                    twvTally.verified++;
++                    if (twvExpected != blade || twv_leaf_bytes_differ(twvBytes)) {
++                        twvTally.mismatches++;
++                    }
++                    if (twvExpected != NULL) {
++                        twvExpected = twvBlade(twvLists.next[twvExpected - m_data]);
++                    }
++                }
++#endif
++            }
++#if TARGET_VITA
++            if (twvLeaves == 2 && twvExpected != NULL) {
++                twvTally.mismatches++; // the list holds a blade the original loop did not draw
+             }
++#endif
+             if (open) {
+                 GXEnd();
+             }
+         }
+ 
++#if TARGET_VITA
++        if (twvLeaves != 0) {
++            twv_vita_fast_leaves_note(twvTally.blades, twvTally.original, twvTally.verified,
++                                      twvTally.mismatches);
++        }
++#endif
++
+         // regrowing blades have per-blade TEVREG2 alpha
+         // draw them with the original immediate path
+         if (hasRegrowing) {

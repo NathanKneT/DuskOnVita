@@ -1,0 +1,33 @@
+Vita: room for a block of vertex data at the FIFO's write position (dusklight 0082, the grass and
+flower blocks). NULL while a display list is recorded or when the buffer would have to grow: the
+caller then uses the original vertex calls. Nothing changes for a build that does not call it.
+
+--- a/include/dolphin/gx/GXVert.h
++++ b/include/dolphin/gx/GXVert.h
+@@ -132,6 +132,11 @@ void GXCmd1u64(const u64 x);
+ #if TARGET_VITA
+ // False leaves a short display list untouched; caller uses original scalar stores.
+ bool GXTryCmdBlock(const void* data, u32 nbytes);
++// Room for nbytes of the open draw's vertex data at the FIFO's write position, or NULL when a
++// display list is being recorded or the buffer would have to grow (the caller then uses the original
++// vertex calls). GXCommitVtxBlock moves the write position over the bytes written there.
++u8* GXReserveVtxBlock(u32 nbytes);
++void GXCommitVtxBlock(u32 nbytes);
+ #endif
+ 
+ void GXParam1u8(const u8 x);
+--- a/lib/dolphin/gx/GXVert.cpp
++++ b/lib/dolphin/gx/GXVert.cpp
+@@ -250,6 +250,12 @@ bool GXTryCmdBlock(const void* data, u32 nbytes) {
+   write_data(data,nbytes);
+   return true;
+ }
++u8* GXReserveVtxBlock(u32 nbytes) {
++  using namespace aurora::gx::fifo;
++  if (detail::sInDisplayList || nbytes > detail::sBufferCapacity - detail::sBufferSize) return nullptr;
++  return detail::sBufferData + detail::sBufferSize;
++}
++void GXCommitVtxBlock(u32 nbytes) { aurora::gx::fifo::detail::sBufferSize += nbytes; }
+ #endif
+ 
+ void GXParam1u8(const u8 x) { aurora::gx::fifo::write_u8(x); }

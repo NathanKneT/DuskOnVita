@@ -1,0 +1,141 @@
+Vita: --vita-fast-hud=off|on|verify (platform/vita/runtime/fast_painter.hpp). A J2D material's TEV
+block makes 13 GX calls and 9 more per stage for every HUD element drawn, 163 of them per frame in
+Ordon village (console, 15 Dec 2026), and sends the same registers two to six times on the way to
+their last value. On, GXLoadTevSetup (patches/aurora/0033) writes each register once, as one block:
+fewer calls on the game thread and fewer commands for the GX worker, with the same registers and the
+same shadow state afterwards. While a display list is recorded, or when the FIFO has no room, the
+original calls run. Verify runs the original calls and compares what they leave with the block's.
+
+--- a/libs/JSystem/src/J2DGraph/J2DMatBlock.cpp
++++ b/libs/JSystem/src/J2DGraph/J2DMatBlock.cpp
+@@ -9,6 +9,60 @@
+ 
+ #include "JSystem/JKernel/JKRHeap.h"
+ 
++#if TARGET_VITA
++// Vita (patches/dusklight/0086): --vita-fast-hud=off|on|verify (runtime/fast_painter.hpp). The TEV
++// blocks' setGX makes 13 GX calls and 9 more per stage, and most of them load, change and send a
++// register that a later call sends again: a stage's colour and alpha registers go out twice and three
++// times, the konst selection registers up to six times. On, GXLoadTevSetup writes each register once,
++// with the value the last call would leave; the arrays below already hold most of them in register
++// form. Verify: the original calls run, and their registers are compared with GXLoadTevSetup's.
++extern "C" int twv_vita_fast_hud(void);
++extern "C" void twv_vita_fast_hud_note(int what); // 0 written once, 1 original calls, 2 same, 3 mismatch
++
++struct TwvTevSetup : GXTevSetup {
++    bool expected = false;
++
++    TwvTevSetup(u32 num, const J2DTevOrder* order, const J2DGXColorS10* color, const J2DTevStage* stage,
++                const JUtility::TColor* kColor, const u8* colorSel, const u8* alphaSel,
++                const J2DTevSwapModeTable* swapTable, const J2DIndTevStage* ind) {
++        static_assert(sizeof(J2DTevOrder) == 4 && sizeof(J2DTevStage) == 8 && sizeof(J2DIndTevStage) == 4 &&
++                      sizeof(J2DTevSwapModeTable) == 1 && sizeof(J2DGXColorS10) == sizeof(GXColorS10) &&
++                      sizeof(JUtility::TColor) == sizeof(GXColor));
++        count = num;
++        orders = reinterpret_cast<const u8*>(order);
++        stages = reinterpret_cast<const u8*>(stage);
++        indirect = reinterpret_cast<const u32*>(ind);
++        kColorSel = colorSel;
++        kAlphaSel = alphaSel;
++        swapTables = reinterpret_cast<const u8*>(swapTable);
++        colors = color;
++        kColors = kColor;
++    }
++    // True: all is written, the calls are left out.
++    bool load() {
++        const int mode = twv_vita_fast_hud();
++        if (mode == 0) {
++            return false;
++        }
++        if (mode == 1 && GXLoadTevSetup(this)) {
++            twv_vita_fast_hud_note(0);
++            return true;
++        }
++        expected = mode == 2 && GXExpectTevSetup(this);
++        if (!expected) {
++            twv_vita_fast_hud_note(1);
++        }
++        return false;
++    }
++    // After the calls.
++    ~TwvTevSetup() {
++        if (expected) {
++            twv_vita_fast_hud_note(GXCheckTevSetup() ? 2 : 3);
++        }
++    }
++};
++#endif
++
+ void J2DColorBlock::initialize() {
+     for (int i = 0; i < 2; i++) {
+         mMatColor[i] = JUtility::TColor(j2dDefaultColInfo);
+@@ -354,6 +408,13 @@ void J2DTevBlock1::shiftDeleteFlag(u8, bool) {
+ void J2DTevBlock1::setGX() {
+     loadTexture(GX_TEXMAP0, 0);
+     (void)bool(mFont);
++#if TARGET_VITA
++    TwvTevSetup twvSetup(1, mTevOrder, mTevColor, mTevStage, mTevKColor, mTevKColorSel, mTevKAlphaSel,
++                         mTevSwapModeTable, mIndTevStage);
++    if (twvSetup.load()) {
++        return;
++    }
++#endif
+     GXSetTevOrder(GX_TEVSTAGE0, (GXTexCoordID)mTevOrder[0].getTexCoord(), (GXTexMapID)mTevOrder[0].getTexMap(), (GXChannelID)mTevOrder[0].getColor());
+ 
+     for (int i = 0; i < 4; i++) {
+@@ -776,6 +837,13 @@ void J2DTevBlock2::setGX() {
+     }
+ 
+     (void)bool(mFont);
++#if TARGET_VITA
++    TwvTevSetup twvSetup(mTevStageNum, mTevOrder, mTevColor, mTevStage, mTevKColor, mTevKColorSel, mTevKAlphaSel,
++                         mTevSwapModeTable, mIndTevStage);
++    if (twvSetup.load()) {
++        return;
++    }
++#endif
+ 
+     for (int i = 0; i < mTevStageNum; i++) {
+         GXSetTevOrder(GXTevStageID(i), (GXTexCoordID)mTevOrder[i].getTexCoord(), (GXTexMapID)mTevOrder[i].getTexMap(), (GXChannelID)mTevOrder[i].getColor());
+@@ -1227,6 +1295,13 @@ void J2DTevBlock4::setGX() {
+         loadTexture(GXTexMapID(i), i);
+     }
+     (void)bool(mFont);
++#if TARGET_VITA
++    TwvTevSetup twvSetup(mTevStageNum, mTevOrder, mTevColor, mTevStage, mTevKColor, mTevKColorSel, mTevKAlphaSel,
++                         mTevSwapModeTable, mIndTevStage);
++    if (twvSetup.load()) {
++        return;
++    }
++#endif
+     for (int i = 0; i < mTevStageNum; i++) {
+         GXSetTevOrder(GXTevStageID(i), (GXTexCoordID)mTevOrder[i].getTexCoord(), (GXTexMapID)mTevOrder[i].getTexMap(), (GXChannelID)mTevOrder[i].getColor());
+     }
+@@ -1667,6 +1742,13 @@ void J2DTevBlock8::setGX() {
+         loadTexture(GXTexMapID(i), i);
+     }
+     (void)bool(mFont);
++#if TARGET_VITA
++    TwvTevSetup twvSetup(mTevStageNum, mTevOrder, mTevColor, mTevStage, mTevKColor, mTevKColorSel, mTevKAlphaSel,
++                         mTevSwapModeTable, mIndTevStage);
++    if (twvSetup.load()) {
++        return;
++    }
++#endif
+     for (int i = 0; i < mTevStageNum; i++) {
+         GXSetTevOrder(GXTevStageID(i), (GXTexCoordID)mTevOrder[i].getTexCoord(), (GXTexMapID)mTevOrder[i].getTexMap(), (GXChannelID)mTevOrder[i].getColor());
+     }
+@@ -2107,6 +2189,13 @@ void J2DTevBlock16::setGX() {
+         loadTexture(GXTexMapID(i), i);
+     }
+     (void)bool(mFont);
++#if TARGET_VITA
++    TwvTevSetup twvSetup(mTevStageNum, mTevOrder, mTevColor, mTevStage, mTevKColor, mTevKColorSel, mTevKAlphaSel,
++                         mTevSwapModeTable, mIndTevStage);
++    if (twvSetup.load()) {
++        return;
++    }
++#endif
+     for (int i = 0; i < mTevStageNum; i++) {
+         GXSetTevOrder(GXTevStageID(i), (GXTexCoordID)mTevOrder[i].getTexCoord(), (GXTexMapID)mTevOrder[i].getTexMap(), (GXChannelID)mTevOrder[i].getColor());
+     }

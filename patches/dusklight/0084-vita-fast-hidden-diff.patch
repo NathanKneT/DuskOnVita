@@ -1,0 +1,195 @@
+Vita: --vita-fast-hidden-diff=off|on|verify (switch "hidden-diff" of
+platform/vita/runtime/fast_actors.hpp). With fixed game ticks a slow frame runs two ticks and paints
+the second one's draw only. The first one's draw still wrote every material's display list (the J3D
+"diff" part), which nobody reads: the painter runs after the second tick, whose draw writes the
+lists of everything it shows again. On, those diffs write nothing. Everything else in the draw step
+runs as before, material animations included. A list left unwritten is marked until a shown tick
+writes it; every place that calls a shape packet's own list (the material and shape packets, the
+mirror's and the invisible models' packets) counts a mark it meets as a mismatch and, on, writes that
+list first. Verify writes every list and only marks. A tick after which a menu takes its picture of the screen is
+painted, so it counts as shown (dMw_isCapturePending, as in 0045). One thing does change: Aurora's texture
+scale table, which a diff fills too, is not filled in those ticks. A few materials copy it into their
+lists; this port's renderer does not use the value.
+
+--- a/libs/JSystem/include/JSystem/J3DGraphBase/J3DPacket.h
++++ b/libs/JSystem/include/JSystem/J3DGraphBase/J3DPacket.h
+@@ -196,6 +196,12 @@ public:
+     /* 0x0C */ void* mpUserArea;
+ };  // Size: 0x10
+ 
++#if TARGET_VITA
++// Vita (patches/dusklight/0084): a shape packet's flag bit, its differed list was left unwritten by
++// a game tick that is not shown (J3DModel::diff). The game's own bits are 0x01 and J3DShpFlag_*.
++constexpr u32 TwvListNotWritten = 0x80000000;
++#endif
++
+ /**
+  * @ingroup jsystem-j3d
+  * 
+@@ -280,6 +286,16 @@ public:
+     /* 0x38 */ J3DModel* mpModel;
+ };  // Size: 0x3C
+ 
++#if TARGET_VITA
++// Vita (patches/dusklight/0084): to call before a shape packet's own list is (J3DPacket.cpp).
++void twv_list_left_unwritten(J3DShapePacket* shape);
++inline void twv_list_used(J3DShapePacket* shape) {
++    if (shape->checkFlag(TwvListNotWritten)) {
++        twv_list_left_unwritten(shape);
++    }
++}
++#endif
++
+ /**
+  * @ingroup jsystem-j3d
+  * 
+--- a/libs/JSystem/src/J3DGraphAnimator/J3DModel.cpp
++++ b/libs/JSystem/src/J3DGraphAnimator/J3DModel.cpp
+@@ -3,6 +3,9 @@
+ #include "JSystem/J3DGraphAnimator/J3DJoint.h"
+ #include "JSystem/J3DGraphAnimator/J3DMaterialAnm.h"
+ #include "JSystem/J3DGraphAnimator/J3DModel.h"
++#if TARGET_VITA
++#include "dusk/game_clock.h"
++#endif
+ #include "JSystem/J3DGraphAnimator/J3DShapeTable.h"
+ #include "JSystem/J3DGraphBase/J3DMaterial.h"
+ #include "JSystem/J3DGraphBase/J3DShapeMtx.h"
+@@ -410,6 +413,36 @@ void J3DModel::calcDiffTexMtx() {
+ extern "C" {
+ u32 twv_gd_model_serial = 0;
+ }
++// Vita (patches/dusklight/0084, --vita-fast-hidden-diff=off|on|verify): with fixed game ticks a
++// frame may run two ticks before it paints, and the paint shows the last one's draw. The lists a
++// diff writes are read by the painter only, and the next tick's draw writes them again before it,
++// so on, a diff in a tick that another tick follows writes nothing. The lists not written (verify:
++// the ones that would not have been) are marked until a shown tick writes them; every place that
++// calls such a list counts, and on, writes, any it still finds marked (twv_list_used, J3DPacket.h).
++extern "C" int twv_vita_fast_actor_mode(int which);
++extern "C" void twv_vita_fast_actor_count(int which, int fast, int mismatch);
++bool dMw_isCapturePending(); // the frame is painted after this tick (m_Do_main.cpp)
++static constexpr int TwvFastHiddenDiff = 13; // platform/vita/runtime/fast_actors.hpp FastHiddenDiff
++
++static bool twvDiffUnseen(J3DModel* model, u16 matNum) {
++    const int mode = twv_vita_fast_actor_mode(TwvFastHiddenDiff);
++    if (mode == 0) {
++        return false;
++    }
++    const bool unseen = dusk::game_clock::vita_tick_has_successor() && !dMw_isCapturePending();
++    for (u16 i = 0; i < matNum; i++) {
++        J3DShapePacket* const packet = model->getMatPacket(i)->mpInitShapePacket;
++        if (unseen) {
++            packet->onFlag(TwvListNotWritten);
++        } else {
++            packet->offFlag(TwvListNotWritten);
++        }
++    }
++    if (unseen) {
++        twv_vita_fast_actor_count(TwvFastHiddenDiff, mode == 1, mode == 1 ? -1 : 0);
++    }
++    return unseen && mode == 1;
++}
+ #endif
+ 
+ void J3DModel::diff() {
+@@ -418,6 +451,11 @@ void J3DModel::diff() {
+     ++twv_gd_model_serial;
+ #endif
+     u16 matNum = mModelData->getMaterialNum();
++#if TARGET_VITA
++    if (twvDiffUnseen(this, matNum)) {
++        return;
++    }
++#endif
+     for (u16 i = 0; i < matNum; i++) {
+         j3dSys.setMatPacket(&mMatPacket[i]);
+         mModelData->getMaterialNodePointer(i)->diff(mDiffFlag);
+--- a/libs/JSystem/src/J3DGraphBase/J3DPacket.cpp
++++ b/libs/JSystem/src/J3DGraphBase/J3DPacket.cpp
+@@ -237,6 +237,42 @@ extern "C" void twv_paintprof_hud_end(const char* name, unsigned long long start
+ #define TWV_J3D_PART(name) ((void)0)
+ #endif
+ 
++#if TARGET_VITA
++// Vita (patches/dusklight/0084): the painter is about to use a list that the shown tick did not
++// write. It should not happen (counted as a mismatch). On, the list is written now, by the material
++// packet it belongs to, which is not always the one being drawn: J3DDrawBuffer chains the shape
++// packets of models that share a material.
++extern "C" int twv_vita_fast_actor_mode(int which);
++extern "C" void twv_vita_fast_actor_count(int which, int fast, int mismatch);
++extern "C" u32 twv_gd_model_serial; // J3DModel.cpp
++void twv_list_left_unwritten(J3DShapePacket* shape) {
++    constexpr int TwvFastHiddenDiff = 13;
++    twv_vita_fast_actor_count(TwvFastHiddenDiff, 0, 1);
++    shape->offFlag(TwvListNotWritten);
++    if (twv_vita_fast_actor_mode(TwvFastHiddenDiff) != 1) {
++        return;
++    }
++    J3DModel* const model = shape->getModel();
++    const u16 matNum = model->getModelData()->getMaterialNum();
++    for (u16 i = 0; i < matNum; i++) {
++        J3DMatPacket* const packet = model->getMatPacket(i);
++        if (packet->mpInitShapePacket != shape) {
++            continue;
++        }
++        J3DMatPacket* const current = j3dSys.getMatPacket();
++        J3DTexture* const texture = j3dSys.getTexture();
++        j3dSys.setMatPacket(packet);
++        j3dSys.setTexture(packet->mpTexture);
++        ++twv_gd_model_serial; // 0083 keeps nothing across this
++        packet->mpMaterial->diff(shape->mDiffFlag);
++        ++twv_gd_model_serial;
++        j3dSys.setTexture(texture);
++        j3dSys.setMatPacket(current);
++        return;
++    }
++}
++#endif
++
+ void J3DMatPacket::draw() {
+     ZoneScoped;
+ #if defined(__vita__)
+@@ -268,6 +304,9 @@ void J3DMatPacket::draw() {
+ 
+     while (packet != NULL) {
+         if (packet->getDisplayListObj() != NULL) {
++#if TARGET_VITA
++            twv_list_used(packet);
++#endif
+             packet->getDisplayListObj()->callDL();
+         }
+ 
+@@ -427,6 +466,9 @@ void J3DShapePacket::draw() {
+         }
+ 
+         if (mpDisplayListObj != NULL) {
++#if TARGET_VITA
++            twv_list_used(this);
++#endif
+             mpDisplayListObj->callDL();
+         }
+ 
+--- a/src/d/actor/d_a_mirror.cpp
++++ b/src/d/actor/d_a_mirror.cpp
+@@ -244,6 +244,9 @@ void dMirror_packet_c::modelDraw(J3DModel* i_model, Mtx param_1) {
+             matPacket->callDL();
+             shape->loadPreDrawSetting();
+             if (shapePacket->getDisplayListObj() != NULL) {
++#if TARGET_VITA
++                twv_list_used(shapePacket); // patches/dusklight/0084
++#endif
+                 shapePacket->getDisplayListObj()->callDL();
+             }
+ 
+--- a/src/m_Do/m_Do_ext.cpp
++++ b/src/m_Do/m_Do_ext.cpp
+@@ -2304,6 +2304,9 @@ void mDoExt_invJntPacket::draw() {
+             do {
+                 if (!shapePkt->getShape()->checkFlag(1)) {
+                     if (shapePkt->getDisplayListObj() != NULL) {
++#if TARGET_VITA
++                        twv_list_used(shapePkt); // patches/dusklight/0084
++#endif
+                         shapePkt->getDisplayListObj()->callDL();
+                     }
+ 
