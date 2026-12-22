@@ -65,8 +65,13 @@ int wideCacheMode=0;
 // decoder, its order within a vertex and the bytes are the same. 2 (verify): the packet is also
 // decoded in one piece and compared; that result is used and the differences are counted.
 int decodeBlocksMode=0;
+// --vita-fast-decode-words (option 15, attribute_stream.hpp move_attribute): 1 the word moves, and a
+// large packet's blocks copied to the GPU's memory one by one; 2 (verify): every packet is decoded
+// both ways and compared, the old loops' result is used and the differences are counted.
+int decodeWordsMode=0;
 int patientCacheMode=0;
 uint64_t decodeBlockPackets=0,decodeBlockVertices=0,decodeBlockVerified=0,decodeBlockMismatches=0;
+uint64_t decodeWordPackets=0,decodeWordVertices=0,decodeWordCopies=0,decodeWordVerified=0,decodeWordMismatches=0;
 uint64_t residentReplayPackets=0,residentReplayBytes=0;
 uint64_t cacheValidationSerial=0;
 // G2 (GXM backend, start-up features): resident certified geometry and indices, packed formats.
@@ -540,6 +545,64 @@ public:
       pack_packed_color(AttributeStream<AttrConfig>{cfg.attrs[attr],vtxBase,arrays[attr-GX_VA_POS],cfg.vtxStride},
           output+layout.offsets[1+ch],layout.stride,draw.vtxCount);
     }
+  }
+  // --vita-fast-decode-words: every slot of the layout, F32 or packed, with the bytes of the two
+  // packers above. What has no word move (attribute_stream.hpp) goes through their loops.
+  bool pack_words(const TwvVitaVertexLayout& layout,uint8_t* output,const PackedFormats& packed,unsigned& pnSlots) const {
+    pnSlots=1;if(!draw.vtxCount)return true;
+    const uint32_t vertices=draw.vtxCount,stride=layout.stride,step=cfg.vtxStride;
+    const auto& pn=cfg.attrs[GX_VA_PNMTXIDX];
+    unsigned last=draw.immediateData.currentPnMtx;
+    if(pn.attrType==GX_DIRECT) {
+      const uint8_t* p=vtxBase+pn.offset;last=0;
+      for(uint32_t left=vertices;left;--left,p+=step)last=std::max(last,unsigned(*p));
+      last/=3u;
+    }
+    if(last>=aurora::gx::MaxPnMtx)return false;
+    pnSlots=last+1;
+    if(layout.offsets[12]!=TwvVertexAttributeAbsent) {
+      uint8_t* out=output+layout.offsets[12];
+      const auto word=[&](unsigned index) {
+        const float value=float(index);uint32_t bits=index;
+        if(packed.format[12]!=TwvFormatU8)std::memcpy(&bits,&value,4);
+        return bits;
+      };
+      if(pn.attrType==GX_DIRECT) {
+        uint32_t words[aurora::gx::MaxPnMtx];
+        for(unsigned i=0;i<pnSlots;++i)words[i]=word(i);
+        const uint8_t* p=vtxBase+pn.offset;
+        for(uint32_t left=vertices;left;--left,p+=step,out+=stride)std::memcpy(out,words+*p/3u,4);
+      } else {
+        const uint32_t bits=word(last);
+        for(uint32_t left=vertices;left;--left,out+=stride)std::memcpy(out,&bits,4);
+      }
+    }
+    const float zero[4]={},normal[3]={1.f,0.f,0.f},tex[3]={0.f,0.f,1.f};
+    const auto source=[&](unsigned attr) {
+      return AttributeStream<AttrConfig>{cfg.attrs[attr],vtxBase,arrays[attr-GX_VA_POS],step};
+    };
+    const auto numeric=[&](unsigned attr,unsigned slot,unsigned components,const float* fallback,float third=0.f) {
+      if(layout.offsets[slot]==TwvVertexAttributeAbsent)return;
+      uint8_t* out=output+layout.offsets[slot];
+      if(packed.format[slot]!=TwvFormatF32)pack_packed_numeric(source(attr),out,stride,vertices,components,true);
+      else if(!provides(attr))default_attribute_stream(out,stride,vertices,fallback,layout.components[slot]*4);
+      else if(layout.components[slot]==2)pack_numeric_attribute_st(source(attr),out,stride,vertices,components,true);
+      else pack_numeric_attribute(source(attr),out,stride,vertices,components,third,true);
+    };
+    numeric(GX_VA_POS,0,cfg.attrs[GX_VA_POS].cnt==2?2:3,zero);
+    numeric(GX_VA_NRM,11,3,normal);
+    for(unsigned ch=0;ch<2;++ch) {
+      if(layout.offsets[1+ch]==TwvVertexAttributeAbsent)continue;
+      const unsigned attr=GX_VA_CLR0+ch;uint8_t* out=output+layout.offsets[1+ch];
+      if(packed.format[1+ch]==TwvFormatU8N)pack_packed_color(source(attr),out,stride,vertices,true);
+      else if(!provides(attr))default_attribute_stream(out,stride,vertices,zero,16);
+      else pack_color_attribute(source(attr),out,stride,vertices);
+    }
+    for(unsigned tc=0;tc<8;++tc)if(layout.offsets[3+tc]!=TwvVertexAttributeAbsent) {
+      const unsigned attr=GX_VA_TEX0+(cfg.tcgs[tc].src-GX_TG_TEX0);
+      numeric(attr,3+tc,cfg.attrs[attr].cnt==1?1:2,tex,1.f);
+    }
+    return true;
   }
   // G2 oracle: validate_raw_streams' independent reference decoder, each value stored through the
   // exact inverse of its packed format (a value the format cannot hold exactly fails).
@@ -1128,6 +1191,7 @@ void* build_gpu_vertices(const Pipeline& pipeline,const aurora::gx::DrawData& da
     wideCacheMode=twv_vita_fast_painter_mode?twv_vita_fast_painter_mode(5):0;
     if(wideCacheMode && !geometryCache.set_ways(2*GeometryCache::WayCount))wideCacheMode=0;
     decodeBlocksMode=twv_vita_fast_painter_mode?twv_vita_fast_painter_mode(6):0;
+    decodeWordsMode=twv_vita_fast_painter_mode?twv_vita_fast_painter_mode(15):0;
     // --vita-fast-patient-cache (option 7): on or verify; verify also decodes every hit again.
     patientCacheMode=twv_vita_fast_painter_mode?twv_vita_fast_painter_mode(7):0;
     geometryCache.set_patient(patientCacheMode!=0);
@@ -1323,9 +1387,17 @@ void* build_gpu_vertices(const Pipeline& pipeline,const aurora::gx::DrawData& da
     const auto streamLayout=packed?packed_slots_absent(layout,pipeline.packed):layout;
     constexpr uint32_t BlockVertices=256;
     const bool blocks=decodeBlocksMode && data.vtxCount>BlockVertices && streamLayout.stride==layout.stride;
+    const bool words=decodeWordsMode==1;
+    const auto pack=[&](const VertexStage& from,uint8_t* output,unsigned& slotsOut,bool useWords) {
+      if(useWords)return from.pack_words(layout,output,pipeline.packed,slotsOut);
+      if(!from.pack_raw_streams(streamLayout,output,slotsOut))return false;
+      if(packed)from.pack_packed_slots(layout,output,pipeline.packed);
+      return true;
+    };
     // The same two packers over 256 vertices at a time: each block is a draw of its own that
-    // starts where the previous one ended in the packet and in the output.
-    const auto packBlocks=[&](uint8_t* output,unsigned& slotsOut) {
+    // starts where the previous one ended in the packet and in the output. With a scratch, a block
+    // is decoded there and copied: a packet's bytes never leave the first-level cache in between.
+    const auto packBlocks=[&](uint8_t* output,unsigned& slotsOut,uint8_t* scratch=nullptr) {
       aurora::gx::DrawData block=data;
       slotsOut=1;
       for(uint32_t first=0;first<data.vtxCount;first+=BlockVertices) {
@@ -1338,19 +1410,23 @@ void* build_gpu_vertices(const Pipeline& pipeline,const aurora::gx::DrawData& da
         const VertexStage blockStage(pipeline,block);
 #endif
         unsigned slots=1;
-        if(!blockStage.pack_raw_streams(streamLayout,output+size_t(first)*layout.stride,slots))return false;
-        if(packed)blockStage.pack_packed_slots(layout,output+size_t(first)*layout.stride,pipeline.packed);
+        uint8_t* final=output+size_t(first)*layout.stride;uint8_t* target=scratch?scratch:final;
+        if(!pack(blockStage,target,slots,words))return false;
+        if(scratch)std::memcpy(final,scratch,size_t(block.vtxCount)*layout.stride);
         slotsOut=std::max(slotsOut,slots);
       }
       return true;
     };
     if(blocks && decodeBlocksMode==1) {
-      if(!packBlocks(decoded,pnSlots)){count("invalid_position_matrix");return nullptr;}
+      // The staging buffer holds one block at a time, except when a cache keeps the packet: it would
+      // read it back from the GPU's uncached memory.
+      const bool copyBlocks=words && decoded!=out && !smallCacheable && !(cacheable && cached.mayStore);
+      if(!(copyBlocks?packBlocks(out,pnSlots,decoded):packBlocks(decoded,pnSlots)))
+        {count("invalid_position_matrix");return nullptr;}
+      if(copyBlocks){decoded=out;++decodeWordCopies;}
       ++decodeBlockPackets;decodeBlockVertices+=data.vtxCount;
     } else {
-      if(!stage.pack_raw_streams(streamLayout,decoded,pnSlots))
-        {count("invalid_position_matrix");return nullptr;}
-      if(packed)stage.pack_packed_slots(layout,decoded,pipeline.packed);
+      if(!pack(stage,decoded,pnSlots,words)){count("invalid_position_matrix");return nullptr;}
       if(blocks) { // verify: the blocks into a scratch copy, compared with the packet decoded in one piece
         std::unique_ptr<uint8_t[]> scratch(new(std::nothrow) uint8_t[outputBytes]);
         unsigned blockSlots=1;
@@ -1362,6 +1438,20 @@ void* build_gpu_vertices(const Pipeline& pipeline,const aurora::gx::DrawData& da
             ++decodeBlockMismatches;
             twv::vita::telemetryEvent("decode_blocks_mismatch",decodeBlockMismatches);
           }
+        }
+      }
+    }
+    if(words){++decodeWordPackets;decodeWordVertices+=data.vtxCount;}
+    if(decodeWordsMode==2) { // verify: into a scratch where every byte differs, then compared
+      std::unique_ptr<uint8_t[]> scratch(new(std::nothrow) uint8_t[outputBytes]);
+      if(scratch) {
+        for(size_t i=0;i<outputBytes;++i)scratch[i]=uint8_t(~decoded[i]);
+        unsigned wordSlots=1;
+        const bool made=pack(stage,scratch.get(),wordSlots,true);
+        ++decodeWordPackets;decodeWordVertices+=data.vtxCount;++decodeWordVerified;
+        if(!made || wordSlots!=pnSlots || std::memcmp(scratch.get(),decoded,outputBytes)!=0) {
+          ++decodeWordMismatches;
+          twv::vita::telemetryEvent("decode_words_mismatch",decodeWordMismatches);
         }
       }
     }
@@ -1550,6 +1640,14 @@ void geometry_cache_report() noexcept {
     twv::vita::telemetryEvent("gfx_decode_blocks_vertices",decodeBlockVertices);
     twv::vita::telemetryEvent("gfx_decode_blocks_verified",decodeBlockVerified);
     twv::vita::telemetryEvent("gfx_decode_blocks_mismatches",decodeBlockMismatches);
+  }
+  if(decodeWordsMode) {
+    twv::vita::telemetryEvent("gfx_decode_words_mode",decodeWordsMode);
+    twv::vita::telemetryEvent("gfx_decode_words_packets",decodeWordPackets);
+    twv::vita::telemetryEvent("gfx_decode_words_vertices",decodeWordVertices);
+    twv::vita::telemetryEvent("gfx_decode_words_block_copies",decodeWordCopies);
+    twv::vita::telemetryEvent("gfx_decode_words_verified",decodeWordVerified);
+    twv::vita::telemetryEvent("gfx_decode_words_mismatches",decodeWordMismatches);
   }
   twv::vita::telemetryEvent("gfx_geometry_cache_entries",GeometryCache::EntryCount);
   twv::vita::telemetryEvent("gfx_geometry_cache_hits",s.hits);

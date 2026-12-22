@@ -460,6 +460,11 @@ for lazy in 0 1; do
   "$out/small_packet_integration_test_${lazy}_$validate"
  done
 done
+# --vita-fast-decode-words: the word moves and the block copies against the loops they stand for.
+${CXX:-g++} -std=c++20 -O1 -g -Wall -Wextra -Werror -fsanitize=address,undefined -DTARGET_PC=1 \
+  -I "$repo/platform/vita" -I "$out" -I "$repo/external/dusklight/extern/aurora/include" \
+  "$repo/tests/decode_words_test.cpp" -o "$out/decode_words_test"
+"$out/decode_words_test"
 for planned in 0 1; do
   ${CXX:-g++} -std=c++20 -O1 -g -Wall -Wextra -Werror -fsanitize=address,undefined \
     -DTARGET_PC=1 -DTWV_VITA_PLANNED_FETCH=$planned -DTWV_VITA_FAST_FIXED_SCALE=1 -DTWV_VITA_ATTR_DISPATCH=1 \

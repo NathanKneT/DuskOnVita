@@ -18,7 +18,7 @@ Fixed
 - The settings are no longer lost when the console refuses to replace their file.
 
 Other
-- Thirteen more savings for the villages are in, all off until they are measured on the console
+- Fourteen more savings for the villages are in, all off until they are measured on the console
   (`docs/PERFORMANCE.md`).
 - The matrix products, the matrix copies and the mixes of the skinned models take fewer steps, with
   the same results (patches `dusklight/0096`, `aurora/0035`). Not measured on the console yet.

@@ -63,6 +63,11 @@
 //     decoded 256 vertices at a time by the same decoder, so each block's output stays in the
 //     first-level cache across the decoder's passes. verify: the packet is also decoded in one
 //     piece and compared; that result is used, differences are counted.
+//   decode-words (gfx_vgl/attribute_stream.hpp move_attribute): the decoder's loops for F32 values,
+//     packed integers and colours read a field once instead of once per vertex and move words, and
+//     the blocks of a large packet go to the GPU's memory one by one instead of through a copy of
+//     the whole packet. verify: every packet is decoded both ways and compared; the old loops'
+//     result is used, differences are counted.
 // Painter work on the game thread, the same bytes for the GX worker:
 //   leaves (patches/dusklight/0082, runtime/fast_leaves.hpp): the grass and the flowers write each
 //     blade's vertices into the FIFO as one block instead of four GX calls per vertex, and sort a
@@ -86,7 +91,7 @@ constexpr const char* FastModeNames[] = {"off", "on", "verify"};
 enum FastPainterOption : unsigned {
     FastGxWake, FastStaticDl, FastGenMode, FastPipelineInfo, FastUnseenMap, FastWideCache,
     FastDecodeBlocks, FastPatientCache, FastRegRepeats, FastDrawRuns, FastShadowLists, FastLeaves,
-    FastHud, FastMapCache, FastShapeMtx,
+    FastHud, FastMapCache, FastShapeMtx, FastDecodeWords,
     FastPainterOptionCount
 };
 constexpr const char* FastPainterOptionNames[FastPainterOptionCount] = {"gx-wake", "static-dl", "gen-mode",
@@ -94,7 +99,8 @@ constexpr const char* FastPainterOptionNames[FastPainterOptionCount] = {"gx-wake
                                                                         "wide-cache", "decode-blocks",
                                                                         "patient-cache", "reg-repeats",
                                                                         "draw-runs", "shadow-lists", "leaves",
-                                                                        "hud", "map-cache", "shape-mtx"};
+                                                                        "hud", "map-cache", "shape-mtx",
+                                                                        "decode-words"};
 // Play-profile defaults: the first five on since the console session of 10 Nov
 // (docs/benchmarks.csv). Vita3K verify in the six bench-v2 places found no lost wakeup, no
 // different list id, no different pipeline and no differing draw digest; on the console the GX
@@ -111,13 +117,13 @@ constexpr const char* FastPainterOptionNames[FastPainterOptionCount] = {"gx-wake
 // 27,186 volumes joined, 0 mismatches.
 // reg-repeats: on since 13 Nov as well: no mismatch of BP writes or light loads in any console run
 // since 12 Nov.
-// leaves, hud, shape-mtx: off until a console session.
+// leaves, hud, shape-mtx, decode-words: off until a console session.
 // map-cache: on, but it only acts on map pictures: the minimap, which the settings page leaves off,
 // and the colours of the map screens. Checked on the host only so far (tests/map_key_test.cpp,
 // tests/map_cache_test.cpp).
 constexpr int FastPainterPlay[FastPainterOptionCount] = {FastOn, FastOn, FastOn, FastOn, FastOn, FastOn,
                                                          FastOn, FastOn, FastOn, FastOn, FastOn, FastOff,
-                                                         FastOff, FastOn, FastOff};
+                                                         FastOff, FastOn, FastOff, FastOff};
 
 // "--vita-fast-<name>=off|on|verify" for a name above: 1 (choices[option] set), -1 for another
 // value or a second time, 0 for any other token.

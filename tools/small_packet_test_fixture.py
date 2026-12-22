@@ -35,4 +35,6 @@ build=source[start:end]
 start=source.index('void geometry_cache_clear()');end=source.index('\n',start)
 clear=source[start:end]
 (a.output_dir/'small_packet_build.inc').write_text('// Actual vertex.cpp SHA256 '+hashlib.sha256(source.encode()).hexdigest()+'\n'+globals_+'\n'+build+'\n'+clear+'\n')
+start=source.index('void configure_packed_formats(');end=source.index('\n}\n',start)+3
+(a.output_dir/'small_packet_formats.inc').write_text(source[start:end])
 print('Extracted real VertexStage/build_gpu_vertices into',a.output_dir)
