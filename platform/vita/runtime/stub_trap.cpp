@@ -17,7 +17,7 @@ extern "C" [[noreturn]] void twv_stub_trap(const char* symbol) {
     // A stub can fire from a global constructor, before main() started the receipts.
     twv::vita::telemetryInit();
     twv::vita::telemetryText("stub_trap", symbol);
-    twv::vita::telemetryFlush();
+    twv::vita::telemetrySync();
     // After the receipt: Dusklight's buffered log lines up to the stop point.
     if (&borealis::log::flush != nullptr) borealis::log::flush();
     sceKernelExitProcess(0);

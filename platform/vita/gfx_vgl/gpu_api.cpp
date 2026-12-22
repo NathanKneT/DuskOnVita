@@ -381,6 +381,7 @@ int vgl_init() {
     // frame. vitaGL divides this ring across three display buffers: reserve
     // 16 MiB each, rather than overrunning the library's 8 MiB total default.
     vglSetCircularPoolSize(uint32_t(gpuMemoryPolicy.scratch_bytes));
+    twv::vita::telemetrySync(); // a module or a driver that stops the game here leaves its trace, and below too
     // The pinned vitaGL return is "resolution fallback occurred", NOT success.
     // Zero is normal for the requested supported 960x544 display mode.
     const auto resolution_fallback = vglInitWithCustomSizes(0, 960, 544, uint32_t(gpuMemoryPolicy.ram_bytes),
@@ -432,6 +433,7 @@ int vgl_init() {
     // Every upload here is tightly packed RGBA8, already four-byte aligned.
     glClearColor(0,0,0,1);
     twv::vita::telemetryText("gfx_init_phase", "initial clear enter");
+    twv::vita::telemetrySync();
     glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
     twv::vita::telemetryText("gfx_init_phase", "initial clear return");
     // Optional private generated-source bundle; temporary shaders are released

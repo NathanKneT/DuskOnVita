@@ -403,16 +403,31 @@ SceUID start_compiler(const char* path,int& ext) {
     sceShaccCgSetDefaultAllocator(compiler_malloc,compiler_free);
     return module;
 }
+// The whole file in one read: the C library would ask the card for it 1 KiB at a time. Empty when it is not there, or
+// larger than it can be.
+std::vector<unsigned char> read_file(const char* path,uint32_t most) {
+    std::vector<unsigned char> bytes;
+    const int fd=::open(path,O_RDONLY);
+    if(fd<0)return bytes;
+    const off_t size=::lseek(fd,0,SEEK_END);
+    if(size>0 && size<=off_t(most) && ::lseek(fd,0,SEEK_SET)==0) {
+        bytes.resize(size_t(size));
+        size_t have=0;
+        for(ssize_t n;have<bytes.size() && (n=::read(fd,bytes.data()+have,bytes.size()-have))>0;)have+=size_t(n);
+        bytes.resize(have);
+    }
+    ::close(fd);
+    return bytes;
+}
 bool load_compiler() {
     const char* paths[]={"ur0:/data/libshacccg.suprx","ur0:data/external/libshacccg.suprx"};
     use_compiler_heap();
     for(const char* path:paths) {
-        FILE* file=std::fopen(path,"rb");
-        if(!file)continue;
-        std::vector<unsigned char> bytes;
-        unsigned char chunk[16384];size_t n;
-        while((n=std::fread(chunk,1,sizeof chunk,file))>0)bytes.insert(bytes.end(),chunk,chunk+n);
-        std::fclose(file);
+        const uint64_t start=twv::vita::processTimeUs();
+        const auto bytes=read_file(path,16u<<20); // 3.4 MB
+        if(bytes.empty())continue;
+        twv::vita::telemetryEvent("gxm_shader_compiler_read_us",twv::vita::processTimeUs()-start);
+        twv::vita::telemetrySync(); // a module that stops the game here leaves its trace
         int ext=0;
         const SceUID module=start_compiler(path,ext);
         if(module<0){ok(module,"sceKernelLoadStartModule libshacccg");continue;}
@@ -885,10 +900,7 @@ Stage* acquire_stage(uint32_t stage,const char* source) {
             else entry->gxp.clear();
         }
     }
-    if(FILE* file=stageCache && !job && !packed?std::fopen(path,"rb"):nullptr) {
-        std::vector<unsigned char> bytes;unsigned char chunk[8192];size_t n;
-        while((n=std::fread(chunk,1,sizeof chunk,file))>0 && bytes.size()<(1u<<20))bytes.insert(bytes.end(),chunk,chunk+n);
-        std::fclose(file);
+    if(const auto bytes=stageCache && !job && !packed?read_file(path,1u<<20):std::vector<unsigned char>{};!bytes.empty()) {
         uint32_t size=0;
         if(const auto* gxp=parse_cache_file(bytes.data(),bytes.size(),stage,key,sourceHash,size)) {
             entry->gxp.assign(gxp,gxp+size);

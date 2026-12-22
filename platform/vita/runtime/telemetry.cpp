@@ -16,9 +16,11 @@ SceUID gMutex = -1;
 std::uint64_t gStartUs = 0;
 std::uint64_t gWrittenBytes=0,gWriteUs=0,gMaxWriteUs=0;
 
-// Buffered (gameplay) mode hands flushed bytes to a low-priority writer thread
-// on core 2, so the SD card write never runs on the game/render thread. Boot,
-// fault and exit paths stay synchronous (immediate mode, telemetrySync()).
+// From the options on (telemetryQuiet) the bytes go to a low-priority writer thread on core 2: one line
+// takes the card 8 ms (console, 15 Dec) and the start-up writes about eighty. Until the game loop runs
+// each line is handed over at once (immediate mode), so a start that stops leaves all but its last few
+// milliseconds; the steps that may stop it for good, the fault and the exit paths wait until everything
+// is on the card (telemetrySync()).
 constexpr std::size_t RingBytes = 256 * 1024;
 char gRing[RingBytes];
 std::size_t gRingHead = 0, gRingUsed = 0; // pending bytes end at gRingHead
@@ -124,8 +126,8 @@ constexpr SceSize kWriterStack = 16 * 1024;
 
 bool startWriter() {
     if (gWriter >= 0) return true;
-    gRingMutex = sceKernelCreateMutex("twv_telemetry_ring", 0, 0, nullptr);
-    gRingSema = sceKernelCreateSema("twv_telemetry_data", 0, 0, 0x7fffffff, nullptr);
+    if (gRingMutex < 0) gRingMutex = sceKernelCreateMutex("twv_telemetry_ring", 0, 0, nullptr);
+    if (gRingSema < 0) gRingSema = sceKernelCreateSema("twv_telemetry_data", 0, 0, 0x7fffffff, nullptr);
     if (gRingMutex < 0 || gRingSema < 0) return false;
     const SceUID thread = sceKernelCreateThread("twv_telemetry_io", writerMain, kWriterPriority,
                                                 kWriterStack, 0, kWriterAffinity, nullptr);
@@ -171,11 +173,11 @@ void telemetryInit() {
 }
 void telemetryBuffered(bool buffered) {
     Lock l;
-    if (buffered && !gAsync) {
-        gLog.flush(); // still synchronous: everything before this point is on the card
-        gAsync = startWriter();
+    if (buffered) {
+        gLog.flush();
+        if (!gAsync) gAsync = startWriter();
         gLog.event("telemetry_async_writer", gAsync, sinceStartMs());
-    } else if (!buffered && gAsync) {
+    } else if (gAsync) {
         gLog.flush();
         drainRing();
         gAsync = false;
@@ -197,6 +199,7 @@ void telemetryQuiet(bool quiet) {
     gLog.event("telemetry_rotated_bytes", rotate ? bytes : 0, sinceStartMs());
     gLog.setImmediate(true);
     gLog.flush();
+    gAsync = startWriter();
 }
 bool telemetryIsQuiet() { return gQuiet; }
 void telemetryQuietFrames(unsigned frames) { if (frames >= 30 && frames % 30 == 0) gQuietFrames = frames; }

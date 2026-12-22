@@ -30,6 +30,7 @@
 
 #include <cstddef>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <memory>
 #include <new>
@@ -1415,6 +1416,7 @@ int main(int, char**) {
         }
     }
     twv::vita::telemetryEvent("game_main_enter", 0);
+    std::atexit(twv::vita::telemetrySync); // the game ends the process itself when it refuses an option
     const int result = game_main(gameArgc, gameArgs);
     twv::vita::telemetryEvent("game_main_exit", result);
     twv::vita::telemetrySync();

@@ -10,10 +10,10 @@ constexpr const char* DataRoot = "ux0:data/twilight-vita";
 constexpr const char* RuntimeLog = "ux0:data/twilight-vita/runtime.jsonl";
 constexpr const char* DefaultDisc = "ux0:data/twilight-vita/game.iso";
 
-// Creates DataRoot and starts the log in immediate mode (boot breadcrumbs).
+// Creates DataRoot and starts the log; the records stay in memory until telemetryQuiet().
 void telemetryInit();
-// Switch to buffered mode once the game loop runs; flush() at explicit points.
-// Buffered flushes go to a background writer thread (core 2, lowest priority).
+// Switch to buffered mode once the game loop runs; flush() at explicit points. Before that each record
+// goes to the background writer thread (core 2, lowest priority) as it is made.
 void telemetryBuffered(bool buffered);
 void telemetryEvent(const char* name, long long value);
 void telemetryText(const char* name, const char* text);

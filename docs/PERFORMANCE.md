@@ -255,7 +255,8 @@ pixel.
 ## Receipts
 
 `ux0:data/twilight-vita/runtime.jsonl`, one JSON object per line (`event`, `value` or `text`, `ms`).
-Buffered lines are written by a low-priority thread on core 2, and drained at a stop.
+Buffered lines are written by a low-priority thread on core 2, and drained at a stop. Since the version after
+0.9.2 it writes the start-up's lines too: `diag_log_write_us` is this thread's time, not the start's.
 
 - At boot: clocks requested and read, memory, the build's compiled options and every switch.
 - Profile windows of 30 frames: frame time mean, maximum, 95th percentile and histogram

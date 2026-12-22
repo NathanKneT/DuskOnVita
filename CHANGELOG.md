@@ -40,6 +40,9 @@ Loading
 - The shaders compiled on an earlier visit can be read from one file at the start, instead of a file each at
   their first use in a session, which takes the console 7 to 9 ms a shader (`--vita-shader-cache=pack`). Off
   until it is measured.
+- The start-up waited for the memory card after each of the some eighty lines of its log, 8 ms a line on the
+  console; a thread of its own writes them now. The shader compiler's file, 3.4 MB, is read in one go. The new
+  time is not measured yet.
 
 Fixed
 - The fights in Hyrule Field stopped for 0.2 to 0.7 seconds again and again: at every step the game
