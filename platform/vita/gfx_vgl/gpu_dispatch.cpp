@@ -308,6 +308,12 @@ extern "C" void twv_vgl_texture_delete(uint32_t texture) {
     settle();
     gpu().texture_delete(texture);
 }
+extern "C" uint32_t twv_vgl_screen_copy(uint32_t* width,uint32_t* height) {
+    settle();
+    const uint32_t id=gpu().screen_copy(width,height);
+    if(digest)digest->texture_of_screen(id);
+    return id;
+}
 extern "C" void twv_vgl_texture_sampler(uint32_t texture,int min,int mag,int s,int t) {
     if(digest)digest->texture_sampler(texture,min,mag,s,t);
     settle();

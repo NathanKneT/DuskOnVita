@@ -117,6 +117,8 @@ uint64_t uniformReserveFailures=0,missingTextureBinds=0,textureAllocFailures=0,t
 uint32_t textureWritesLost=0; // no room for the new storage: the texture kept its old texels
 uint64_t ringFailures=0,drawsSkipped=0,clears=0;
 uint64_t residentAllocs=0,residentFailures=0,residentReleases=0,primitiveDraws[4]{},packedVariants=0;
+bool screenCopy=false; // --vita-gxm-screen-copy
+uint32_t screenCopies=0,screenCopyFailures=0;uint64_t screenCopyUs=0;
 
 bool initializing=false; // gxm_init: a failure is noted for the start-up error screen
 bool ok(int result,const char* call) {
@@ -1336,7 +1338,11 @@ int gxm_init() {
     pp.fragmentUsseMem=patcherFragmentUsse.base;pp.fragmentUsseMemSize=patcherFragmentUsse.size;
     pp.fragmentUsseOffset=patcherFragmentUsseOffset;
     if(!ok(sceGxmShaderPatcherCreate(&pp,&patcher),"sceGxmShaderPatcherCreate"))return 0;
-    if(!gpu_block(texturePool,"twv_gxm_textures",SCE_KERNEL_MEMBLOCK_TYPE_USER_CDRAM_RW,texturePoolBytes,SCE_GXM_MEMORY_ATTRIB_READ))return 0;
+    // The GPU only reads this pool, except for the pictures of --vita-gxm-screen-copy, which its copy engine writes.
+    screenCopy=(features&TwvGpuFeatureScreenCopy)!=0;
+    if(!gpu_block(texturePool,"twv_gxm_textures",SCE_KERNEL_MEMBLOCK_TYPE_USER_CDRAM_RW,texturePoolBytes,
+                  screenCopy?SCE_GXM_MEMORY_ATTRIB_RW:SCE_GXM_MEMORY_ATTRIB_READ))return 0;
+    if(screenCopy)twv::vita::telemetryEvent("gxm_screen_copy",1);
     textureAllocator.reset(texturePool.size);
     // Resident geometry: written once by the CPU at a cache store, read by the GPU until a
     // release is retired by fence. CDRAM, never read back by the CPU outside the oracles.
@@ -1640,6 +1646,11 @@ void gxm_report() {
     twv::vita::telemetryEvent("gxm_uniform_vertex_reuses",uniformVertexReuses);
     twv::vita::telemetryEvent("gxm_uniform_fragment_uploads",uniformFragmentUploads);
     twv::vita::telemetryEvent("gxm_uniform_fragment_reuses",uniformFragmentReuses);
+    if(screenCopy) {
+        twv::vita::telemetryEvent("gxm_screen_copies",screenCopies);
+        twv::vita::telemetryEvent("gxm_screen_copy_failures",screenCopyFailures);
+        twv::vita::telemetryEvent("gxm_screen_copy_us",screenCopyUs);
+    }
     if(uniformDirect) {
         twv::vita::telemetryEvent("gxm_uniform_direct_draws",directDraws);
         twv::vita::telemetryEvent("gxm_uniform_direct_bytes",directBytes);
@@ -2024,6 +2035,34 @@ void gxm_texture_delete(uint32_t id) {
     retire_texture_memory(*t);
     *t=Texture{};freeTextureIds.push_back(id);
 }
+// --vita-gxm-screen-copy (gpu_api.h, twv_vgl_screen_copy). The scene ends here and a second one opens on
+// the same surfaces: the colours are still there, the depth is not (after such a copy the game draws its
+// flat overlays and a menu's own models, nothing that the scene could hide). In between, the GPU's copy
+// engine halves the picture, four pixels averaged into one. Everything is waited for, so that no scene reads
+// the copy before it is whole or draws under it.
+uint32_t gxm_screen_copy(uint32_t* width,uint32_t* height) {
+    if(!inScene || !screenCopy || splitScenes)return 0; // the split diagnostic counts the frame's scenes
+    const uint64_t start=twv::vita::processTimeUs();
+    const uint32_t w=renderWidth/2,h=renderHeight/2;
+    const uint32_t id=create_texture(w,h,1,nullptr);
+    if(!id)return 0; // no room: the caller makes some and asks again (textures.cpp)
+    if(!ok(sceGxmEndScene(ctx,nullptr,nullptr),"sceGxmEndScene copy")){++screenCopyFailures;gxm_texture_delete(id);return 0;}
+    sceGxmFinish(ctx);
+    const bool copied=ok(sceGxmTransferDownscale(SCE_GXM_TRANSFER_FORMAT_U8U8U8U8_ABGR,displayMemory[backBuffer].base,0,0,
+                                                 renderWidth,renderHeight,int(renderStride*4),
+                                                 SCE_GXM_TRANSFER_FORMAT_U8U8U8U8_ABGR,texture_data(textures[id]),0,0,
+                                                 int(mip_level(w,h,0).stride*4),nullptr,0,nullptr),"sceGxmTransferDownscale") &&
+                      ok(sceGxmTransferFinish(),"sceGxmTransferFinish");
+    inScene=ok(sceGxmBeginScene(ctx,0,target,nullptr,nullptr,displaySync[backBuffer],&displaySurface[backBuffer],&depthSurface),
+               "sceGxmBeginScene copy");
+    shadow.valid=false;uniform_reservations_end();
+    // Not expected with these surfaces: the frame is dropped, as in split_scene, its fence written.
+    if(!inScene)notifications[frameSerial%FrameRing::Slots]=unsigned(frameSerial);
+    screenCopyUs+=twv::vita::processTimeUs()-start;
+    if(!copied){++screenCopyFailures;gxm_texture_delete(id);return 0;}
+    ++screenCopies;*width=w;*height=h;
+    return id;
+}
 void gxm_texture_sampler(uint32_t id,int min,int mag,int s,int t) {
     if(Texture* texture=find_texture(id))texture->object=twv::vgl::canonical_sampler_params(min,mag,s,t);
 }
@@ -2058,7 +2097,7 @@ const TwvGpuBackend gxmBackend{
     gxm_vertex_is_vram,gxm_vertex_write_class,gxm_vertex_write_class_report,
     gxm_program,gxm_program_delete,gxm_draw,gxm_texture,gxm_texture_static_rgba,
     gxm_texture_write,gxm_texture_delete,gxm_texture_sampler,gxm_texture_sampler_unit,gxm_clear,
-    gxm_resident_available,gxm_resident_alloc,gxm_resident_release,
+    gxm_resident_available,gxm_resident_alloc,gxm_resident_release,gxm_screen_copy,
     TwvGpuFeaturePrimitives|TwvGpuFeatureCompact|TwvGpuFeatureCompactColors|TwvGpuFeatureResident|
     TwvGpuFeatureTiming|TwvGpuFeatureSplit|TwvGpuFeatureScale75|TwvGpuFeatureScale67|TwvGpuFeatureScale50|
     TwvGpuFeatureUniformReuse|TwvGpuFeaturePipelineMemo|  // the memo is front-end only, offered with GXM
@@ -2066,7 +2105,7 @@ const TwvGpuBackend gxmBackend{
     TwvGpuFeatureUniformDirect|TwvGpuFeatureUniformDirectVerify|TwvGpuFeatureDrawSplit|
     TwvGpuFeatureSubmitThread|TwvGpuFeatureSubmitVerify|
     TwvGpuFeatureDrawMerge|TwvGpuFeatureDrawMergeVerify|  // the merge is in the dispatch layer, offered with GXM
-    TwvGpuFeatureSharedScales};
+    TwvGpuFeatureSharedScales|TwvGpuFeatureScreenCopy};
 } // namespace
 extern "C" const TwvGpuBackend* twv_gpu_backend_gxm(void) {return &gxmBackend;}
 // Settings page (ui/settings_screen.hpp): the FPS counter on or off, at any time (kept for gxm_init

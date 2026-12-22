@@ -150,8 +150,12 @@ frontend, FIFO, command processor and register state run unchanged and hand fini
   start-up. `gpu_api.cpp` is the vitaGL backend; `gpu_common.cpp` holds the receipts every backend
   writes. A per-frame draw digest (`draw_digest.hpp`) hashes what crosses that interface by content,
   so two backends or two runs can be compared frame by frame.
-- **Not done yet:** off-screen passes and EFB copies (shadows, heat haze) and some
-  indirect-texture effects. `--vita-shadow-image-skip` skips the CPU work of the shadow images the
+- **Not done yet:** off-screen passes and EFB copies (shadows, water, heat haze) and some
+  indirect-texture effects. One copy can be made (`--vita-gxm-screen-copy`, `screen_copy.hpp`): the
+  picture the game shows in place of the scene behind a menu and at some area changes. The game also
+  copies the screen several times in each frame of play, so its code announces this one with a debug
+  marker (patch `dusklight/0102`); the GXM backend then ends the scene, has the GPU halve the picture
+  into a texture, and opens a second scene on the same surfaces. `--vita-shadow-image-skip` skips the CPU work of the shadow images the
   renderer cannot draw. The map screens and the minimap are the exception: `map_pass.cpp` draws
   their flat-colour pass on the CPU (`map_raster.hpp`), keeps the 8-bit copy and turns it into the
   texture the screen shows at the palette conversion.
@@ -173,7 +177,8 @@ switches below.
 
 - **Display and memory:** three 960x544 display buffers; textures in a CDRAM pool, vertices and
   indices in an uncached ring of three frame slots. Memory is reused only after the GPU's fragment
-  notification for the frame that last used it; the frame loop never calls `sceGxmFinish`.
+  notification for the frame that last used it; in play `sceGxmFinish` is called only
+  for the copy of the screen of `--vita-gxm-screen-copy`, once per opening of a menu.
 - **Shaders:** the same generated Cg, compiled with the console's own `libshacccg` and vitaGL's
   settings, cached as GXP files in `ux0:data/twilight-vita/gxp_cache/` (keyed by source, options and
   compiler, checked with `sceGxmProgramCheck` before use). The warm-up bundle fills the same cache.

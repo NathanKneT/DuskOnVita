@@ -13,6 +13,11 @@ Minimap
   picture as a full redraw (patch `dusklight/0090`, `--vita-fast-map-cache`). Its cost is not
   measured on the console yet.
 
+Picture
+- The scene can stay on the screen, still, behind the item wheel, the menus and some area changes, as on
+  the GameCube. These were black: the renderer did not make the copy of the screen that the game shows there
+  (patch `dusklight/0102`, `--vita-gxm-screen-copy`). Off until it is checked on the console.
+
 First visits
 - When the shaders of a place met for the first time take a while to compile, a line at the bottom of
   the screen says so and counts them. Before, the picture just stood still, for up to 25 seconds in

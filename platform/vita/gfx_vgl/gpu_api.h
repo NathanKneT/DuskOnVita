@@ -125,6 +125,10 @@ void twv_vgl_draw(const TwvVitaDrawState* state, const void* vertices,
 uint32_t twv_vgl_texture(uint32_t width, uint32_t height, uint32_t levels);
 void twv_vgl_texture_write(uint32_t texture, uint32_t level, uint32_t width, uint32_t height, const void* rgba);
 void twv_vgl_texture_delete(uint32_t texture);
+// The picture drawn so far in this frame, at half size, as a new texture (its size in width and height);
+// 0 when the backend cannot. What is drawn next goes over the same colours, against an empty depth
+// buffer. Waits for the GPU: once per menu or area change, never in every frame.
+uint32_t twv_vgl_screen_copy(uint32_t* width, uint32_t* height);
 // Sets object parameters; does not promise to leave that object bound. Draws
 // explicitly bind every sampled texture unit after all parameter updates.
 void twv_vgl_texture_sampler(uint32_t texture, int min_filter, int mag_filter, int wrap_s, int wrap_t);
@@ -158,6 +162,7 @@ constexpr uint32_t TwvGpuFeatureSubmitVerify=524288u; // with it: each draw is w
 constexpr uint32_t TwvGpuFeatureDrawMerge=1048576u; // neighbouring quad/list draws with the same state and adjoining vertices become one draw
 constexpr uint32_t TwvGpuFeatureDrawMergeVerify=2097152u; // with it: decided and counted, every draw still sent on its own
 constexpr uint32_t TwvGpuFeatureSharedScales=4194304u; // attribute scales in a uniform, not in the vertex shader's text
+constexpr uint32_t TwvGpuFeatureScreenCopy=8388608u; // the screen copies the game keeps behind a menu or an area change are made
 uint32_t twv_gpu_features(void);
 uint32_t twv_gpu_split_scenes(void);              // 0 without the split
 // GPU memory for cached geometry that the backend retires only after the GPU is done with it

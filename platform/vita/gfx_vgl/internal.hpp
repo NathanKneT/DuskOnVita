@@ -37,8 +37,8 @@ struct Texture : aurora::gfx::TextureRef {
     // The pool had no room for it, even after a relief: drawn as the missing texture until Aurora
     // makes it again (patches/aurora/0029, textures.cpp storage_missing).
     bool storageFailed = false;
-    // Destination of an EFB copy (or of its palette conversion). Nothing writes it while
-    // resolve_pass_into is unsupported: it has no storage until something writes it (textures.cpp).
+    // Destination of an EFB copy (or of its palette conversion) that holds nothing to show: it has no
+    // storage until something writes it (textures.cpp; map_pass.cpp, screen_copy.cpp).
     bool efbCopy = false;
     // CPU copy, for the map screens (map_pass.cpp): a palette's colours (RGBA, one per entry), or
     // a map picture's palette indices (one byte per pixel) inside its copy's texture. Empty otherwise.
@@ -64,6 +64,10 @@ bool map_pass_draw(const Pipeline&,const aurora::gx::DrawData&,float left,float 
 void map_pass_marker(const char* label) noexcept;
 bool map_pass_resolve(Texture& into,uint32_t format) noexcept;
 bool map_palette_convert(Texture* source,Texture* target,Texture* palette,bool eightBit) noexcept;
+// screen_copy.cpp (--vita-gxm-screen-copy): the picture kept behind a menu or an area change. The marker
+// that announces it, and a copy of the screen: true when `into` now holds the picture.
+void screen_copy_marker(const char* label) noexcept;
+bool screen_copy_resolve(Texture& into) noexcept;
 // The map passes' cost over the last `frames` frames (gfx_map_pass_window), then a new window.
 void map_pass_report(uint32_t frames) noexcept;
 bool gpu_vertex_supported(const Pipeline&) noexcept;
@@ -76,6 +80,7 @@ void texture_memory(const char* tag) noexcept;
 void texture_memory_frame() noexcept;
 // textures.cpp: pool storage for a texture, with a relief when the pool is full; 0 when none.
 uint32_t allocate_storage(uint32_t w,uint32_t h,uint32_t mips) noexcept;
+uint32_t allocate_screen_copy() noexcept; // the same for the screen as drawn so far (twv_vgl_screen_copy)
 void geometry_cache_end_frame() noexcept;
 void geometry_cache_clear() noexcept;
 void geometry_cache_report() noexcept;

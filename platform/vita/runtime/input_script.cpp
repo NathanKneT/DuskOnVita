@@ -121,7 +121,8 @@ extern "C" void twv_vita_benchmark_pad(PADStatus* status) {
         char text[48];
         std::snprintf(text,sizeof text,"%s,%d,%d,%d",step->stage,step->room,step->point,step->layer);
         twv::vita::telemetryText("input_script_warp",text);
-        dComIfGp_setNextStage(step->stage,s16(step->point),s8(step->room),s8(step->layer));
+        // As the call with four arguments does, but for the wipe.
+        dComIfGp_setNextStage(step->stage,s16(step->point),s8(step->room),s8(step->layer),0.0f,0,1,s8(step->wipe),0,1,0);
     } else if(step->kind==twv::vita::StepDarkClear && script.used==1) {
         twv::vita::telemetryEvent("input_script_darkclear",step->layer);
         dComIfGs_onDarkClearLV(step->layer);

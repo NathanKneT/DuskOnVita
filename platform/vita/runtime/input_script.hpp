@@ -6,9 +6,11 @@
 //   wait N                 no input for N reads
 //   hold A+START N         buttons held for N reads (A B X Y Z L R START UP DOWN LEFT RIGHT)
 //   stick X Y N            main stick, raw -128..127, for N reads
-//   warp STAGE ROOM POINT LAYER
+//   warp STAGE ROOM POINT LAYER [WIPE]
 //                          one read, no input: asks the game for that stage the way a loading zone
-//                          does (dComIfGp_setNextStage), e.g. "warp F_SP103 0 23 -1" (stage tours)
+//                          does (dComIfGp_setNextStage), e.g. "warp F_SP103 0 23 -1" (stage tours).
+//                          WIPE is the exit's kind of fade, 0..22 (l_wipeType, d_s_play.cpp): 0, a
+//                          plain one, without it; 3 leaves the last picture on the screen, 2 turns it
 //   darkclear N            one read, no input: marks twilight N (0 Faron, 1 Eldin, 2 Lanayru, 3) cleared
 //                          in the running save (dComIfGs_onDarkClearLV), so the next stage loads in
 //                          the light world; a test fixture for tours, never in a player's script
@@ -82,7 +84,7 @@ constexpr uint32_t ScriptPageUp=1u<<0,ScriptPageDown=1u<<1,ScriptPageLeft=1u<<2,
 constexpr bool script_pad_page_step(uint32_t page) noexcept {return page==ScriptPageOpen || page==ScriptPageGesture;}
 
 constexpr uint8_t StepPad=0,StepWarp=1,StepLoop=2,StepDarkClear=3,StepLive=4,StepShot=5,StepGive=6,StepEquip=7,StepTp=8,StepFilm=9,StepForm=10,StepEvent=11,StepWear=12,StepQuit=13;
-struct InputStep {uint32_t reads=0,buttons=0;int x=0,y=0;uint8_t kind=StepPad;char stage[8]{};int room=0,point=0,layer=0;
+struct InputStep {uint32_t reads=0,buttons=0;int x=0,y=0;uint8_t kind=StepPad;char stage[8]{};int room=0,point=0,layer=0,wipe=0;
                   uint32_t page=0;};
 
 struct InputScript {
@@ -152,8 +154,8 @@ private:
         if(p==end || *p=='#')return true;
         const char* w=word(p,end);
         const std::size_t n=std::size_t(w-p);
-        const char* fields[4]{};const char* ends[4]{};unsigned k=0;
-        for(const char* q=skip(w,end);q<end && k<4;q=skip(ends[k++],end)){fields[k]=q;ends[k]=word(q,end);}
+        const char* fields[5]{};const char* ends[5]{};unsigned k=0;
+        for(const char* q=skip(w,end);q<end && k<5;q=skip(ends[k++],end)){fields[k]=q;ends[k]=word(q,end);}
         if(skip(k?ends[k-1]:w,end)!=end || count>=MaxSteps)return false;
         InputStep s;long v=0;
         if(n==4 && std::strncmp(p,"wait",4)==0) {
@@ -213,16 +215,16 @@ private:
             s.kind=*p=='l'?StepLive:*p=='s'?StepShot:StepQuit;s.reads=1;
         } else if(n==4 && std::strncmp(p,"warp",4)==0) {
             // Stage names are at most 7 characters (dStage_nextStage_c); room and layer are s8, point s16.
-            long room=0,point=0,layer=0;
-            const std::size_t length=k==4?std::size_t(ends[0]-fields[0]):0;
-            if(k!=4 || length==0 || length>7 || !integer(fields[1],ends[1],0,127,room) ||
+            long room=0,point=0,layer=0,wipe=0;
+            const std::size_t length=k>=4?std::size_t(ends[0]-fields[0]):0;
+            if((k==5 && !integer(fields[4],ends[4],0,22,wipe)) || length==0 || length>7 || !integer(fields[1],ends[1],0,127,room) ||
                !integer(fields[2],ends[2],-4,32767,point) || !integer(fields[3],ends[3],-1,15,layer))return false;
             for(std::size_t i=0;i<length;++i) {
                 const char c=fields[0][i];
                 if(!((c>='A'&&c<='Z')||(c>='a'&&c<='z')||(c>='0'&&c<='9')||c=='_'))return false;
                 s.stage[i]=c;
             }
-            s.kind=StepWarp;s.reads=1;s.room=int(room);s.point=int(point);s.layer=int(layer);
+            s.kind=StepWarp;s.reads=1;s.room=int(room);s.point=int(point);s.layer=int(layer);s.wipe=int(wipe);
         } else if(n==9 && std::strncmp(p,"darkclear",9)==0) {
             if(k!=1 || !integer(fields[0],ends[0],0,3,v))return false;
             s.kind=StepDarkClear;s.reads=1;s.layer=int(v);

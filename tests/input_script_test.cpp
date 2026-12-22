@@ -57,7 +57,7 @@ int main() {
         for(int i=0;i<2;++i){auto* step=s.next();assert(step && step->kind==twv::vita::StepPad && step->buttons==0);}
         auto* w=s.next();
         assert(w && w->kind==twv::vita::StepWarp && std::strcmp(w->stage,"F_SP103")==0 && w->room==0 &&
-               w->point==23 && w->layer==-1 && w->buttons==0 && w->x==0 && w->y==0);
+               w->point==23 && w->layer==-1 && w->wipe==0 && w->buttons==0 && w->x==0 && w->y==0);
         auto* walk=s.next();assert(walk && walk->kind==twv::vita::StepPad && walk->y==60);
         auto* boss=s.next();
         assert(boss && boss->kind==twv::vita::StepWarp && std::strcmp(boss->stage,"D_MN04A")==0 && boss->room==50 &&
@@ -65,6 +65,8 @@ int main() {
         assert(s.loops==unsigned(round));
     }
     assert(s.parse("warp R_SP01 4 0 0\n") && s.next()->kind==twv::vita::StepWarp && !s.next()); // ends without loop
+    assert(s.parse("warp F_SP104 1 0 -1 3\n")); // with the exit's kind of fade
+    {auto* w=s.next();assert(w && w->room==1 && w->point==0 && w->layer==-1 && w->wipe==3);}
     assert(s.parse("darkclear 2\nwait 1\n"));
     {auto* d=s.next();assert(d && d->kind==twv::vita::StepDarkClear && d->layer==2 && d->buttons==0);
      auto* w=s.next();assert(w && w->kind==twv::vita::StepPad);assert(!s.next());}
@@ -72,7 +74,7 @@ int main() {
         assert(!s.parse(bad) && s.count==0);
     for(const char* bad:{"loop\n","wait 1\nloop 2\n","warp F_SP103 0 23\n","warp F_SP1030 0 0 0\n",
                         "warp F-SP 0 0 0\n","warp F_SP103 128 0 0\n","warp F_SP103 0 0 16\n","warp F_SP103 0 0 -2\n",
-                        "warp F_SP103 0 -5 0\n","warp F_SP103 0 0 0 1\n","wait 1 2 3 4 5\n"})
+                        "warp F_SP103 0 -5 0\n","warp F_SP103 0 0 0 23\n","warp F_SP103 0 0 0 1 2\n","wait 1 2 3 4 5\n"})
         assert(!s.parse(bad) && s.count==0 && !s.next());
     static InputScript many;
     static char text[(InputScript::MaxSteps+1)*7+1];unsigned used=0;

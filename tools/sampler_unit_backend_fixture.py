@@ -368,6 +368,32 @@ MAP_SCREENS = [
      'void insert_debug_marker(std::string label) {if(twv::vgl::offscreen) twv::vgl::map_pass_marker(label.c_str());}\n'),
 ]
 
+# The picture kept behind a menu or an area change (gfx_vgl/screen_copy.cpp): the copy of the screen that the
+# game announces is made, by the renderer; its marker, and the note on the copies that are not.
+# Outside the sampled-texture loop.
+SCREEN_COPY = [
+    ('// EFB copies (resolve_pass_into) are not implemented either. A draw that samples a copy would\n'
+     '// read storage nothing wrote',
+     '// EFB copies (resolve_pass_into) are not implemented either, but for the picture kept behind a menu\n'
+     '// (screen_copy.cpp). A draw that samples any other copy would\n'
+     '// read storage nothing wrote'),
+    (" // A map picture is kept, as palette indices, inside the copy's texture (map_pass.cpp). No other copy exists.\n"
+     ' if(twv::vgl::offscreen && into && twv::vgl::map_pass_resolve(static_cast<twv::vgl::Texture&>(*into),format)) return;\n',
+     " // A map picture is kept, as palette indices, inside the copy's texture (map_pass.cpp), and the screen\n"
+     ' // behind a menu or an area change as it is (screen_copy.cpp). No other copy exists.\n'
+     ' if(into) {\n'
+     '  auto& texture=static_cast<twv::vgl::Texture&>(*into);\n'
+     '  if(twv::vgl::offscreen ? twv::vgl::map_pass_resolve(texture,format) : twv::vgl::screen_copy_resolve(texture)) return;\n'
+     ' }\n'),
+    ("// The minimap's kept path (map_pass.cpp); any other marker is ignored.\n"
+     'void insert_debug_marker(std::string label) {if(twv::vgl::offscreen) twv::vgl::map_pass_marker(label.c_str());}\n',
+     "// The minimap's kept path (map_pass.cpp) and the screen's kept copy (screen_copy.cpp); any other marker is ignored.\n"
+     'void insert_debug_marker(std::string label) {\n'
+     ' if(twv::vgl::offscreen) twv::vgl::map_pass_marker(label.c_str());\n'
+     ' else twv::vgl::screen_copy_marker(label.c_str());\n'
+     '}\n'),
+]
+
 # end_frame's insertions, each after its anchor line: the texture pool's frame step (grey textures
 # fix, 26 Nov, textures.cpp) and the map passes' cost receipt (minimap setting, map_pass.cpp).
 END_FRAME = [
@@ -481,6 +507,10 @@ def audited(original):
     for old, new in MAP_SCREENS:
         if expected.count(old) != 1:
             raise SystemExit('Audited map-screens edit no longer matches the baseline: ' + old[:60])
+        expected = expected.replace(old, new, 1)
+    for old, new in SCREEN_COPY:
+        if expected.count(old) != 1:
+            raise SystemExit('Audited screen-copy edit no longer matches the baseline: ' + old[:60])
         expected = expected.replace(old, new, 1)
     for anchor, inserted in END_FRAME:
         if expected.count(anchor) != 1:

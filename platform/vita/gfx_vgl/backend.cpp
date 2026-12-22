@@ -339,7 +339,8 @@ constexpr bool OffscreenDrawSupported=false;
 // --vita-fast-unseen-map (runtime/fast_painter.cpp, patches/dusklight/0052): every draw into an
 // offscreen framebuffer is dropped (push_draw_command), and so is the copy out of it.
 extern "C" int twv_vita_offscreen_draws_dropped(void) {return !OffscreenDrawSupported;}
-// EFB copies (resolve_pass_into) are not implemented either. A draw that samples a copy would
+// EFB copies (resolve_pass_into) are not implemented either, but for the picture kept behind a menu
+// (screen_copy.cpp). A draw that samples any other copy would
 // read storage nothing wrote and paint it over the scene: retail water (fbtex_dummy) shows the
 // copied scene behind it, and here it came out opaque black (F_SP104 opening, village, Faron).
 // Leaving the destination untouched is the closest picture until copies exist; implementing
@@ -799,16 +800,23 @@ template<> void push_draw_command<gx::DrawData>(gx::DrawData data) {
  count(p.gpuTexgen?CounterId::GpuTexgenVertices:CounterId::CpuTexgenVertices,data.vtxCount);
 }
 void resolve_pass_into(TextureHandle into,ClipRect,bool,bool,bool,Vec4<float>,float,GXTexFmt format,GXPixelFmt) {
- // A map picture is kept, as palette indices, inside the copy's texture (map_pass.cpp). No other copy exists.
- if(twv::vgl::offscreen && into && twv::vgl::map_pass_resolve(static_cast<twv::vgl::Texture&>(*into),format)) return;
+ // A map picture is kept, as palette indices, inside the copy's texture (map_pass.cpp), and the screen
+ // behind a menu or an area change as it is (screen_copy.cpp). No other copy exists.
+ if(into) {
+  auto& texture=static_cast<twv::vgl::Texture&>(*into);
+  if(twv::vgl::offscreen ? twv::vgl::map_pass_resolve(texture,format) : twv::vgl::screen_copy_resolve(texture)) return;
+ }
  twv::vgl::count("unsupported_efb_copy");
 }
 void begin_offscreen(uint32_t w,uint32_t h) {twv::vgl::off_w=w;twv::vgl::off_h=h;twv::vgl::offscreen=true;twv::vgl::map_pass_begin(w,h);}
 void end_offscreen() {twv::vgl::offscreen=false;}
 bool is_offscreen() noexcept {return twv::vgl::offscreen;}
 void push_debug_group(std::string){}
-// The minimap's kept path (map_pass.cpp); any other marker is ignored.
-void insert_debug_marker(std::string label) {if(twv::vgl::offscreen) twv::vgl::map_pass_marker(label.c_str());}
+// The minimap's kept path (map_pass.cpp) and the screen's kept copy (screen_copy.cpp); any other marker is ignored.
+void insert_debug_marker(std::string label) {
+ if(twv::vgl::offscreen) twv::vgl::map_pass_marker(label.c_str());
+ else twv::vgl::screen_copy_marker(label.c_str());
+}
 }
 void push_debug_group(const char*){}
 void pop_debug_group(){}

@@ -63,6 +63,10 @@ template<class Allocate> uint32_t allocate_or_relieve(Allocate allocate,uint32_t
 uint32_t allocate_storage(uint32_t w,uint32_t h,uint32_t mips) noexcept {
     return allocate_or_relieve([&]{return twv_vgl_texture(w,h,mips);},w,h,mips);
 }
+uint32_t allocate_screen_copy() noexcept {
+    uint32_t w=0,h=0;
+    return allocate_or_relieve([&]{return twv_vgl_screen_copy(&w,&h);},0,0,1);
+}
 Texture::Texture(uint32_t w,uint32_t h,uint32_t mips,uint32_t format,bool deferred)
  :TextureRef({}, {}, {}, wgpu::Extent3D{w,h,1},wgpu::TextureFormat::RGBA8Unorm,mips,format) {
     deferredUpload=deferred;
@@ -323,10 +327,11 @@ TextureHandle new_static_texture_2d(uint32_t w,uint32_t h,uint32_t mips,u32 fmt,
 TextureHandle new_dynamic_texture_2d(uint32_t w,uint32_t h,uint32_t mips,u32 fmt,const char*) noexcept {
     return std::make_shared<twv::vgl::Texture>(w,h,mips,fmt);
 }
-// Aurora creates these only for GXCopyTex destinations and their conversions. Nothing writes or
-// samples them while resolve_pass_into is unsupported (a draw that samples a copy is left out,
-// backend.cpp), so they get no pool storage until something writes one: the map screens' palette
-// conversion (map_pass.cpp). They used to take about 6 MiB of the 32 MiB pool for the whole session.
+// Aurora creates these only for GXCopyTex destinations and their conversions. Most are never
+// written (a draw that samples such a copy is left out, backend.cpp), so they get no pool storage
+// until something writes one: the map screens' palette conversion (map_pass.cpp) and the picture
+// kept behind a menu (screen_copy.cpp). They used to take about 6 MiB of the 32 MiB pool for the
+// whole session.
 namespace {
 TextureHandle new_copy_texture(uint32_t w,uint32_t h,u32 fmt) noexcept {
     auto texture=std::make_shared<twv::vgl::Texture>(w,h,1,fmt,true);

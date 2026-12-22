@@ -57,7 +57,7 @@ int dComIfGp_getStartStageLayer() { return 0; }
 int dComIfGp_event_runCheck() { return 0; }
 int dComIfGs_getLife() { return 12; }
 int dComIfGs_getRupee() { return 0; }
-void dComIfGp_setNextStage(const char*, s16, s8, s8) {}
+void dComIfGp_setNextStage(const char*, s16, s8, s8, f32, u32, int, s8, s16, int, int) {}
 void dComIfGs_onDarkClearLV(int) {}
 void dComIfGs_setTransformStatus(u8) {}
 void dComIfGs_onEventBit(u16) {}

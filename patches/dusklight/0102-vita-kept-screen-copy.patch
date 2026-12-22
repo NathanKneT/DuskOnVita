@@ -1,0 +1,124 @@
+Vita: the game says which copy of the screen it keeps. When the item wheel or a menu opens, and at some area
+changes, it copies the screen once and draws that picture in place of the scene. The renderer makes no copy
+of the screen, so these showed black. A marker in the stream, just before the copy, lets it make this one
+(--vita-gxm-screen-copy, platform/vita/gfx_vgl/screen_copy.hpp) and still none of the several a frame that the
+water and the heat haze ask for. The tick that asks for an area change's copy is painted before the next one,
+as a menu's already is: two ticks before one paint would lose the copy, and the screen would show the picture
+of an earlier area change. Without the option the marker does nothing and the ticks run as before.
+
+--- a/include/d/d_menu_window.h
++++ b/include/d/d_menu_window.h
+@@ -37,6 +37,9 @@ void dMw_offMenuRing();
+ 
+ #if TARGET_PC
+ bool dMw_isCapturePending();
++#if TARGET_VITA
++void dMw_setSnapshotPending(bool pending); // the same for an area change's copy (dDlst_snapShot_c)
++#endif
+ #endif
+ 
+ class dDlst_MENU_CAPTURE_c;
+--- a/src/d/d_menu_window.cpp
++++ b/src/d/d_menu_window.cpp
+@@ -41,6 +41,10 @@ public:
+             GXSetTexCopyDst(FB_WIDTH, FB_HEIGHT, (GXTexFmt)mDoGph_gInf_c::getFrameBufferTimg()->format, GX_DISABLE);
+ #else
+             GXSetTexCopyDst(FB_WIDTH / 2, FB_HEIGHT / 2, (GXTexFmt)mDoGph_gInf_c::getFrameBufferTimg()->format, GX_ENABLE);
++#endif
++#if TARGET_VITA
++            // This copy is drawn in place of the scene until the menu closes (gfx_vgl/screen_copy.hpp).
++            GXInsertDebugMarker("twv screen");
+ #endif
+             GXCopyTex(mDoGph_gInf_c::getFrameBufferTex(), GX_FALSE);
+             GXPixModeSync();
+@@ -215,8 +219,27 @@ void dMw_offMenuRing() {
+     }
+ }
+ 
++#if TARGET_VITA
++// Vita (patches/dusklight/0102): the tick whose draw asks for an area change's copy of the screen is
++// painted before the next tick, like a menu's. The next tick empties the draw lists: the copy would never
++// be made, and the fade would show the picture of the last area change instead. The fades say it in their
++// execute(), as the actors of that tick draw before they do; the main loop takes it back once the frame is
++// painted. Only when the renderer makes that copy (--vita-gxm-screen-copy).
++extern "C" int twv_vita_screen_copy_on(void);
++static bool s_twvSnapshotPending = false;
++
++void dMw_setSnapshotPending(bool pending) {
++    s_twvSnapshotPending = pending && twv_vita_screen_copy_on() != 0;
++}
++#endif
++
+ #if TARGET_PC
+ bool dMw_isCapturePending() {
++#if TARGET_VITA
++    if (s_twvSnapshotPending) {
++        return true;
++    }
++#endif
+     dMw_c* menuWindow = dMeter2Info_getMenuWindowClass();
+     return menuWindow != NULL && menuWindow->mpCapture != NULL &&
+            menuWindow->mpCapture->getDrawFlag() == 1;
+--- a/src/d/d_ovlp_fade2.cpp
++++ b/src/d/d_ovlp_fade2.cpp
+@@ -12,6 +12,7 @@
+ #include "m_Do/m_Do_graphic.h"
+ 
+ #if TARGET_PC
++#include "d/d_menu_window.h"
+ #include "m_Do/m_Do_lib.h"
+ #endif
+ 
+@@ -225,6 +226,9 @@ static int dOvlpFd2_Draw(dOvlpFd2_c* i_this) {
+ 
+ void dOvlpFd2_c::execute() {
+     (this->*mExecuteFn)();
++#if TARGET_VITA
++    dMw_setSnapshotPending(field_0x11c == 0); // draw() asks for the copy
++#endif
+ }
+ 
+ static int dOvlpFd2_Execute(dOvlpFd2_c* i_this) {
+--- a/src/d/d_ovlp_fade3.cpp
++++ b/src/d/d_ovlp_fade3.cpp
+@@ -13,6 +13,7 @@
+ #include "m_Do/m_Do_graphic.h"
+ 
+ #if TARGET_PC
++#include "d/d_menu_window.h"
+ #include "m_Do/m_Do_lib.h"
+ #endif
+ 
+@@ -20,6 +21,10 @@ void dDlst_snapShot_c::draw() {
+     GXSetTexCopySrc(0, 0, FB_WIDTH, FB_HEIGHT);
+     GXSetTexCopyDst(FB_WIDTH IF_NOT_DUSK(/ 2), FB_HEIGHT IF_NOT_DUSK(/ 2),
+                     GX_TF_RGBA8, DUSK_IF_ELSE(GX_FALSE, GX_TRUE));
++#if TARGET_VITA
++    // This copy is drawn in place of the scene while the next area loads (gfx_vgl/screen_copy.hpp).
++    GXInsertDebugMarker("twv screen");
++#endif
+     GXCopyTex(DUSK_IF_ELSE(mDoGph_gInf_c::m_fullFrameBufferTex, mDoGph_gInf_c::getFrameBufferTex()),
+               GX_FALSE);
+     GXPixModeSync();
+@@ -230,6 +235,9 @@ static int dOvlpFd3_Draw(dOvlpFd3_c* i_this) {
+ 
+ void dOvlpFd3_c::execute() {
+     (this->*mExecuteFn)();
++#if TARGET_VITA
++    dMw_setSnapshotPending(field_0x11f == 0 && field_0x11c == 0); // draw() asks for the copy
++#endif
+ }
+ 
+ static int dOvlpFd3_Execute(dOvlpFd3_c* i_this) {
+--- a/src/m_Do/m_Do_main.cpp
++++ b/src/m_Do/m_Do_main.cpp
+@@ -360,6 +360,9 @@ void main01(void) {
+             fpcM_DrawIterater((fpcM_DrawIteraterFunc)fpcM_Draw);
+             TWV_LOOP_MARK(22);
+             cAPIGph_Painter();
++#if TARGET_VITA
++            dMw_setSnapshotPending(false);
++#endif
+             TWV_LOOP_MARK(23);
+             dusk::interp::end_presentation();
+             TWV_LOOP_MARK(24);

@@ -125,6 +125,13 @@ int main() {
         assert(ss.consume("--vita-gpu=gxm")==1 && ss.consistent());
         GpuOptions sn;assert(sn.consume("--vita-gxm-shared-scales=off")==1 && sn.features==0 && sn.any());
         assert(GpuOptions{}.consume("--vita-gxm-shared-scales=verify")==-1 && GpuOptions{}.consume("--vita-gxm-shared-scales")==0);
+        // The kept screen: GXM only, once, never a renderer choice.
+        GpuOptions sc;
+        assert(sc.consume("--vita-gxm-screen-copy=on")==1 && sc.features==GpuOptions::FeatureScreenCopy && sc.any());
+        assert(!sc.any_choice() && !sc.consistent() && sc.consume("--vita-gxm-screen-copy=off")==-1);
+        assert(sc.consume("--vita-gpu=gxm")==1 && sc.consistent());
+        GpuOptions cn;assert(cn.consume("--vita-gxm-screen-copy=off")==1 && cn.features==0 && cn.any());
+        assert(GpuOptions{}.consume("--vita-gxm-screen-copy=verify")==-1 && GpuOptions{}.consume("--vita-gxm-screen-copy")==0);
         // The draw split is a diagnostic: GXM only, once, never a choice.
         GpuOptions ds;
         assert(ds.consume("--vita-gxm-draw-split=on")==1 && ds.features==GpuOptions::FeatureDrawSplit && ds.any());

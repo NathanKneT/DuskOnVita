@@ -72,6 +72,19 @@ int main() {
         g.draw(sg.state,sg.vertices.data(),3,sg.indices.data(),3);
         assert(g.end_frame().digest!=da);
     }
+    // A copy of the screen is what the frame drew before it: not its handle, and another scene another copy.
+    {
+        const auto menu=[&](uint32_t copy,unsigned char byte) {
+            DrawDigest d;Scene s=scene(5,3,legacy);s.vertices[0]=byte;
+            d.program_created(5,"vertex main","fragment main");
+            d.draw(s.state,s.vertices.data(),3,s.indices.data(),3);
+            d.texture_of_screen(copy);d.end_frame();
+            s=scene(5,copy,legacy); // a later frame: the menu, over the copy
+            d.draw(s.state,s.vertices.data(),3,s.indices.data(),3);
+            return d.end_frame().digest;
+        };
+        assert(menu(7,1)==menu(8,1) && menu(7,1)!=menu(7,2));
+    }
     // A request is consumed by the next draw only; a frame starts from nothing.
     {
         DrawDigest c;Scene s=scene(5,3,legacy);

@@ -84,6 +84,10 @@ ${CXX:-g++} -std=c++20 -O1 -g -Wall -Wextra -Werror -DFMT_HEADER_ONLY -fsanitize
   -I "$work/deps/fmt/include" -I "$work/deps/xxhash" -I "$out/fragment-cg" \
   "$repo/tests/shared_scales_test.cpp" -o "$out/shared_scales_test"
 "$out/shared_scales_test"
+# --vita-gxm-screen-copy: which copies of the screen are kept, and the marker the game's patch puts before them.
+${CXX:-g++} -std=c++20 -O1 -g -Wall -Wextra -Werror -fsanitize=address,undefined \
+  -I "$repo/platform/vita" "$repo/tests/screen_copy_test.cpp" -o "$out/screen_copy_test"
+"$out/screen_copy_test" "$repo/patches/dusklight/0102-vita-kept-screen-copy.patch"
 python3 "$repo/tools/fragment_texcoord_test_fixture.py" --output-dir "$out/fragment-cg-v59" \
   --vita-source-commit bb52f1cf0b0f336c2db1e1da0d3283573da5ac45
 ${CXX:-g++} -std=c++20 -O1 -g -Wall -Wextra -Werror -DFMT_HEADER_ONLY -fsanitize=address,undefined \

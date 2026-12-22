@@ -4,7 +4,7 @@
 // addresses, so two backends (or two runs) fed the same draws give the same value:
 // - a program is the hash of its two Cg sources;
 // - a texture is the hash of its size and every byte uploaded so far, plus the
-//   object sampler last set on it;
+//   object sampler last set on it; a copy of the screen is the hash of the draws before it;
 // - a draw is its program and textures, the per-unit sampler requests it consumes,
 //   the draw state after the handles, the vertex bytes the layout makes the GPU read
 //   (unread gaps in a stride are skipped) and the indices;
@@ -89,6 +89,12 @@ public:
         if(rgba)XXH3_64bits_update(&s,rgba,size_t(width)*height*4u);
         found->second.content=XXH3_64bits_digest(&s);
         ++current_.textureWrites;
+    }
+    // A copy of the screen: its content is what this frame has drawn so far.
+    void texture_of_screen(uint32_t id) {
+        if(!id)return;
+        const uint64_t header[2]={0x5343524eu,XXH3_64bits_digest(&frame_)}; // "SCRN"
+        textures_[id]=Texture{XXH3_64bits(header,sizeof header)};
     }
     void texture_deleted(uint32_t id) {textures_.erase(id);}
     void texture_sampler(uint32_t id,int min,int mag,int s,int t) {
