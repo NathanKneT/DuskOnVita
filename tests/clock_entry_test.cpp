@@ -620,7 +620,8 @@ int main() {
     assert(run(nullptr) == 7 && state.text.at("play_profile") == "on (explicit)" && state.gpuFeatures == 79u + PlayGxmAdditions);
     checkClocks(true, false);
     assert(state.text.at("vita_settings") == "ignored (sequence run)" && state.text.at("render_scale_source") == "default");
-    assert(!state.stored.any_set() && !state.inForce.showFps && state.inForce.renderScale == 75);
+    // None of them is in force, but the page gets the file's, so a change there keeps the others.
+    assert(state.stored.any_set() && !state.inForce.showFps && state.inForce.renderScale == 75);
     std::filesystem::remove("ux0:data/twilight-vita/sequence.txt");
     std::filesystem::remove("ux0:data/twilight-vita/sequence_state.txt");
     std::filesystem::remove(SettingsFile);

@@ -868,20 +868,15 @@ int main(int, char**) {
         argsToken = nullptr; // later errors are about the combination, not one option
     }
     // The player's port settings (runtime/vita_settings.hpp, written by the settings page): defaults
-    // below args.txt, which wins option by option. A sequence.txt run (bench and test lines) ignores
-    // the file, so a player's choice never changes a measurement.
-    twv::vita::VitaSettings stored;
-    if (fromSequence) {
-        twv::vita::telemetryText("vita_settings", "ignored (sequence run)");
-    } else {
-        int problems = 0;
-        const int read = twv::vita::read_vita_settings(twv::vita::VitaSettingsFile, twv::vita::VitaSettingsTemp,
-                                                       stored, &problems);
-        twv::vita::telemetryText("vita_settings", read > 0 ? (problems ? "read (values ignored)" : "read") :
-                                 read == 0 ? "none" : "unreadable or too large; ignored");
-        if (problems) twv::vita::telemetryEvent("vita_settings_ignored_values", problems);
-        if (read < 0) stored = {};
-    }
+    // below args.txt, which wins option by option. A sequence.txt run (bench and test lines) does not
+    // use them, so a player's choice never changes a measurement; the settings page gets them anyway.
+    const twv::vita::StartSettings start =
+        twv::vita::start_settings(fromSequence, twv::vita::VitaSettingsFile, twv::vita::VitaSettingsTemp);
+    const twv::vita::VitaSettings& stored = start.used;
+    twv::vita::telemetryText("vita_settings", fromSequence ? "ignored (sequence run)" :
+                             start.read > 0 ? (start.problems ? "read (values ignored)" : "read") :
+                             start.read == 0 ? "none" : "unreadable or too large; ignored");
+    if (start.problems && !fromSequence) twv::vita::telemetryEvent("vita_settings_ignored_values", start.problems);
     if (stored.performanceSet && !clockOptions.selected) {
         // Not "explicit": clock_mode_explicit stays 0; clock_mode_source says where it came from.
         clockOptions.mode = stored.batterySaver ? twv::vita::ClockMode::System : twv::vita::ClockMode::Legacy444;
@@ -1204,7 +1199,7 @@ int main(int, char**) {
                               (f & twv::vita::GpuOptions::FeatureScale67) ? 67 :
                               (f & twv::vita::GpuOptions::FeatureScale50) ? 50 : 100;
         inForce.batterySaver = clockOptions.mode == twv::vita::ClockMode::System;
-        twv::vita::settingsConfigure(inForce, stored, disc.game_id);
+        twv::vita::settingsConfigure(inForce, start.page, disc.game_id);
     }
     // The first run of a player's own game (no args.txt, no sequence.txt): one screen that says
     // where the settings are. A marker file in the data folder keeps it to once.

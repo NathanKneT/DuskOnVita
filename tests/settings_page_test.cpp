@@ -585,6 +585,23 @@ void storage() {
     assert(read_vita_settings(path.c_str(), temp.c_str(), got, &problems) == 1 && problems == 0 && got.renderScale == 50);
     assert(write_vita_settings(one, path.c_str(), temp.c_str()));
     assert(read_file(path.c_str()).find("renderScale") == std::string::npos);
+    // A sequence.txt run uses none of the player's values, and a change made on the settings page during
+    // it leaves the others in the file.
+    {
+        VitaSettings mine;
+        mine.renderScale = 100;
+        mine.renderScaleSet = mine.batterySaver = mine.performanceSet = true;
+        assert(write_vita_settings(mine, path.c_str(), temp.c_str()));
+        const StartSettings play = start_settings(false, path.c_str(), temp.c_str());
+        assert(play.read == 1 && play.used.renderScale == 100 && play.used.performanceSet && play.page.performanceSet);
+        StartSettings run = start_settings(true, path.c_str(), temp.c_str());
+        assert(run.read == 1 && !run.used.renderScaleSet && !run.used.performanceSet && !run.used.batterySaver);
+        run.page.showFps = run.page.showFpsSet = true;
+        assert(write_vita_settings(run.page, path.c_str(), temp.c_str()));
+        assert(read_vita_settings(path.c_str(), temp.c_str(), got) == 1);
+        assert(got.renderScaleSet && got.renderScale == 100 && got.performanceSet && got.batterySaver && got.showFps);
+        assert(write_vita_settings(one, path.c_str(), temp.c_str()));
+    }
     std::filesystem::rename(path, temp);
     assert(read_vita_settings(path.c_str(), temp.c_str(), got) == 1 && got.showFpsSet && !got.renderScaleSet);
     std::filesystem::remove(temp);

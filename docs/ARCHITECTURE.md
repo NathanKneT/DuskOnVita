@@ -295,7 +295,8 @@ language, gyro, camera) go through Dusklight's own config system to `config.json
 (preset, render size, performance, FPS counter, how the page opens) go to
 `ux0:data/twilight-vita/vita_settings.json`, only the values that differ from the defaults, written
 to a temporary file and renamed. An option typed in `args.txt` wins over both; a `sequence.txt` run
-ignores `vita_settings.json`. Logic and drawing are host-tested (`tests/settings_page_test.cpp`).
+does not use `vita_settings.json`, and a change made on the page during one keeps the file's other
+choices. Logic and drawing are host-tested (`tests/settings_page_test.cpp`).
 
 ## Files
 

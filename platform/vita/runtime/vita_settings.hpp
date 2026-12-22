@@ -10,8 +10,9 @@
 // file reads that).
 //
 // Precedence (main_vita.cpp, at start): an option typed in args.txt wins; then this file; then the
-// built-in default. A sequence.txt run (bench and test lines) ignores the file entirely, so a
-// player's choice never changes a measurement.
+// built-in default. A sequence.txt run (bench and test lines) starts without the file's values, so a
+// player's choice never changes a measurement; the settings page still gets them (start_settings), so
+// a change made there during such a run is saved with the player's other choices.
 //   renderScale  50 | 67 | 75 | 100   the play profile's render size (--vita-gxm-scale), default 75
 //   performance  "normal" | "battery" normal: 444 MHz (--vita-clocks=legacy444, the default);
 //                                     battery: the console's own clocks (--vita-clocks=system)
@@ -233,6 +234,21 @@ inline int read_vita_settings(const char* path, const char* temp, VitaSettings& 
     text[n] = 0;
     out = parse_vita_settings(text, problems);
     return 1;
+}
+
+// The settings at start: `used` for this run, `page` for the settings page, which writes the whole file
+// when a value changes. Both are the file's, except that a sequence.txt run uses none of them.
+struct StartSettings {
+    VitaSettings used, page;
+    int read = 0; // read_vita_settings' result
+    int problems = 0;
+};
+inline StartSettings start_settings(bool sequenceRun, const char* path, const char* temp) {
+    StartSettings s;
+    s.read = read_vita_settings(path, temp, s.page, &s.problems);
+    if (s.read < 0) s.page = {};
+    if (!sequenceRun) s.used = s.page;
+    return s;
 }
 
 // Writes the chosen values: `temp`, then renamed over `path`. Where a rename cannot replace an
