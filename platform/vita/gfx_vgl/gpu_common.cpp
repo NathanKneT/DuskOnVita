@@ -143,6 +143,14 @@ void profile_receipts(const TwvGpuBackend& backend,uint64_t now) {
          (unsigned long long)audio.mixVoices,(unsigned long long)audio.mixBiquads,(unsigned long long)audio.mixInput);
      twv::vita::telemetryText("audio_mix_stages_us",split);}
     twv::vita::telemetryEvent("audio_fpscr",(long long)audio.fpscr);
+    // patches/dusklight/0100: the sound lock found taken (count/microseconds/longest), by the game's
+    // sound step, by others and by the sound thread; and the times the sound thread let the game go first.
+    {char waits[200];
+     const auto &a=audio.stepWaits,&b=audio.otherWaits,&c=audio.soundWaits,&d=audio.gaveWay;
+     std::snprintf(waits,sizeof waits,"step=%llu/%llu/%u;other=%llu/%llu/%u;sound=%llu/%llu/%u;gave_way=%llu/%llu/%u",
+         (unsigned long long)a.count,(unsigned long long)a.us,(unsigned)a.maxUs,(unsigned long long)b.count,(unsigned long long)b.us,(unsigned)b.maxUs,
+         (unsigned long long)c.count,(unsigned long long)c.us,(unsigned)c.maxUs,(unsigned long long)d.count,(unsigned long long)d.us,(unsigned)d.maxUs);
+     twv::vita::telemetryText("audio_lock_waits_us",waits);}
     {char hist[128];
      std::snprintf(hist,sizeof hist,"%u,%u,%u,%u,%u,%u,%u,%u",(unsigned)audio.renderHist[0],(unsigned)audio.renderHist[1],
          (unsigned)audio.renderHist[2],(unsigned)audio.renderHist[3],(unsigned)audio.renderHist[4],(unsigned)audio.renderHist[5],

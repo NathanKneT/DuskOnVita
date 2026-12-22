@@ -96,3 +96,49 @@ inline float32x4_t vreinterpretq_f32_u8(uint8x16_t v) {float32x4_t r; std::memcp
 inline float32x2_t vbsl_f32(uint32x2_t which, float32x2_t a, float32x2_t b) {
     return vreinterpret_f32_u32((which & vreinterpret_u32_f32(a)) | (~which & vreinterpret_u32_f32(b)));
 }
+typedef std::int32_t int32x4_t __attribute__((vector_size(16)));
+typedef std::int16_t int16x4_t __attribute__((vector_size(8)));
+struct int16x4x2_t {int16x4_t val[2];};
+struct float32x4x2_t {float32x4_t val[2];};
+inline int16x4_t vcreate_s16(std::uint64_t x) {int16x4_t v; std::memcpy(&v, &x, 8); return v;}
+inline int16x4x2_t vuzp_s16(int16x4_t a, int16x4_t b) {
+    int16x4x2_t r;
+    r.val[0] = int16x4_t{a[0], a[2], b[0], b[2]}, r.val[1] = int16x4_t{a[1], a[3], b[1], b[3]};
+    return r;
+}
+inline int32x4_t vmovl_s16(int16x4_t v) {return int32x4_t{v[0], v[1], v[2], v[3]};}
+inline int32x4_t vsubl_s16(int16x4_t a, int16x4_t b) {return vmovl_s16(a) - vmovl_s16(b);}
+// The fixed-point conversions: one rounding, then a power of two.
+inline float32x4_t vcvtq_n_f32_s32(int32x4_t v, int bits) {return __builtin_convertvector(v, float32x4_t) / vdupq_n_f32(float(1u << bits));}
+inline float32x4_t vcvtq_n_f32_u32(uint32x4_t v, int bits) {return __builtin_convertvector(v, float32x4_t) / vdupq_n_f32(float(1u << bits));}
+inline uint32x4_t vaddq_u32(uint32x4_t a, uint32x4_t b) {return a + b;}
+inline uint32x4_t vreinterpretq_u32_f32(float32x4_t v) {uint32x4_t r; std::memcpy(&r, &v, 16); return r;}
+inline float32x4_t vmlaq_f32(float32x4_t s, float32x4_t a, float32x4_t b) {const float32x4_t product = a * b; return s + product;}
+inline float32x4_t vdupq_lane_f32(float32x2_t v, int lane) {return vdupq_n_f32(v[lane]);}
+inline float vget_lane_f32(float32x2_t v, int lane) {return v[lane];}
+inline float32x4x2_t vtrnq_f32(float32x4_t a, float32x4_t b) {
+    float32x4x2_t r;
+    r.val[0] = float32x4_t{a[0], b[0], a[2], b[2]}, r.val[1] = float32x4_t{a[1], b[1], a[3], b[3]};
+    return r;
+}
+inline float32x4x2_t vzipq_f32(float32x4_t a, float32x4_t b) {
+    float32x4x2_t r;
+    r.val[0] = float32x4_t{a[0], b[0], a[1], b[1]}, r.val[1] = float32x4_t{a[2], b[2], a[3], b[3]};
+    return r;
+}
+// VMAX and VMIN: a NaN on either side gives a NaN; +0 is above -0.
+inline float32x4_t vmaxq_f32(float32x4_t a, float32x4_t b) {
+    for (int i = 0; i < 4; ++i) {
+        if (a[i] != a[i] || b[i] != b[i]) a[i] = __builtin_nanf("");
+        else if (a[i] < b[i] || (a[i] == b[i] && __builtin_signbit(a[i]))) a[i] = b[i];
+    }
+    return a;
+}
+inline float32x4_t vminq_f32(float32x4_t a, float32x4_t b) {
+    for (int i = 0; i < 4; ++i) {
+        if (a[i] != a[i] || b[i] != b[i]) a[i] = __builtin_nanf("");
+        else if (b[i] < a[i] || (a[i] == b[i] && __builtin_signbit(b[i]))) a[i] = b[i];
+    }
+    return a;
+}
+inline void vst1q_u16(std::uint16_t* p, uint16x8_t v) {std::memcpy(p, &v, 16);}

@@ -9,6 +9,8 @@
 // SDK out-parameter rule (from a data abort on a Vita 1000): every pointer handed to the SDK
 // points at word-sized storage (volume array, thread argument, wait timeout).
 #include "audio_out.hpp"
+#include "audio/fast_mix.hpp"
+#include "runtime/fast_actors.hpp"
 #include "runtime/telemetry.hpp"
 
 #include <psp2/audioout.h>
@@ -59,8 +61,19 @@ struct State {
     std::atomic<std::uint64_t> subframes{0}, voiceSubframes{0}, driverUs{0}, mixUs{0}, restUs{0};
     std::atomic<std::uint64_t> mixTimed{0}, mixStageUs[5], mixVoices{0}, mixBiquads{0}, mixInput{0};
     std::atomic<std::uint32_t> fpscr{0};
+    struct Waits { std::atomic<std::uint64_t> count{0}, us{0}; std::atomic<std::uint32_t> maxUs{0}; };
+    Waits stepWaits, otherWaits, soundWaits, gaveWay;
+    std::atomic<bool> gameStep{false};     // the game's thread is in its sound step
+    std::atomic<std::int32_t> gameThread{-1}, waiting{0}; // waiting: threads that wait for the lock
+    unsigned giveWayLeft = 0;              // of this device buffer (worker only)
 };
 State gState;
+
+void waited(State::Waits& waits, std::uint32_t us) {
+    waits.count.fetch_add(1, std::memory_order_relaxed);
+    waits.us.fetch_add(us, std::memory_order_relaxed);
+    if (us > waits.maxUs.load(std::memory_order_relaxed)) waits.maxUs.store(us, std::memory_order_relaxed);
+}
 
 // The calling thread's run clocks so far (kernel units), 0 when unavailable.
 std::uint64_t run_clocks() {
@@ -78,6 +91,7 @@ std::int16_t to_s16(float v) {
 // Fills one device buffer from the FIFO, pulling more frames first if needed.
 void render(std::int16_t* out) {
     constexpr std::size_t want = kFrames * kChannels;
+    gState.giveWayLeft = GiveWayUs;
     if (gState.fifo.size() - gState.fifoRead >= want) gState.buffersWithoutPull.fetch_add(1, std::memory_order_relaxed);
     while (gState.fifo.size() - gState.fifoRead < want) {
         const std::size_t have = gState.fifo.size() - gState.fifoRead;
@@ -90,8 +104,20 @@ void render(std::int16_t* out) {
         }
     }
     const float* in = gState.fifo.data() + gState.fifoRead;
-    for (std::size_t i = 0; i < want; ++i) {
-        out[i] = to_s16(in[i]);
+    const int fast = twv_vita_fast_actor_mode(FastSoundMix);
+    static_assert(want % 8 == 0);
+    if (fast == FastActorOn) {
+        mix::toDevice(in, out, want);
+    } else {
+        for (std::size_t i = 0; i < want; ++i) {
+            out[i] = to_s16(in[i]);
+        }
+        static unsigned serial = 0;
+        if (fast == FastActorVerify && (++serial & 15) == 0) {
+            alignas(16) static std::int16_t same[want];
+            mix::toDevice(in, same, want);
+            twv_vita_fast_actor_count(FastSoundMix, 0, std::memcmp(same, out, sizeof same) != 0);
+        }
     }
     gState.fifoRead += want;
     if (gState.fifoRead == gState.fifo.size()) {
@@ -259,6 +285,12 @@ Stats stats() {
     s.mixBiquads = gState.mixBiquads.load(std::memory_order_relaxed);
     s.mixInput = gState.mixInput.load(std::memory_order_relaxed);
     s.fpscr = gState.fpscr.load(std::memory_order_relaxed);
+    const auto waits = [](const State::Waits& from) {
+        return Stats::Waits{from.count.load(std::memory_order_relaxed), from.us.load(std::memory_order_relaxed),
+                            from.maxUs.load(std::memory_order_relaxed)};
+    };
+    s.stepWaits = waits(gState.stepWaits), s.otherWaits = waits(gState.otherWaits);
+    s.soundWaits = waits(gState.soundWaits), s.gaveWay = waits(gState.gaveWay);
     return s;
 }
 void setHighPriority(bool on) { gState.highPriority.store(on, std::memory_order_relaxed); }
@@ -294,3 +326,37 @@ extern "C" void twv_vita_audio_mix_split(const unsigned* us, unsigned voices, un
 
 // patches/dusklight/0067 (DuskAudioSystem.cpp, on the audio thread): 1 with --vita-audio-pull=subframe.
 extern "C" int twv_vita_audio_subframe_pull(void) { return twv::vita::audio::subframePull() ? 1 : 0; }
+
+// patches/dusklight/0100. JASCriticalSection.cpp, only when the lock is taken: 1 before the wait, 0 after it
+// with its length.
+extern "C" void twv_vita_audio_lock_wait(int begins, unsigned us) {
+    using namespace twv::vita::audio;
+    gState.waiting.fetch_add(begins ? 1 : -1, std::memory_order_acq_rel);
+    if (begins) return;
+    const std::int32_t self = sceKernelGetThreadId();
+    waited(self == gState.thread ? gState.soundWaits :
+           self == gState.gameThread.load(std::memory_order_relaxed) && gState.gameStep.load(std::memory_order_relaxed) ?
+           gState.stepWaits : gState.otherWaits, us);
+}
+// m_Do_audio.cpp, around the game's sound step.
+extern "C" void twv_vita_audio_game_step(int begins) {
+    using namespace twv::vita::audio;
+    if (begins) gState.gameThread.store(sceKernelGetThreadId(), std::memory_order_relaxed);
+    gState.gameStep.store(begins != 0, std::memory_order_release);
+}
+// DuskAudioSystem.cpp, on the sound thread before each subframe, without the lock.
+extern "C" void twv_vita_audio_give_way(void) {
+    using namespace twv::vita::audio;
+    const auto wanted = [] {
+        return gState.gameStep.load(std::memory_order_acquire) || gState.waiting.load(std::memory_order_acquire) > 0;
+    };
+    if (gState.giveWayLeft == 0 || !wanted() || twv_vita_fast_actor_mode(twv::vita::FastSoundMix) != twv::vita::FastActorOn) return;
+    const std::uint64_t start = twv::vita::processTimeUs();
+    std::uint32_t us = 0;
+    do {
+        sceKernelDelayThread(50);
+        us = static_cast<std::uint32_t>(twv::vita::processTimeUs() - start);
+    } while (us < gState.giveWayLeft && wanted());
+    gState.giveWayLeft -= std::min<unsigned>(us, gState.giveWayLeft);
+    waited(gState.gaveWay, us);
+}

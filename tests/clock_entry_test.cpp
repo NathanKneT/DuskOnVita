@@ -482,7 +482,7 @@ int main() {
                                                  twv::vita::FastPainterPlay[option]));
             painters += isNew;
         }
-        assert(actors == 11 && painters == 6);
+        assert(actors == 12 && painters == 6);
     }
     fixedTicks = -1;
     for (const char* bad : {"--vita-fast-new", "--vita-fast-new=", "--vita-fast-new=ON", "--vita-fast-new=1",

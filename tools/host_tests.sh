@@ -1014,6 +1014,25 @@ finish_jobs
 ${CXX:-g++} -fsanitize=address,undefined -no-pie -Wl,--gc-sections -Wl,--unresolved-symbols=ignore-all "$log"/*.o \
   -o "$out/log_repeats_test"
 "$out/log_repeats_test" "$out/log-folder"
+# The sound mixer's lighter loops (audio/fast_mix.hpp, patches/dusklight/0099, --vita-fast-sound-mix) against the
+# original ones: the game's own mixer, ADPCM decoder and reverb, on made-up sounds.
+sound="$out/sound"
+sound_flags="-O1 -ffp-contract=off -fsanitize=address,undefined -fno-sanitize=alignment,vptr,enum -D__ARM_NEON -DFMT_HEADER_ONLY
+  -isystem $work/deps/fmt/include -isystem $work/deps/cxxopts/include -I $sound/sdl -I $sound/src -I $game/src
+  -I $sound/libs/freeverb/include -I $sound/libs/freeverb/include/freeverb -I $game/extern/borealis/include
+  $(python3 "$repo/tools/patched_game_files.py" "$repo" "$sound" src/dusk/audio/{DuskDsp,Adpcm}.{cpp,hpp} \
+  src/dusk/audio/DuskAudioSystem.h libs/freeverb)"
+mkdir -p "$sound/sdl/SDL3"
+: > "$sound/sdl/SDL3/SDL_audio.h" # DuskDsp.hpp names it and uses nothing of it
+for file in "$repo/tests/fast_sound_mix_test.cpp" "$sound/src/dusk/audio/Adpcm.cpp" "$sound"/libs/freeverb/*.cpp; do
+  # shellcheck disable=SC2086 # separate words
+  ${CXX:-g++} -std=gnu++20 -fpermissive -include dolphin/types.h -include global.h -include tracy/Tracy.hpp \
+    $sound_flags -c "$file" -o "$sound/$(basename "$file" .cpp).o" & started+=("$!")
+done
+finish_jobs
+${CXX:-g++} -fsanitize=address,undefined -no-pie -Wl,--gc-sections -Wl,--unresolved-symbols=ignore-all "$sound"/*.o \
+  -o "$out/fast_sound_mix_test"
+"$out/fast_sound_mix_test"
 # The GX functions' commands with one move of the FIFO's write position (patches/aurora/0032): the same
 # calls through Dusklight's sources and through the patched ones print the same bytes.
 for side in original patched; do

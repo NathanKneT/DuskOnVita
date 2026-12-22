@@ -145,7 +145,7 @@ constexpr int FastActorPlay[twv::vita::FastActorSwitchCount] = {
     // Kakariko; Ordon 14.0 -> 14.6 FPS standing and 16.0 -> 17.2 walking, Kakariko 17.8 -> 19.1 and
     // 19.2 -> 20.5. Verify compared 430,220 lists in the two places, no difference.
     twv::vita::FastActorOn,  // gd-write
-    twv::vita::FastActorOff, // gd-blocks: off until a console session, as the next ten
+    twv::vita::FastActorOff, // gd-blocks: off until a console session, as the next eleven
     twv::vita::FastActorOff, // hidden-diff
     twv::vita::FastActorOff, // leaves-update
     twv::vita::FastActorOff, // anim-keys
@@ -156,6 +156,7 @@ constexpr int FastActorPlay[twv::vita::FastActorSwitchCount] = {
     twv::vita::FastActorOff, // hidden-lines
     twv::vita::FastActorOff, // joints
     twv::vita::FastActorOff, // crowd
+    twv::vita::FastActorOff, // sound-mix
 };
 // GXM additions the play profile turns on unless the command line chooses (console, 10 Nov):
 // the pipeline memo (with gen-mode and pipeline-info the worker's pipeline step fell from 10.7 to

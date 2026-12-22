@@ -124,7 +124,8 @@ add_library(twv_dusk STATIC ${DUSK_FILES} ${TWV_DUSK_AUDIO_FILES} platform/vita/
 set_property(SOURCE platform/vita/dusk/settings_bridge.cpp APPEND PROPERTY
         INCLUDE_DIRECTORIES "${CMAKE_SOURCE_DIR}/platform/vita")
 # patches/dusklight/0003: DuskAudioSystem.cpp includes the Vita output header (plain types only).
-set_property(SOURCE ${DUSK_ROOT}/src/dusk/audio/DuskAudioSystem.cpp APPEND PROPERTY
+# patches/dusklight/0099: DuskDsp.cpp includes the lighter mixer loops (audio/fast_mix.hpp).
+set_property(SOURCE ${DUSK_ROOT}/src/dusk/audio/DuskAudioSystem.cpp ${DUSK_ROOT}/src/dusk/audio/DuskDsp.cpp APPEND PROPERTY
         INCLUDE_DIRECTORIES "${CMAKE_SOURCE_DIR}/platform/vita")
 target_link_libraries(twv_dusk PUBLIC twv_game_headers)
 target_precompile_headers(twv_dusk PRIVATE

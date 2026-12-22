@@ -1,0 +1,91 @@
+Vita: the game's sound step goes before the sound thread's next subframe (with --vita-fast-sound-mix=on), and
+the waits for the sound lock are counted. The sound thread holds JASCriticalSection's lock for a whole subframe,
+and gives it back only for an instant before the next one until its buffer is full: a thread that waits does not
+wake up in time to take it. The game's thread takes that lock for each sound it starts or stops. In the fights
+of Hyrule Field, 15 Dec, its sound step took 4.4 ms per frame, about 0.9 of them work by estimate.
+
+Now the sound thread starts no subframe while the game's thread is in its sound step (mDoAud_Execute) or another
+thread waits for the lock, for 1.5 ms per device buffer of 10.7 ms at most (platform/vita/audio/audio_out.cpp).
+It holds no lock while it waits. The lock is first tried, and only a wait for it is timed: receipt
+audio_lock_waits_us, in every mode.
+
+--- a/src/dusk/audio/DuskAudioSystem.cpp
++++ b/src/dusk/audio/DuskAudioSystem.cpp
+@@ -204,6 +204,11 @@ static auto FrameName = "GetNewAudio";
+ #endif
+ 
+ #if TARGET_VITA
++// Vita (patches/dusklight/0100): the lock is free between two calls of RenderNewAudioFrame, for too short a time for a
++// thread that waits for it to wake up. With --vita-fast-sound-mix=on this waits, for a limited time, while the game's
++// thread is in its sound step or another thread waits for the lock (platform/vita/audio/audio_out.hpp).
++extern "C" void twv_vita_audio_give_way(void);
++
+ void GetNewAudio(int needed) {
+ #else
+ void SDLCALL GetNewAudio(
+@@ -214,6 +219,9 @@ void SDLCALL GetNewAudio(
+ #endif
+     FrameMarkStart(FrameName);
+     while (needed > 0) {
++#if TARGET_VITA
++        twv_vita_audio_give_way();
++#endif
+         const int rendered = RenderNewAudioFrame();
+         needed -= rendered;
+     }
+--- a/src/dusk/audio/JASCriticalSection.cpp
++++ b/src/dusk/audio/JASCriticalSection.cpp
+@@ -6,8 +6,24 @@
+ 
+ static TracyLockable(std::recursive_mutex, gAudioThreadMutex);
+ 
++#if TARGET_VITA
++// patches/dusklight/0100 (platform/vita/audio/audio_out.cpp): 1 before a wait for the lock, 0 after it with its length.
++extern "C" unsigned long long twv_vita_audio_clock_us(void);
++extern "C" void twv_vita_audio_lock_wait(int begins, unsigned us);
++#endif
++
+ JASCriticalSection::JASCriticalSection() {
++#if TARGET_VITA
++    if (gAudioThreadMutex.try_lock()) {
++        return;
++    }
++    const unsigned long long start = twv_vita_audio_clock_us();
++    twv_vita_audio_lock_wait(1, 0);
++    gAudioThreadMutex.lock();
++    twv_vita_audio_lock_wait(0, static_cast<unsigned>(twv_vita_audio_clock_us() - start));
++#else
+     gAudioThreadMutex.lock();
++#endif
+ }
+ 
+ JASCriticalSection::~JASCriticalSection() {
+--- a/src/m_Do/m_Do_audio.cpp
++++ b/src/m_Do/m_Do_audio.cpp
+@@ -173,6 +173,11 @@ static void mDoAud_Create() {
+     }
+ }
+ 
++#if TARGET_VITA
++// patches/dusklight/0100: the sound thread starts no new subframe during the game's sound step.
++extern "C" void twv_vita_audio_game_step(int begins);
++#endif
++
+ void mDoAud_Execute() {
+     DUSK_AUDIO_SKIP()
+     ZoneScoped;
+@@ -202,8 +207,14 @@ void mDoAud_Execute() {
+             g_mDoAud_zelAudio.setOutputMode(l_outputMode[g_mDoAud_zelAudio.getMode()]);
+         }
+         dDbVw_Report(20, 30, "%s", l_outputModeName[g_mDoAud_zelAudio.getMode()]);
++#endif
++#if TARGET_VITA
++        twv_vita_audio_game_step(1);
+ #endif
+         g_mDoAud_zelAudio.gframeProcess();
++#if TARGET_VITA
++        twv_vita_audio_game_step(0);
++#endif
+ #if DEBUG
+         Z2AudioCS::update();
+ #endif

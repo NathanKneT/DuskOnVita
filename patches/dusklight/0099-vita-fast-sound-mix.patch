@@ -1,0 +1,458 @@
+Vita: --vita-fast-sound-mix=off|on|verify (switch "sound-mix" of platform/vita/runtime/fast_actors.hpp). The
+sound thread makes 600 subframes of 80 samples a second. On the console, 15 Dec, one took 1.0 to 1.3 ms to mix
+in Hyrule Field's fights and in Castle Town (39 to 51 voices, two in five with a filter), so that core 2 had
+nothing else to give, sound buffers were late, and the game's thread waited for the sound lock.
+
+On, the same samples come from lighter loops (platform/vita/audio/fast_mix.hpp): whole ADPCM frames are decoded
+where the samples go, with a table instead of a search and a copy; a voice is resampled four samples at a time,
+from integer positions; four voices go through their filters side by side, and are faded and added to the two
+sides and to the reverb's input in one pass; and the reverb's four times two combs and four all-passes run on
+80 samples at once in their delay lines. Every sample and every sum is made of the same operations on the same
+values in the same order, so all of them are the same, bit for bit, and so is the state that is left. The
+headphone surround and the sound dumps keep the original loops. Verify makes one subframe in sixteen both ways
+from the same state, plays the original's, and compares the samples and the state.
+
+--- a/libs/freeverb/include/freeverb/comb.hpp
++++ b/libs/freeverb/include/freeverb/comb.hpp
+@@ -27,6 +27,7 @@ private:
+ 	float	*buffer;
+ 	int		bufsize;
+ 	int		bufidx;
++	friend struct twv_reverb_access; // the Vita's mixer (patches/dusklight/0099)
+ };
+ 
+ 
+--- a/libs/freeverb/include/freeverb/revmodel.hpp
++++ b/libs/freeverb/include/freeverb/revmodel.hpp
+@@ -80,6 +80,7 @@ private:
+ 	float	bufallpassR3[allpasstuningR3];
+ 	float	bufallpassL4[allpasstuningL4];
+ 	float	bufallpassR4[allpasstuningR4];
++	friend struct twv_reverb_access; // the Vita's mixer (patches/dusklight/0099)
+ };
+ 
+ #endif//_revmodel_
+--- a/src/dusk/audio/DuskDsp.cpp
++++ b/src/dusk/audio/DuskDsp.cpp
+@@ -19,6 +19,14 @@
+ #include <span>
+ #include <numbers>
+ 
++#if TARGET_VITA
++#include "audio/fast_mix.hpp"
++
++#include <cstddef>
++#include <cstdlib>
++#include <cstring>
++#endif
++
+ using namespace dusk::audio;
+ 
+ ChannelAuxData dusk::audio::ChannelAux[DSP_CHANNELS] = {};
+@@ -679,14 +687,7 @@ static void CalcSurroundChannelVolumes(
+     }
+ }
+ 
+-static void ApplyPanning(
+-    const JASDsp::TChannel& voice,
+-    ChannelAuxData& aux,
+-    const DspSubframe& input,
+-    OutputSubframe& output)
+-{
+-    VolumeArray volumes = {};
+-
++static void CalcChannelVolumes(const JASDsp::TChannel& voice, VolumeArray& volumes) {
+     if (voice.mAutoMixerBeenSet) {
+         if (OutChannelCount > 2) {
+             CalcSurroundChannelVolumes(voice, volumes);
+@@ -715,6 +716,16 @@ static void ApplyPanning(
+             }
+         }
+     }
++}
++
++static void ApplyPanning(
++    const JASDsp::TChannel& voice,
++    ChannelAuxData& aux,
++    const DspSubframe& input,
++    OutputSubframe& output)
++{
++    VolumeArray volumes = {};
++    CalcChannelVolumes(voice, volumes);
+ 
+     for (size_t i = 0; i < OutChannelCount; i++) {
+         const auto ch = static_cast<OutputChannel>(i);
+@@ -822,8 +833,352 @@ extern "C" void twv_vita_audio_mix_split(const unsigned* us, unsigned voices, un
+ #define TWV_MIX_STEP(n)
+ #endif
+ 
++#if TARGET_VITA
++// --vita-fast-sound-mix=off|on|verify (patches/dusklight/0099; switch "sound-mix" of the platform's fast_actors.hpp):
++// the same samples from lighter loops (audio/fast_mix.hpp), for stereo without the headphone surround. The voices are
++// decoded and resampled in their order, filtered four at a time and added in their order, so that every sample and
++// every sum is made of the same operations on the same values as below. Verify also renders one subframe in sixteen
++// both ways, each from the same state, and compares the samples and the state left.
++constexpr int TwvFastSoundMix = 23;
++extern "C" int twv_vita_fast_actor_mode(int which);
++extern "C" void twv_vita_fast_actor_count(int which, int exact, int differs);
++namespace mix = twv::vita::audio::mix;
++static_assert(mix::Samples == DSP_SUBFRAME_SIZE);
++
++struct twv_reverb_access {
++    // The reverb of in added to out (revmodel::processmix); returns its energy.
++    static f32 mix(revmodel& model, const DspSubframe& inL, const DspSubframe& inR, DspSubframe& outL, DspSubframe& outR) {
++        mix::Reverb r;
++        struct { f32* place; f32* row; int first; } wrapped[2 * (numcombs + numallpasses)];
++        alignas(16) f32 rows[2 * (numcombs + numallpasses)][DSP_SUBFRAME_SIZE];
++        int wraps = 0;
++        // The next 80 samples of a delay line: in place, or, where the line ends before, a copy that goes back after.
++        const auto line = [&](f32* buffer, int size, int& index) {
++            f32* const place = buffer + index;
++            const int first = size - index;
++            if (first >= DSP_SUBFRAME_SIZE) {
++                index = first == DSP_SUBFRAME_SIZE ? 0 : index + DSP_SUBFRAME_SIZE;
++                return place;
++            }
++            f32* const row = rows[wraps];
++            wrapped[wraps++] = {place, row, first};
++            memcpy(row, place, first * sizeof(f32));
++            memcpy(row + first, buffer, (DSP_SUBFRAME_SIZE - first) * sizeof(f32));
++            index = DSP_SUBFRAME_SIZE - first;
++            return row;
++        };
++        f32* starts[2 * (numcombs + numallpasses)];
++        const auto note = [&](f32* buffer, f32* row) { starts[wraps - 1] = buffer; return row; };
++        for (int side = 0; side < 2; side++) {
++            comb* const combs = side == 0 ? model.combL : model.combR;
++            allpass* const passes = side == 0 ? model.allpassL : model.allpassR;
++            for (int i = 0; i < numcombs; i++) {
++                const int before = wraps;
++                f32* const row = line(combs[i].buffer, combs[i].bufsize, combs[i].bufidx);
++                r.line[side][i] = wraps != before ? note(combs[i].buffer, row) : row;
++                r.store[side][i] = combs[i].filterstore;
++            }
++            for (int i = 0; i < numallpasses; i++) {
++                const int before = wraps;
++                f32* const row = line(passes[i].buffer, passes[i].bufsize, passes[i].bufidx);
++                r.line[side][numcombs + i] = wraps != before ? note(passes[i].buffer, row) : row;
++            }
++        }
++        // revmodel::update() gives every comb the same two weights, and its constructor every allpass the same one.
++        r.damp1 = model.combL[0].damp1, r.damp2 = model.combL[0].damp2, r.combFeedback = model.combL[0].feedback;
++        r.passFeedback = model.allpassL[0].feedback;
++        r.gain = model.gain, r.wet1 = model.wet1, r.wet2 = model.wet2, r.dry = model.dry;
++        const f32 energy = mix::reverb(r, inL.data(), inR.data(), outL.data(), outR.data());
++        for (int i = 0; i < numcombs; i++) {
++            model.combL[i].filterstore = r.store[0][i], model.combR[i].filterstore = r.store[1][i];
++        }
++        for (int i = 0; i < wraps; i++) {
++            memcpy(wrapped[i].place, wrapped[i].row, wrapped[i].first * sizeof(f32));
++            memcpy(starts[i], wrapped[i].row + wrapped[i].first, (DSP_SUBFRAME_SIZE - wrapped[i].first) * sizeof(f32));
++        }
++        return energy;
++    }
++};
++
++// FillDecodeBuf for whole ADPCM frames, decoded right where the samples go. The rest (the last frame of a sound, a
++// loop, PCM) is left to it.
++static void twvFillDecodeBuf(JASDsp::TChannel& channel, ChannelAuxData& aux, int needed) {
++    const int missing = needed - aux.decodeBufCount;
++    const u32 samples = ALIGN_NEXT(missing, AdpcmSampleCount);
++    if (channel.mSamplesPerBlock != AdpcmSampleCount || missing <= 0 || channel.mSamplePosition % AdpcmSampleCount != 0 ||
++        samples > channel.mSamplesLeft || aux.decodeBufCount + samples > ChannelAuxData::DECODE_BUF_SIZE) {
++        FillDecodeBuf(channel, aux, needed);
++        return;
++    }
++    auto data = static_cast<u8 const*>(channel.mAramBaseAddress ? channel.mAramBaseAddress : ARGetStorageAddress());
++    data += channel.mWaveAramAddress + channel.mSamplePosition / AdpcmSampleCount * Adpcm4FrameSize;
++    mix::decode(data, samples / AdpcmSampleCount, aux.decodeBuf + aux.decodeBufCount, aux.hist1, aux.hist0);
++    aux.decodeBufCount += samples;
++    channel.mSamplesLeft -= samples;
++    channel.mSamplePosition += samples;
++    channel.mAramStreamPosition =
++        channel.mWaveAramAddress + channel.mSamplePosition / AdpcmSampleCount * Adpcm4FrameSize;
++}
++
++// RenderChannel up to its filter; true: the filter is on, and its weights are up to date.
++static bool twvRenderChannel(JASDsp::TChannel& channel, ChannelAuxData& aux, DspSubframe& buf) {
++    if (channel.mResetFlag) {
++        ResetChannel(channel, aux);
++    }
++    // The position in 1/4096 of a sample, which a float in [0, 1) made of such steps is exactly.
++    const u32 pitch = channel.mPitch;
++    const u32 position = static_cast<u32>(aux.resamplePos * 4096.0f);
++    const u32 end = position + DSP_SUBFRAME_SIZE * pitch;
++    const int used = static_cast<int>(end >> 12), needed = used + 2;
++    twvFillDecodeBuf(channel, aux, needed);
++    const int count = aux.decodeBufCount;
++    if (count < needed) { // the source ran dry: its last sample stays
++        channel.mIsFinished = true;
++        std::fill(aux.decodeBuf + count, aux.decodeBuf + needed, count > 0 ? aux.decodeBuf[count - 1] : aux.resamplePrev);
++    }
++    // resamplePrev, then decodeBuf, as one row: reached from the object they are in.
++    s16* const row = reinterpret_cast<s16*>(reinterpret_cast<u8*>(&aux) + offsetof(ChannelAuxData, decodeBuf)) - 1;
++    static_assert(offsetof(ChannelAuxData, decodeBuf) == offsetof(ChannelAuxData, twvBefore) + sizeof(aux.twvBefore));
++    row[0] = aux.resamplePrev;
++    mix::resample(row, position, pitch, buf.data());
++    aux.resamplePos = static_cast<f32>(end & 4095) / 4096.0f;
++    aux.resamplePrev = row[used];
++    const int left = count - used;
++    if (left > 0 && used > 0) {
++        memmove(row + 1, row + 1 + used, left * sizeof(s16));
++    }
++    aux.decodeBufCount = std::max(0, left);
++
++    if ((channel.mFilterMode & 0x20) == 0) {
++        return false;
++    }
++    const s16* const weights = channel.iir_filter_params;
++    // As u16, like the copy: a negative weight does not make the same weights look new at every subframe.
++    if (!std::equal(weights, weights + 4, aux.curBiquadCoefs.begin(), [](s16 a, u16 b) { return static_cast<u16>(a) == b; })) {
++        aux.remappedBiquadCoefs = RemapBiquad32to48(
++            weights[0] / 32768.0f, weights[1] / 32768.0f, weights[2] / 32768.0f, weights[3] / 32768.0f);
++        std::copy(weights, weights + 4, aux.curBiquadCoefs.begin());
++    }
++    return true;
++}
++
++static void twvFilter(ChannelAuxData* const* aux, DspSubframe* const* samples, int voices) {
++    static_assert(offsetof(BiquadCoeffs, b2) == 4 && offsetof(BiquadCoeffs, a1) == 8 && offsetof(BiquadCoeffs, a2) == 12);
++    static_assert(offsetof(ChannelAuxData, biq_out2) == offsetof(ChannelAuxData, biq_in1) + 12);
++    // A place without a voice: silence.
++    static constexpr f32 none[4] = {};
++    alignas(16) static f32 silence[DSP_SUBFRAME_SIZE], nothing[4];
++    mix::Filter filters[4];
++    for (int i = 0; i < 4; i++) {
++        if (i < voices) {
++            f32* const memory = reinterpret_cast<f32*>(reinterpret_cast<u8*>(aux[i]) + offsetof(ChannelAuxData, biq_in1));
++            filters[i] = {samples[i]->data(), &aux[i]->remappedBiquadCoefs.b1, memory};
++        } else {
++            filters[i] = {silence, none, nothing};
++        }
++    }
++    mix::filter(filters);
++}
++
++static void twvRenderFast(OutputSubframe& subframe) {
++    static unsigned twvSerial = 0;
++    const bool twvTimed = (++twvSerial & 15) == 0;
++    unsigned twvUs[5] = {}; // the volumes, the reverb's input and the mix are one: the fourth
++    unsigned twvVoices = 0, twvBiquads = 0, twvInput = 0;
++    unsigned long long twvT = twvTimed ? twv_vita_audio_clock_us() : 0;
++
++    alignas(16) static DspSubframe s_reverbInput[2];
++    s_reverbInput[0] = s_reverbInput[1] = {};
++    bool anyReverbInput = false;
++    constexpr int Most = 16; // voices rendered before they are mixed: 5 KB of samples
++    alignas(16) static DspSubframe s_samples[Most];
++    alignas(16) static const DspSubframe s_silence = {};
++    int waiting[Most], count = 0;
++    ChannelAuxData* filterAux[Most];
++    DspSubframe* filterSamples[Most];
++    int filters = 0;
++
++    // ApplyPanning, AccumulateReverbInput and MixOutputSubframe for the voices waiting, four at a time in their order.
++    const auto mixThem = [&] {
++        for (int i = 0; i < filters; i += 4) {
++            twvFilter(filterAux + i, filterSamples + i, std::min(4, filters - i));
++        }
++        TWV_MIX_STEP(0)
++        for (int first = 0; first < count; first += 4) {
++            mix::Fades fades[2];
++            for (int lane = 0; lane < 4; lane++) {
++                if (first + lane >= count) {
++                    for (mix::Fades& side : fades) {
++                        side.samples[lane] = s_silence.data();
++                        side.from[lane] = side.step[lane] = side.gain[lane] = 0.0f;
++                    }
++                    continue;
++                }
++                const auto& voice = JASDsp::CH_BUF[waiting[first + lane]];
++                auto& aux = ChannelAux[waiting[first + lane]];
++                VolumeArray volumes;
++                volumes[0] = volumes[1] = {};
++                CalcChannelVolumes(voice, volumes);
++                const f32 gain = EnableReverb ? (voice.mAutoMixerFxMix >> 8) / 600.0f : 0.0f;
++                anyReverbInput = anyReverbInput || gain > 0;
++                for (int i = 0; i < 2; i++) {
++                    f32& volume = aux.prevVolume[i];
++                    if (std::isnan(volume)) {
++                        volume = volumes[i].Init;
++                    }
++                    const f32 target = volumes[i].Target;
++                    fades[i].samples[lane] = s_samples[first + lane].data();
++                    fades[i].from[lane] = volume;
++                    fades[i].step[lane] = volume == target ? 0.0f : (target - volume) / static_cast<f32>(DSP_SUBFRAME_SIZE);
++                    fades[i].gain[lane] = gain;
++                    volume = target;
++                }
++            }
++            mix::add(fades[0], subframe.channels[0].data(), s_reverbInput[0].data());
++            mix::add(fades[1], subframe.channels[1].data(), s_reverbInput[1].data());
++        }
++        TWV_MIX_STEP(3)
++        count = filters = 0;
++    };
++    for (int i = 0; i < DSP_CHANNELS; i++) {
++        auto& voice = JASDsp::CH_BUF[i];
++        auto& aux = ChannelAux[i];
++        if (!voice.mIsActive || voice.mPauseFlag) {
++            continue;
++        }
++        if (voice.mForcedStop) {
++            voice.mIsFinished = true;
++            continue;
++        }
++        DspSubframe& samples = s_samples[count];
++        if (voice.mWaveAramAddress == 0 && !voice.mAramBaseAddress) {
++            samples = {};
++            RenderOscChannel(voice, aux, samples);
++        } else {
++            ValidateChannel(voice);
++            if (twvRenderChannel(voice, aux, samples)) {
++                filterAux[filters] = &aux;
++                filterSamples[filters++] = &samples;
++            }
++        }
++        if (twvTimed) {
++            ++twvVoices;
++            twvBiquads += (voice.mFilterMode & 0x20) != 0 ? 1 : 0;
++            twvInput += (DSP_SUBFRAME_SIZE * voice.mPitch) >> 12;
++        }
++        waiting[count++] = i;
++        if (count == Most) {
++            mixThem();
++        }
++    }
++    mixThem();
++
++    if (EnableReverb && (anyReverbInput || ReverbHasTail)) {
++        constexpr f32 REVERB_ENERGY_EPSILON = 2.0f * DSP_SUBFRAME_SIZE * 1e-8f; // as in DspRender
++        ReverbHasTail = twv_reverb_access::mix(SharedReverb, s_reverbInput[0], s_reverbInput[1], subframe.channels[0],
++                            subframe.channels[1]) >= REVERB_ENERGY_EPSILON;
++    }
++    if (PrevMasterVolume != 1.0f || MasterVolume != 1.0f) {
++        mix::scale(subframe.channels[0].data(), PrevMasterVolume, MasterVolume);
++        mix::scale(subframe.channels[1].data(), PrevMasterVolume, MasterVolume);
++    }
++    PrevMasterVolume = MasterVolume;
++    TWV_MIX_STEP(4)
++    if (twvTimed) {
++        twv_vita_audio_mix_split(twvUs, twvVoices, twvBiquads, twvInput);
++    }
++}
++
++// Everything a subframe reads and leaves.
++struct TwvMixState {
++    JASDsp::TChannel voices[DSP_CHANNELS];
++    ChannelAuxData aux[DSP_CHANNELS];
++    alignas(revmodel) u8 reverb[sizeof(revmodel)]; // its pointers are to itself: only ever put back where it was
++    bool reverbHasTail;
++    f32 prevMasterVolume;
++
++    void take() {
++        memcpy(static_cast<void*>(voices), JASDsp::CH_BUF, sizeof(voices));
++        memcpy(static_cast<void*>(aux), ChannelAux, sizeof(aux));
++        memcpy(reverb, static_cast<const void*>(&SharedReverb), sizeof(reverb));
++        reverbHasTail = ReverbHasTail, prevMasterVolume = PrevMasterVolume;
++    }
++    void put() const {
++        memcpy(static_cast<void*>(JASDsp::CH_BUF), voices, sizeof(voices));
++        memcpy(static_cast<void*>(ChannelAux), aux, sizeof(aux));
++        memcpy(static_cast<void*>(&SharedReverb), reverb, sizeof(reverb));
++        ReverbHasTail = reverbHasTail, PrevMasterVolume = prevMasterVolume;
++    }
++    // What a later subframe can tell apart: not the samples behind decodeBufCount, nor the place in front of them.
++    bool same(const TwvMixState& other) const {
++        const auto fields = [](ChannelAuxData a) {
++            memset(a.twvBefore, 0, sizeof(a.twvBefore));
++            memset(a.decodeBuf + a.decodeBufCount, 0, (ChannelAuxData::DECODE_BUF_SIZE - a.decodeBufCount) * sizeof(s16));
++            return a;
++        };
++        for (int i = 0; i < DSP_CHANNELS; i++) {
++            const ChannelAuxData a = fields(aux[i]), b = fields(other.aux[i]);
++            if (memcmp(&a, &b, sizeof(a)) != 0) {
++                return false;
++            }
++        }
++        return memcmp(voices, other.voices, sizeof(voices)) == 0 && memcmp(reverb, other.reverb, sizeof(reverb)) == 0 &&
++               reverbHasTail == other.reverbHasTail && prevMasterVolume == other.prevMasterVolume;
++    }
++};
++
++static bool s_twvOriginal = false; // DspRender called from here
++
++static void twvVerifyMix(OutputSubframe& subframe) {
++    static TwvMixState* const s_states = static_cast<TwvMixState*>(malloc(2 * sizeof(TwvMixState)));
++    if (s_states == nullptr) {
++        twvRenderFast(subframe);
++        return;
++    }
++    OutputSubframe fast = subframe;
++    s_states[0].take();
++    twvRenderFast(fast);
++    s_states[1].take();
++    s_states[0].put();
++    s_twvOriginal = true;
++    DspRender(subframe);
++    s_twvOriginal = false;
++    s_states[0].take();
++    const bool differs = memcmp(fast.channels.data(), subframe.channels.data(), 2 * sizeof(DspSubframe)) != 0 ||
++                         !s_states[0].same(s_states[1]);
++    twv_vita_fast_actor_count(TwvFastSoundMix, 0, differs ? 1 : 0);
++}
++
++static bool twvRender(OutputSubframe& subframe) {
++    if (s_twvOriginal || OutChannelCount != 2 || EnableHrtf || DumpAudio || sDumpWasActive) {
++        return false;
++    }
++    const int mode = twv_vita_fast_actor_mode(TwvFastSoundMix);
++    if (mode == 0) {
++        return false;
++    }
++    static unsigned s_subframes = 0;
++    if (mode == 2 && (++s_subframes & 15) == 0) {
++        twvVerifyMix(subframe);
++        return true;
++    }
++    twvRenderFast(subframe);
++    twv_vita_fast_actor_count(TwvFastSoundMix, 1, -1);
++    return true;
++}
++#endif
++
+ void dusk::audio::DspRender(OutputSubframe& subframe) {
+     ZoneScoped;
++#if TARGET_VITA
++    if (!s_twvOriginal)
++#endif
++    GenerateEvolvingHarmonic();
++#if TARGET_VITA
++    if (twvRender(subframe)) {
++        return;
++    }
++#endif
+     if (DumpAudio != sDumpWasActive) {
+         sDumpWasActive = DumpAudio;
+         if (DumpAudio) {
+@@ -833,8 +1188,6 @@ void dusk::audio::DspRender(OutputSubframe& subframe) {
+         }
+     }
+ 
+-    GenerateEvolvingHarmonic();
+-
+     std::span voices(JASDsp::CH_BUF, DSP_CHANNELS);
+ #if TARGET_VITA
+     static unsigned twvSerial = 0;
+--- a/src/dusk/audio/DuskDsp.hpp
++++ b/src/dusk/audio/DuskDsp.hpp
+@@ -52,6 +52,9 @@ namespace dusk::audio {
+         // buffer for decoding before resampling, size is chosen based on how many input samples we would need to fetch for the highest possible pitch
+         // to fill one subframe of output samples after resampling
+         static constexpr int DECODE_BUF_SIZE = 2048;
++#if TARGET_VITA
++        s16 twvBefore[2]; // [1] is resamplePrev while the fast mixer reads the samples (patches/dusklight/0099)
++#endif
+         s16 decodeBuf[DECODE_BUF_SIZE];
+         int decodeBufCount;
+ 

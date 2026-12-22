@@ -22,8 +22,8 @@ Fixed
 - The settings are no longer lost when the console refuses to open or to replace their file.
 
 Other
-- Seventeen more savings for the villages and Castle Town are in, all off until they are measured on the console
-  (`docs/PERFORMANCE.md`).
+- Eighteen more savings for the villages, Castle Town and busy fights are in, all off until they are measured
+  on the console (`docs/PERFORMANCE.md`).
 - The matrix products, the matrix copies and the mixes of the skinned models take fewer steps, with
   the same results (patches `dusklight/0096`, `aurora/0035`). Not measured on the console yet.
 - The map screens write their texture again only when their picture changed.

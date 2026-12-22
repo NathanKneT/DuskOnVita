@@ -38,8 +38,14 @@ struct Stats {
     // patches/dusklight/0072 (measurement only): the mixer's subframes that were timed by stage
     // (one in sixteen), their time in a voice's decode/resampling/filter, volume and panning,
     // reverb input and surround, mix, and after the voices (reverb and the rest); the voices in
-    // them, those with the biquad filter, and the input samples their pitch asked for.
+    // them, those with the biquad filter, and the input samples their pitch asked for. With
+    // --vita-fast-sound-mix=on (0099) the volumes, the reverb input and the mix are one loop: "mix".
     std::uint64_t mixTimed = 0, mixStageUs[5] = {}, mixVoices = 0, mixBiquads = 0, mixInput = 0;
+    // patches/dusklight/0100: the times a thread found the sound lock taken, and how long it waited:
+    // the game's thread in its sound step (mDoAud_Execute), any other thread or moment, and the
+    // sound thread itself; and the times and the time the sound thread let the game go first.
+    struct Waits { std::uint64_t count = 0, us = 0; std::uint32_t maxUs = 0; };
+    Waits stepWaits, otherWaits, soundWaits, gaveWay;
     std::uint32_t fpscr = 0; // the sound thread's floating-point control register at its start
 };
 
@@ -59,6 +65,14 @@ void setLastCore(bool on);
 // 80 samples per call, the same subframes in the same order, spread evenly over the buffers.
 void setSubframePull(bool on);
 bool subframePull();
+
+// The sound lock (JASCriticalSection) is held for a whole subframe of rendering, and given back
+// only for an instant before the next one, until a device buffer is full. The game's thread takes
+// it for each sound that it starts or stops: in a fight it waited for several subframes, 3 to 4 ms
+// of each frame by estimate (console, 15 Dec: 4.4 ms of sound step in Hyrule Field's enemy room).
+// With --vita-fast-sound-mix=on (patches/dusklight/0100) the worker starts no subframe during the
+// game's sound step, nor while a thread waits for the lock, for this long per device buffer at most.
+constexpr unsigned GiveWayUs = 1500; // of the 10,667 a device buffer lasts
 
 // Opens the port and starts the worker, paused (silence) until resume().
 // Only 48000 Hz stereo is accepted (the MAIN port's fixed rate; the Vita has stereo output).

@@ -79,13 +79,18 @@ constexpr const char* FastActorModeNames[] = {"off", "on", "verify"};
 //  crowd (dusklight 0097): the skeletons of Castle Town's passers and townspeople are calculated down to the
 //    head, which the game reads at every tick, and finished when one is drawn or changes animation. Verify
 //    calculates them whole, then both parts alone, and compares.
+//  sound-mix (dusklight 0099, audio/fast_mix.hpp): on the sound thread, the voices are decoded, resampled,
+//    filtered, faded and mixed, and the reverb made, by loops that work on four values or four voices at a
+//    time, and the samples for the console are rounded eight at a time. Verify makes one 80-sample subframe
+//    in sixteen both ways from the same state, and compares the samples and the state left. On also lets
+//    the game's thread take the sound lock first (dusklight 0100, audio/audio_out.hpp).
 enum FastActorSwitch : int { FastObstacle = 0, FastSearch = 1, FastBgList = 2, FastFlowBind = 3,
                              FastMtx = 4, FastSearchIndex = 5, FastHair = 6, FastRnd = 7, FastEnvelopes = 8,
                              FastPad = 9, FastPadEvents = 10, FastGdWrite = 11,
                              FastGdBlocks = 12, FastHiddenDiff = 13, FastLeavesUpdate = 14,
                              FastAnimKeys = 15, FastHiddenShadow = 16, FastBgBoxes = 17,
                              FastBgPrisms = 18, FastHiddenWeights = 19, FastHiddenLines = 20,
-                             FastJoints = 21, FastCrowd = 22,
+                             FastJoints = 21, FastCrowd = 22, FastSoundMix = 23,
                              FastActorSwitchCount };
 constexpr const char* FastActorSwitchNames[FastActorSwitchCount] = {"obstacle", "search", "bg-list",
                                                                     "flow-bind", "mtx", "search-index",
@@ -94,7 +99,8 @@ constexpr const char* FastActorSwitchNames[FastActorSwitchCount] = {"obstacle", 
                                                                     "hidden-diff", "leaves-update",
                                                                     "anim-keys", "hidden-shadow", "bg-boxes",
                                                                     "bg-prisms", "hidden-weights",
-                                                                    "hidden-lines", "joints", "crowd"};
+                                                                    "hidden-lines", "joints", "crowd",
+                                                                    "sound-mix"};
 // The switches of this version that wait for a console session, for --vita-fast-new (main_vita.cpp).
 constexpr bool fastActorIsNew(int which) { return which >= FastGdBlocks; }
 

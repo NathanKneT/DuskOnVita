@@ -249,6 +249,12 @@ worker thread that owns the port (patch `dusklight/0003`, `platform/vita/audio`)
 audio stream, so the audio thread's core, priority and suspend behavior belong to the port. What the
 game renders is unchanged; surround modes render stereo.
 
+The sound thread renders 80 samples at a time and holds the game's sound lock (`JASCriticalSection`)
+for each of these subframes; the game's thread takes the same lock to start or stop a sound. With
+`--vita-fast-sound-mix=on` the mixer's loops work on four values or four voices at once
+(`platform/vita/audio/fast_mix.hpp`, patch `dusklight/0099`: the same samples, bit for bit), and no
+subframe starts while the game's thread is in its sound step (patch `dusklight/0100`).
+
 ## Saves
 
 The game writes its memory card through Aurora's GCI-folder card. Two weak hooks in that card
