@@ -9,6 +9,7 @@
 #include "ui/settings_page.hpp"
 
 #include <algorithm>
+#include <cerrno>
 #include <cassert>
 #include <cstdio>
 #include <cstdlib>
@@ -37,18 +38,40 @@ static_assert(twv::vita::ScriptPageUp == st::KeyUp && twv::vita::ScriptPageDown 
               twv::vita::ScriptPageSectionNext == st::KeySectionNext);
 static_assert(twv::vita::ScriptPageShot == (1u << 16) && twv::vita::ScriptPageWait == (1u << 17)); // TwvPageShot/Wait
 
-// Every rename of this program: the first `renameFailures` fail, and with `renameRemovesFirst` the old
-// file is removed before the rename, as the console's C library does.
-static int renameFailures = 0;
+// Every rename and fopen of this program. Bit n of a mask makes the n-th call since `refuse` fail; with
+// `renameRemovesFirst` a rename removes the old file before anything else, and an fopen for writing that
+// fails has emptied the file, both as in the console's C library.
+static unsigned renameMask = 0, openMask = 0;
 static bool renameRemovesFirst = false;
+static void refuse(unsigned renames, unsigned opens, bool console) {
+    renameMask = renames;
+    openMask = opens;
+    renameRemovesFirst = console;
+}
+static bool refused(unsigned& mask) {
+    const bool now = mask & 1;
+    mask >>= 1;
+    return now;
+}
 extern "C" int rename(const char* from, const char* to) noexcept {
+    const bool fails = refused(renameMask);
     if (renameRemovesFirst) ::unlink(to);
-    if (::access(from, F_OK) != 0) return -1;
-    if (renameFailures > 0) {
-        --renameFailures;
-        return -1;
+    return fails ? -1 : ::renameat(AT_FDCWD, from, AT_FDCWD, to);
+}
+extern "C" FILE* fopen(const char* name, const char* mode) {
+    const bool write = mode[0] == 'w', fails = refused(openMask);
+    if (fails && !(write && renameRemovesFirst)) {
+        errno = EMFILE;
+        return nullptr;
     }
-    return ::renameat(AT_FDCWD, from, AT_FDCWD, to);
+    const int file = ::open(name, write ? O_WRONLY | O_CREAT | O_TRUNC : O_RDONLY, 0644);
+    if (file < 0) return nullptr;
+    if (fails) {
+        ::close(file);
+        errno = EMFILE;
+        return nullptr;
+    }
+    return ::fdopen(file, mode);
 }
 
 namespace {
@@ -652,56 +675,42 @@ void storage() {
     assert(read_vita_settings(path.c_str(), temp.c_str(), got) == -1);
     // A read that fails is not an empty file (here: a folder).
     assert(read_vita_settings(dir.string().c_str(), nullptr, got) == -1);
-    // Renames that fail, with the console's rename (it removes the old file first) and with the
-    // host's: as long as one file can be written, the next read finds the last settings.
-    for (const bool removesFirst : {true, false}) {
-        renameRemovesFirst = removesFirst;
-        for (const int failures : {1, 2, 3, 4, 5, 6, 7}) {
-            std::filesystem::remove(path);
-            std::filesystem::remove(temp);
-            assert(write_vita_settings(one, path.c_str(), temp.c_str()));
-            renameFailures = failures;
-            VitaSettings last = one;
-            for (const int scale : {50, 67, 100}) {
-                VitaSettings next = s;
-                next.renderScale = scale;
-                const bool written = write_vita_settings(next, path.c_str(), temp.c_str());
-                const bool there = std::filesystem::exists(path);
-                // Not saved: the ones before, or these when only the last rename was missing.
-                if (written || (!there && read_vita_settings(path.c_str(), temp.c_str(), got) == 1 &&
-                                got.renderScaleSet && got.renderScale == scale)) last = next;
-                assert(there || std::filesystem::exists(temp));
-                assert(read_vita_settings(path.c_str(), temp.c_str(), got) == 1);
-                assert(got.renderScaleSet == last.renderScaleSet && got.showFpsSet == last.showFpsSet);
-                assert(!last.renderScaleSet || got.renderScale == last.renderScale);
-            }
-            renameFailures = 0;
-            assert(write_vita_settings(s, path.c_str(), temp.c_str()) && !std::filesystem::exists(temp));
-            assert(read_vita_settings(path.c_str(), temp.c_str(), got) == 1 && got.renderScale == 50);
-        }
-    }
-    // The system refuses to open or to write a file while the settings are under either name: they stay.
-    renameRemovesFirst = true;
+    // Everything that can fail in a write, in every combination, from every state of the two files: the
+    // next start finds the settings saved last or the new ones.
     ::signal(SIGXFSZ, SIG_IGN);
-    for (const auto limit : {RLIMIT_NOFILE, RLIMIT_FSIZE})
-        for (const bool onlyTemp : {false, true})
-            for (const bool renames : {false, true}) {
-                std::filesystem::remove(path);
-                std::filesystem::remove(temp);
-                std::ofstream(onlyTemp ? temp : path) << "{\"renderScale\": 67}";
-                rlimit old{};
-                assert(::getrlimit(limit, &old) == 0);
-                rlimit none = old;
-                none.rlim_cur = limit == RLIMIT_NOFILE ? 3 : 0;
-                renameFailures = renames ? 0 : 100;
-                assert(::setrlimit(limit, &none) == 0);
-                const bool written = write_vita_settings(s, path.c_str(), temp.c_str());
-                assert(::setrlimit(limit, &old) == 0);
-                renameFailures = 0;
-                assert(!written);
-                assert(read_vita_settings(path.c_str(), temp.c_str(), got) == 1 && got.renderScaleSet && got.renderScale == 67);
-            }
-    renameRemovesFirst = false;
+    const std::string old = "{\"renderScale\": 67}";
+    unsigned cases = 0, saved = 0;
+    for (const bool console : {false, true})
+        for (int start = 0; start < 4; ++start) // none; the file; only the temporary one; the file and half a temporary one
+            for (unsigned renames = 0; renames < 8; ++renames)
+                for (unsigned opens = 0; opens < 32; ++opens)
+                    for (const bool full : {false, true}) {
+                        std::filesystem::remove(path);
+                        std::filesystem::remove(temp);
+                        if (start == 1 || start == 3) std::ofstream(path) << old;
+                        if (start == 2) std::ofstream(temp) << old;
+                        if (start == 3) std::ofstream(temp) << "{\"rend";
+                        rlimit size{};
+                        assert(::getrlimit(RLIMIT_FSIZE, &size) == 0);
+                        rlimit none = size;
+                        none.rlim_cur = 0;
+                        if (full) assert(::setrlimit(RLIMIT_FSIZE, &none) == 0);
+                        refuse(renames, opens, console);
+                        const bool written = write_vita_settings(s, path.c_str(), temp.c_str());
+                        refuse(0, 0, console);
+                        assert(::setrlimit(RLIMIT_FSIZE, &size) == 0);
+                        const int read = read_vita_settings(path.c_str(), temp.c_str(), got);
+                        const bool isNew = read == 1 && got.renderScale == 50, isOld = read == 1 && got.renderScale == 67;
+                        assert(!written || (isNew && std::filesystem::exists(path) && !full));
+                        assert(start == 0 || isNew || isOld);
+                        ++cases;
+                        saved += written;
+                        // And once nothing fails any more, a write is a write.
+                        assert(write_vita_settings(s, path.c_str(), temp.c_str()) && !std::filesystem::exists(temp));
+                        assert(read_vita_settings(path.c_str(), temp.c_str(), got) == 1 && got.renderScale == 50);
+                    }
+    refuse(0, 0, false);
+    std::printf("settings_page_test: %u ways to fail, %u saved, none lost\n", cases, saved);
     std::filesystem::remove_all(dir);
     std::puts("settings_page_test: vita_settings.json round trip, chosen keys only, bad values, atomic write");
 }

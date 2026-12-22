@@ -21,6 +21,7 @@
 //   minimap      true | false         the minimap in play (--vita-fast-unseen-map=off with the play
 //                                     profile), default false
 // SDK-free; host-tested (tests/settings_page_test.cpp, tests/clock_entry_test.cpp).
+#include <cerrno>
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
@@ -271,14 +272,21 @@ inline bool write_vita_settings(const VitaSettings& s, const char* path, const c
     char text[VitaSettingsLimit];
     const std::size_t n = format_vita_settings(s, text, sizeof text);
     if (!n) return false;
-    const auto exists = [](const char* name) {
+    // 1 there, 0 not there, -1 the system does not say (no free descriptor, a read error).
+    const auto look = [](const char* name) {
+        errno = 0;
         FILE* f = std::fopen(name, "rb");
         if (f) std::fclose(f);
-        return f != nullptr;
+        return f ? 1 : errno == ENOENT ? 0 : -1;
     };
     // An earlier write left the settings under the temporary name: back to their own before anything is
-    // written there. While that fails, they are the only copy: not touched.
-    if (!exists(path) && exists(temp) && std::rename(temp, path) != 0) return false;
+    // written there. While that fails, or while it is not known, nothing is touched.
+    const int file_there = look(path);
+    if (file_there < 0) return false;
+    if (!file_there) {
+        const int temp_there = look(temp);
+        if (temp_there < 0 || (temp_there && std::rename(temp, path) != 0)) return false;
+    }
     FILE* file = std::fopen(temp, "wb");
     if (!file) return false;
     bool ok = std::fwrite(text, 1, n, file) == n;
@@ -291,7 +299,7 @@ inline bool write_vita_settings(const VitaSettings& s, const char* path, const c
     if (std::rename(temp, path) == 0) return true;
     std::remove(path);
     if (std::rename(temp, path) == 0) return true;
-    if (exists(path)) std::remove(temp);
+    if (look(path) == 1) std::remove(temp);
     return false;
 }
 
