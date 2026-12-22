@@ -52,6 +52,9 @@ struct VitaSettings {
     bool renderScaleSet = false, performanceSet = false, showFpsSet = false, gestureSet = false;
     bool skipUnseenSet = false, stillAnimalsSet = false, restingAnimalsSet = false, crowdSet = false;
     bool minimapSet = false;
+    // The settings page's copy when the file was there and could not be read at start: it only holds what was
+    // changed on the page (save_page_settings).
+    bool unread = false;
 
     bool any_set() const {
         return renderScaleSet || performanceSet || showFpsSet || gestureSet || skipUnseenSet || stillAnimalsSet ||
@@ -231,12 +234,17 @@ inline std::size_t format_vita_settings(const VitaSettings& s, char* out, std::s
 }
 
 // Reads `path` (or, when it is missing, `temp`: a write interrupted between removing the old file
-// and renaming the new one). Returns 1 read, 0 no file, -1 unreadable or too large.
+// and renaming the new one). Returns 1 read, 0 no file, -1 too large or a read error, -2 it could not be
+// opened and may be there.
 inline int read_vita_settings(const char* path, const char* temp, VitaSettings& out, int* problems = nullptr) {
     if (problems) *problems = 0;
+    errno = 0;
     FILE* file = std::fopen(path, "rb");
-    if (!file && temp) file = std::fopen(temp, "rb");
-    if (!file) return 0;
+    if (!file && errno == ENOENT && temp) {
+        errno = 0;
+        file = std::fopen(temp, "rb");
+    }
+    if (!file) return errno == ENOENT ? 0 : -2;
     char text[VitaSettingsLimit + 1];
     const std::size_t n = std::fread(text, 1, VitaSettingsLimit, file);
     const bool tooLong = n == VitaSettingsLimit && std::fgetc(file) != EOF;
@@ -258,7 +266,10 @@ struct StartSettings {
 inline StartSettings start_settings(bool sequenceRun, const char* path, const char* temp) {
     StartSettings s;
     s.read = read_vita_settings(path, temp, s.page, &s.problems);
-    if (s.read < 0) s.page = {};
+    if (s.read < 0) {
+        s.page = {};
+        s.page.unread = true;
+    }
     if (!sequenceRun) s.used = s.page;
     return s;
 }
@@ -301,6 +312,33 @@ inline bool write_vita_settings(const VitaSettings& s, const char* path, const c
     if (std::rename(temp, path) == 0) return true;
     if (look(path) == 1) std::remove(temp);
     return false;
+}
+
+// The settings page's save. After a start that could not read the file, what it holds is read now, and what was
+// changed on the page goes over it. A file that opens and still cannot be read is replaced; one that does not open
+// is left alone.
+inline bool save_page_settings(VitaSettings& page, const char* path, const char* temp) {
+    VitaSettings file;
+    const int read = page.unread ? read_vita_settings(path, temp, file) : 0;
+    if (read == -2) return false;
+    if (read == 1) {
+        const auto keep = [](bool& set, auto& value, bool fileSet, const auto& fileValue) {
+            if (set) return;
+            set = fileSet;
+            value = fileValue;
+        };
+        keep(page.renderScaleSet, page.renderScale, file.renderScaleSet, file.renderScale);
+        keep(page.performanceSet, page.batterySaver, file.performanceSet, file.batterySaver);
+        keep(page.showFpsSet, page.showFps, file.showFpsSet, file.showFps);
+        keep(page.gestureSet, page.gesture, file.gestureSet, file.gesture);
+        keep(page.skipUnseenSet, page.skipUnseen, file.skipUnseenSet, file.skipUnseen);
+        keep(page.stillAnimalsSet, page.stillAnimals, file.stillAnimalsSet, file.stillAnimals);
+        keep(page.restingAnimalsSet, page.restingAnimals, file.restingAnimalsSet, file.restingAnimals);
+        keep(page.crowdSet, page.crowd, file.crowdSet, file.crowd);
+        keep(page.minimapSet, page.minimap, file.minimapSet, file.minimap);
+    }
+    page.unread = false;
+    return write_vita_settings(page, path, temp);
 }
 
 } // namespace twv::vita

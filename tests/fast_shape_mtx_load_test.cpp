@@ -259,6 +259,12 @@ int main() {
             if (odd != 6 && detail::sBufferCapacity < 4096)
                 detail::sBufferData = static_cast<std::uint8_t*>(std::realloc(detail::sBufferData, detail::sBufferCapacity = 4096));
             if (odd == 6) detail::sBufferCapacity = std::uint32_t(below(90));
+            // Or (7) room for the block, not for the array base after it: the buffer moves in between.
+            if (odd == 7) {
+                using namespace twv::vita::shape_mtx;
+                detail::sBufferCapacity = std::uint32_t(HeaderBytes + (count ? count : 1) * EntryBytes) + std::uint32_t(below(22));
+                detail::sBufferData = static_cast<std::uint8_t*>(std::realloc(detail::sBufferData, detail::sBufferCapacity));
+            }
             detail::sBufferSize = 0, detail::sDlBuffer = list, detail::sDlSize = sizeof list, detail::sDlWritePos = 0;
             j3dSys.mModelDrawMtx = round & 1 ? joints : weights;
             for (u16& cached : J3DShapeMtx::sMtxLoadCache) cached = 0xffff;

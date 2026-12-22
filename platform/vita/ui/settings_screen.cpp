@@ -382,7 +382,7 @@ void save_changes() {
         telemetryEvent("settings_config_saved", ok);
     }
     if (s.portChanged) {
-        const bool ok = write_vita_settings(s.stored, VitaSettingsFile, VitaSettingsTemp);
+        const bool ok = save_page_settings(s.stored, VitaSettingsFile, VitaSettingsTemp);
         telemetryEvent("settings_vita_settings_saved", ok);
     }
 }

@@ -118,12 +118,14 @@ void move(Place& p) {
         }
     }
 }
+bool tooFew = true; // now and then, no ribbon at all
 void update(Place& p) {
     alignas(16) static unsigned char light[sizeof(dKy_tevstr_c)]; // only its address is used
     dKy_tevstr_c* const tev = reinterpret_cast<dKy_tevstr_c*>(light);
     GXColor color = {u8(rng()), u8(rng()), u8(rng()), 255};
-    // All the points, or fewer, or a number the material corrects (negative or too large: all of them).
-    const int number = below(3) ? p.points : below(3) ? 2 + below(p.points - 1) : below(2) ? -1 : 200;
+    // All the points, or fewer, or a number the material corrects (negative or too large: all of them), or too few
+    // for a ribbon.
+    const int number = tooFew && below(8) == 0 ? below(3) : below(3) ? p.points : below(3) ? 2 + below(p.points - 1) : below(2) ? -1 : 200;
     const u16 taper = u16(below(3) ? 0 : 1 + below(5));
     const float width = below(2) ? 1.0f + std::fabs(real(4)) : 9.0f + std::fabs(real(9));
     if (p.sized) {
@@ -163,6 +165,11 @@ std::uint64_t play(unsigned seed, int which, int days, int crowd) {
             view.lookat.eye.x = real(800), view.lookat.eye.y = real(300), view.lookat.eye.z = real(800);
             for (Place& p : heap) {
                 if (!p.alive || below(10) == 0) continue;
+                if (below(25) == 0) { // the same object, initialised again
+                    static ResTIMG image;
+                    if (p.textured) p.textures()->init(u16(p.lines), u16(p.points), &image, p.sized);
+                    else p.plain()->init(u16(p.lines), u16(p.points), p.sized);
+                }
                 move(p);
                 update(p);
                 if (below(9) == 0) update(p);
@@ -172,7 +179,7 @@ std::uint64_t play(unsigned seed, int which, int days, int crowd) {
         successor = false;
         view.lookat.eye.x = real(800);
         const cXyz eye = view.lookat.eye;
-        for (Place& p : heap) if (p.alive && p.updated && below(4)) draw(p);
+        for (Place& p : heap) for (int times = below(4) == 0 ? 0 : 1 + (below(5) == 0); p.alive && p.updated && times; --times) draw(p);
         assert(eye.x == view.lookat.eye.x && eye.y == view.lookat.eye.y && eye.z == view.lookat.eye.z);
     }
     return painted.value;
@@ -195,7 +202,7 @@ int main() {
         }
     }
     // Verify finds a ribbon that somebody wrote without an update, whichever array it is in.
-    mode = 2;
+    mode = 2, tooFew = false;
     for (const int defect : {0, 1, 2, 3}) {
         heap.assign(Places, Place{});
         do birth(heap[0]); while (!heap[0].textured);

@@ -15,7 +15,7 @@ Minimap
 
 Fixed
 - Changing a setting during a `sequence.txt` test run no longer resets the other settings.
-- The settings are no longer lost when the console refuses to replace their file.
+- The settings are no longer lost when the console refuses to open or to replace their file.
 
 Other
 - Sixteen more savings for the villages are in, all off until they are measured on the console

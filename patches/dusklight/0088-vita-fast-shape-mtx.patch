@@ -20,7 +20,7 @@ the original calls. Verify: the original calls load the matrices, and the GX wor
  DUSK_GAME_DATA u16 J3DShapeMtx::sMtxLoadCache[10];
  
  #if TARGET_PC
-@@ -364,9 +368,96 @@ void J3DShapeMtx::calcNBTScale(Vec const& param_0, Mtx33* param_1, Mtx33* param_
+@@ -364,9 +368,99 @@ void J3DShapeMtx::calcNBTScale(Vec const& param_0, Mtx33* param_1, Mtx33* param_
      J3DScaleNrmMtx33(param_2[mUseMtxIndex], param_0);
  }
  
@@ -78,16 +78,19 @@ the original calls. Verify: the original calls load the matrices, and the GX wor
 +            mCheckBytes = entry - block;
 +            return false;
 +        }
++        Mtx last;
++        const bool texMtx = J3DDifferedTexMtx::sTexGenBlock != NULL;
++        if (texMtx) {
++            memcpy(last, entry - EntryBytes, sizeof(last)); // the next command can move the block
++        }
 +        GXCommitVtxBlock(entry - block);
 +        twv_vita_fast_shape_mtx_note(slotCount(slots));
 +        if (&j3dSys.getModelDrawMtx(0) != matrices) {
 +            j3dSys.setModelDrawMtx(matrices);
 +        }
-+        if (J3DDifferedTexMtx::sTexGenBlock != NULL) {
++        if (texMtx) {
 +            // Each matrix's texture matrices replace those of the one before: the last ones count.
-+            Mtx m;
-+            memcpy(m, entry - EntryBytes, sizeof(m));
-+            J3DDifferedTexMtx::loadExecute(m);
++            J3DDifferedTexMtx::loadExecute(last);
 +        }
 +        return true;
 +    }
@@ -117,7 +120,7 @@ the original calls. Verify: the original calls load the matrices, and the GX wor
      J3DShapeMtxConcatView_LoadFunc func = sMtxLoadPipeline[sCurrentPipeline];
  
      j3dSys.setModelDrawMtx((Mtx*)sMtxPtrTbl[j3dSys.getModel()->getModelData()->getDrawMtxFlag(mUseMtxIndex)]);
-@@ -438,6 +529,12 @@ void J3DShapeMtxMultiConcatView::load() const {
+@@ -438,6 +532,12 @@ void J3DShapeMtxMultiConcatView::load() const {
      sMtxPtrTbl[1] = j3dSys.getModel()->getWeightAnmMtx(0);
  
      if (!sLODFlag) {

@@ -84,8 +84,10 @@ void minimap_receipts() {
         sMinimapUs = 0;
         sMinimapPasses = sMinimapMaxUs = 0;
     }
-    if (!sMinimapsSent || sModes[twv::vita::FastMapCache] == twv::vita::FastOff) return;
-    twv::vita::telemetryEvent("fast_map_cache_mode", sModes[twv::vita::FastMapCache]);
+    // Verify looks at the map screens' colours too, minimap or not.
+    const int cache = sModes[twv::vita::FastMapCache];
+    if (cache == twv::vita::FastOff || (!sMinimapsSent && cache != twv::vita::FastVerify)) return;
+    twv::vita::telemetryEvent("fast_map_cache_mode", cache);
     twv::vita::telemetryEvent("fast_map_cache_hits", sMapHits);
     int n = 0;
     for (unsigned i = 0; i < twv::vita::MapMissCount; ++i)

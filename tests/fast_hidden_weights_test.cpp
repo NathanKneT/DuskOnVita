@@ -10,6 +10,7 @@
 #include "JSystem/J3DGraphAnimator/J3DMtxBuffer.h"
 #include "JSystem/J3DGraphBase/J3DSys.h"
 #include "dusk/game_clock.h"
+#include "runtime/kept_places.hpp"
 #include <algorithm>
 #include <cassert>
 #include <cstdio>
@@ -234,6 +235,16 @@ int main() {
         heap[0].j3d()->calcWeightEnvelopeMtx();
         assert(verified == 1 && wrong == (defect != 0));
     }
+    // A place answers to the owner that holds its number, and to nobody else.
+    struct Kept {const int* owner;};
+    twv::vita::KeptPlaces<Kept, 3> places;
+    int owners[4] = {};
+    for (int& owner : owners) {
+        owner = int(places.take([](const int* o) {return unsigned(*o);}));
+        if (owner) places[unsigned(owner)].owner = &owner;
+    }
+    assert(owners[0] && owners[1] && owners[2] && !owners[3]); // all of them in use
+    for (int& a : owners) for (int& b : owners) assert((places.of(unsigned(a), &b) != nullptr) == (&a == &b && a));
     std::printf("fast_hidden_weights_test ok: %lu calcs left out, %lu of them made for a reader, the same values; "
                 "%lu verified, 0 wrong\n", allLeft, allLate, allVerified);
 }

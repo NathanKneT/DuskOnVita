@@ -668,6 +668,46 @@ void storage() {
         assert(got.renderScaleSet && got.renderScale == 100 && got.performanceSet && got.batterySaver && got.showFps);
         assert(write_vita_settings(one, path.c_str(), temp.c_str()));
     }
+    // A file that could not be opened at start is not a missing one: the player's other choices are still there
+    // after a change on the page, saved at the first try or at the next.
+    for (const bool all : {false, true}) for (const unsigned later : {0u, 1u, 2u, 3u}) {
+        VitaSettings mine;
+        mine.renderScale = 100, mine.gesture = OpenGesture::Front, mine.crowd = 2;
+        mine.renderScaleSet = mine.batterySaver = mine.performanceSet = mine.gestureSet = mine.crowdSet = true;
+        mine.skipUnseen = mine.skipUnseenSet = mine.stillAnimals = mine.stillAnimalsSet = all;
+        mine.restingAnimals = mine.restingAnimalsSet = mine.minimap = mine.minimapSet = all;
+        assert(write_vita_settings(mine, path.c_str(), temp.c_str()));
+        refuse(0, 1, false);
+        StartSettings start = start_settings(false, path.c_str(), temp.c_str());
+        assert(start.read == -2 && start.page.unread && !start.used.any_set() && !start.page.any_set());
+        start.page.showFps = start.page.showFpsSet = true;
+        start.page.crowd = 1, start.page.crowdSet = true;
+        refuse(0, later, false); // bit 0: it does not open now either; bit 1: nor at the look before the write
+        const bool first = save_page_settings(start.page, path.c_str(), temp.c_str());
+        refuse(0, 0, false);
+        assert(first == (later == 0));
+        for (const bool saved : {first, true}) {
+            assert(read_vita_settings(path.c_str(), temp.c_str(), got) == 1);
+            assert(got.renderScale == 100 && got.batterySaver && got.gesture == OpenGesture::Front && got.minimap == all);
+            assert(got.skipUnseen == all && got.stillAnimals == all && got.restingAnimals == all);
+            assert(got.showFps == saved && got.crowd == (saved ? 1 : 2));
+            assert(save_page_settings(start.page, path.c_str(), temp.c_str()) && !start.page.unread);
+        }
+        // From then on the page holds everything: back at the default is a choice again.
+        start.page.renderScale = 75, start.page.renderScaleSet = false;
+        assert(save_page_settings(start.page, path.c_str(), temp.c_str()));
+        assert(read_vita_settings(path.c_str(), temp.c_str(), got) == 1 && !got.renderScaleSet && got.batterySaver);
+    }
+    // One that opens and cannot be read holds nothing to keep.
+    {
+        std::ofstream(path) << std::string(VitaSettingsLimit + 10, ' ');
+        StartSettings start = start_settings(false, path.c_str(), temp.c_str());
+        assert(start.read == -1 && start.page.unread);
+        start.page.showFps = start.page.showFpsSet = true;
+        assert(save_page_settings(start.page, path.c_str(), temp.c_str()));
+        assert(read_vita_settings(path.c_str(), temp.c_str(), got) == 1 && got.showFps && !got.renderScaleSet);
+    }
+    assert(write_vita_settings(one, path.c_str(), temp.c_str()));
     std::filesystem::rename(path, temp);
     assert(read_vita_settings(path.c_str(), temp.c_str(), got) == 1 && got.showFpsSet && !got.renderScaleSet);
     std::filesystem::remove(temp);

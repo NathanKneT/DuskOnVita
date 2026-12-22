@@ -96,6 +96,23 @@ int main() {
     assert(twv_vita_unseen_map_skip() == 1 && twv_vita_unseen_map_skip() == 1);
     for (unsigned i = 0; i < 300; ++i) twv_vita_fast_painter_frame();
     assert(events["fast_unseen_map_maps"] == 2 && !events.count("minimap_passes_sent"));
+    // No minimap was sent yet: map-cache says nothing with on, and verify still names a map screen's wrong colour,
+    // at once and once.
+    assert(twv_vita_fast_painter_select(FastMapCache, FastOn));
+    for (unsigned i = 0; i < 300; ++i) twv_vita_fast_painter_frame();
+    assert(!events.count("fast_map_cache_mode"));
+    assert(twv_vita_fast_painter_select(FastMapCache, FastVerify));
+    {
+        const unsigned before = receiptGroups;
+        twv_vita_map_cache_note(MapCacheColoursDiffer);
+        twv_vita_fast_painter_frame();
+        assert(receiptGroups == before + 1 && events["fast_map_cache_colour_mismatches"] == 1);
+        twv_vita_fast_painter_frame();
+        assert(receiptGroups == before + 1);
+    }
+    assert(twv_vita_fast_painter_select(FastMapCache, FastOff));
+    for (const char* name : {"mode", "hits", "checked", "picture_mismatches", "colour_mismatches"})
+        events.erase(std::string("fast_map_cache_") + name);
     assert(!twv_vita_minimap_choosable() && !twv_vita_minimap_select(1));
     assert(twv_vita_fast_painter_mode(FastUnseenMap) == FastOn); // not choosable: left alone
     twv_vita_minimap_choosable_set(1);
@@ -158,7 +175,7 @@ int main() {
     const unsigned groups = receiptGroups;
     twv_vita_map_cache_note(MapCacheColoursDiffer);
     twv_vita_fast_painter_frame();
-    assert(receiptGroups == groups + 1 && events["fast_map_cache_colour_mismatches"] == 1);
+    assert(receiptGroups == groups + 1 && events["fast_map_cache_colour_mismatches"] == 2);
     twv_vita_fast_painter_frame();
     assert(receiptGroups == groups + 1);
     std::puts("fast_painter_test: ok");

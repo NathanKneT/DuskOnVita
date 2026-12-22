@@ -9,6 +9,14 @@ repo=$(cd "$(dirname "$0")/.." && pwd)
 work=${TWV_WORK:-$HOME/twilight-vita-work}
 "$repo/tools/fetch_deps.sh" "$work/deps" > /dev/null
 out=$(mktemp -d); trap 'rm -rf "$out"' EXIT
+# Commands in the background are noted in "started" and waited for one by one: bash forgets a job that has
+# already ended, and with it that it failed.
+started=()
+finish_jobs() {
+  local job
+  for job in "${started[@]}"; do wait "$job"; done
+  started=()
+}
 for compiled in 0 1; do
   ${CXX:-g++} -std=c++20 -O1 -g -Wall -Wextra -Werror -fsanitize=address,undefined \
     -DTWV_VITA_GX_FAST_DECODE=$compiled -I "$repo/platform/vita" \
@@ -36,9 +44,9 @@ for neon in "" "-D__ARM_NEON=1 -I $repo/tests/fake_neon"; do
     "$repo/tests/gx_lazy_regs_test.cpp" -o "$out/gx_lazy_regs_test"
   for mode in "0" "1" "2" "1 alone" "2 wrong"; do
     # shellcheck disable=SC2086
-    "$out/gx_lazy_regs_test" $mode &
+    "$out/gx_lazy_regs_test" $mode & started+=("$!")
   done
-  for job in $(jobs -p); do wait "$job"; done
+  finish_jobs
 done
 # --vita-fast-pipeline-regs: through Aurora's register handlers and the real pipeline_fast.cpp, a pipeline found by
 # the registers is the one its config gives, and every register bit that changes the config changes the key.
@@ -895,14 +903,14 @@ for file in "$repo/tests/fast_leaves_update_test.cpp" "$leaves/src/m_Do/m_Do_mtx
   "$game/libs/JSystem/src/JMath/JMATrigonometric.cpp"; do
   # shellcheck disable=SC2086 # separate words
   ${CXX:-g++} -std=gnu++20 -fpermissive -include dolphin/types.h -include global.h -include tracy/Tracy.hpp \
-    $leaves_flags -c "$file" -o "$leaves/$(basename "$file" .cpp).o" &
+    $leaves_flags -c "$file" -o "$leaves/$(basename "$file" .cpp).o" & started+=("$!")
 done
 # shellcheck disable=SC2086
 ${CC:-gcc} -Wno-implicit-function-declaration $leaves_flags \
-  -c "$leaves/extern/aurora/lib/dolphin/mtx/mtx.c" -o "$leaves/mtx.o" &
+  -c "$leaves/extern/aurora/lib/dolphin/mtx/mtx.c" -o "$leaves/mtx.o" & started+=("$!")
 # shellcheck disable=SC2086
-${CC:-gcc} $leaves_flags -c "$game/extern/aurora/lib/dolphin/mtx/mtxvec.c" -o "$leaves/mtxvec.o" &
-for job in $(jobs -p); do wait "$job"; done
+${CC:-gcc} $leaves_flags -c "$game/extern/aurora/lib/dolphin/mtx/mtxvec.c" -o "$leaves/mtxvec.o" & started+=("$!")
+finish_jobs
 ${CXX:-g++} -no-pie -Wl,--gc-sections -Wl,--unresolved-symbols=ignore-all "$leaves"/*.o -o "$out/fast_leaves_update_test"
 "$out/fast_leaves_update_test"
 # The ground under a real shadow (patches/dusklight/0089, --vita-fast-hidden-shadow): the functions that
@@ -944,11 +952,11 @@ for file in c_bg_{s_chk,s_gnd_chk,s_lin_chk,s_poly_info,w} c_m3d c_m3d_g_{aab,ci
 for file in "$repo/tests/fast_bg_queries_test.cpp" "$ground/queries.cpp" "$ground/geometry.cpp"; do
   # shellcheck disable=SC2086 # separate words
   ${CXX:-g++} -std=gnu++20 -fpermissive -include dolphin/types.h -include global.h -include tracy/Tracy.hpp \
-    $ground_flags -c "$file" -o "$ground/$(basename "$file" .cpp).o" &
+    $ground_flags -c "$file" -o "$ground/$(basename "$file" .cpp).o" & started+=("$!")
 done
 # shellcheck disable=SC2086
-${CC:-gcc} -Wno-implicit-function-declaration $ground_flags -c "$game/extern/aurora/lib/dolphin/mtx/vec.c" -o "$ground/vec.o" &
-for job in $(jobs -p); do wait "$job"; done
+${CC:-gcc} -Wno-implicit-function-declaration $ground_flags -c "$game/extern/aurora/lib/dolphin/mtx/vec.c" -o "$ground/vec.o" & started+=("$!")
+finish_jobs
 ${CXX:-g++} -fsanitize=address -no-pie -Wl,--gc-sections -Wl,--unresolved-symbols=ignore-all "$ground"/*.o "$leaves/mtx.o" \
   "$leaves/mtxvec.o" "$leaves/m_Do_mtx.o" "$leaves/JMATrigonometric.o" -o "$out/fast_bg_queries_test"
 "$out/fast_bg_queries_test"
@@ -970,9 +978,9 @@ for file in "$repo"/tests/fast_{hidden_weights,hidden_lines,joints}_test.cpp "$h
   name=$(basename "$file")
   # shellcheck disable=SC2086 # separate words
   ${CXX:-g++} -x c++ -std=gnu++20 -fpermissive -fno-access-control -include dolphin/types.h -include global.h \
-    -include tracy/Tracy.hpp $hidden_flags -c "$file" -o "$hidden/${name%.*}.o" &
+    -include tracy/Tracy.hpp $hidden_flags -c "$file" -o "$hidden/${name%.*}.o" & started+=("$!")
 done
-for job in $(jobs -p); do wait "$job"; done
+finish_jobs
 # Those files also name parts of the game that no test calls, hence the unresolved symbols.
 (
   cd "$hidden"
@@ -983,10 +991,10 @@ for job in $(jobs -p); do wait "$job"; done
   ${CXX:-g++} fast_hidden_lines_test.o m_Do_ext.o "${link[@]}" -o "$out/fast_hidden_lines_test"
   ${CXX:-g++} fast_joints_test.o m_Do_ext.o J3D{Joint,JointTree}.o JMath.o "${link[@]}" -o "$out/fast_joints_test"
 )
-"$out/fast_hidden_weights_test" &
-"$out/fast_hidden_lines_test" &
-"$out/fast_joints_test" &
-for job in $(jobs -p); do wait "$job"; done
+"$out/fast_hidden_weights_test" & started+=("$!")
+"$out/fast_hidden_lines_test" & started+=("$!")
+"$out/fast_joints_test" & started+=("$!")
+finish_jobs
 # The GX functions' commands with one move of the FIFO's write position (patches/aurora/0032): the same
 # calls through Dusklight's sources and through the patched ones print the same bytes.
 for side in original patched; do
@@ -1026,9 +1034,9 @@ for side in original patched; do
     ${CXX:-g++} -std=c++20 -O2 -g -DNDEBUG -DTARGET_PC=1 -DTARGET_VITA=1 -fno-strict-aliasing \
       -fsanitize=address,undefined -fno-sanitize=alignment -I "$out/gx-$side/include" \
       -I "$repo/external/dusklight/extern/aurora/include" -I "$repo/tests/fake_aurora" \
-      -c "$out/gx-$side/lib/dolphin/gx/$name.cpp" -o "$out/gx-$side/$name.o" &
+      -c "$out/gx-$side/lib/dolphin/gx/$name.cpp" -o "$out/gx-$side/$name.o" & started+=("$!")
   done
-  for job in $(jobs -p); do wait "$job"; done
+  finish_jobs
   ${CXX:-g++} -std=c++20 -O2 -g -DTARGET_PC=1 -fsanitize=address,undefined -fno-sanitize=alignment -I "$out/gx-$side/lib" \
     -I "$repo/external/dusklight/extern/aurora/include" "$repo/tests/gx_commands_test.cpp" "$out/gx-$side"/*.o \
     -o "$out/gx_commands_$side"
@@ -1047,10 +1055,10 @@ j2d=(-std=c++20 -O1 -g -w -DNDEBUG -DTARGET_PC=1 -DTARGET_VITA=1 -fno-strict-ali
   -I "$repo/external/dusklight/libs/JSystem/include" -I "$repo/external/dusklight/libs"
   -I "$repo/external/dusklight/extern/aurora/include" -I "$repo/external/dusklight/extern/aurora/include/dolphin")
 for name in J2DMatBlock J2DTevs; do
-  ${CXX:-g++} "${j2d[@]}" -c "$out/j2d/libs/JSystem/src/J2DGraph/$name.cpp" -o "$out/j2d/$name.o" &
+  ${CXX:-g++} "${j2d[@]}" -c "$out/j2d/libs/JSystem/src/J2DGraph/$name.cpp" -o "$out/j2d/$name.o" & started+=("$!")
 done
-${CXX:-g++} "${j2d[@]}" -UNDEBUG -I "$out/gx-patched/lib" -c "$repo/tests/fast_hud_test.cpp" -o "$out/j2d/test.o" &
-for job in $(jobs -p); do wait "$job"; done
+${CXX:-g++} "${j2d[@]}" -UNDEBUG -I "$out/gx-patched/lib" -c "$repo/tests/fast_hud_test.cpp" -o "$out/j2d/test.o" & started+=("$!")
+finish_jobs
 ${CXX:-g++} -g -no-pie -fsanitize=address,undefined -Wl,--unresolved-symbols=ignore-all "$out"/j2d/*.o \
   "$out"/gx-patched/*.o -o "$out/fast_hud_test"
 "$out/fast_hud_test"
@@ -1062,7 +1070,7 @@ python3 "$repo/tools/patched_game_files.py" "$repo" "$mtx" libs/JSystem/src/J3DG
   libs/JSystem/include/JSystem/J3DGraph{Base,Animator} extern/aurora/include > /dev/null
 for name in mtx vec; do
   ${CC:-gcc} -O2 -g -w -ffp-contract=off -I "$repo/external/dusklight/extern/aurora/include" \
-    -c "$repo/external/dusklight/extern/aurora/lib/dolphin/mtx/$name.c" -o "$mtx/$name.o" &
+    -c "$repo/external/dusklight/extern/aurora/lib/dolphin/mtx/$name.c" -o "$mtx/$name.o" & started+=("$!")
 done
 j3d=(-std=c++20 -O1 -g -w -DNDEBUG -DTARGET_PC=1 -DTARGET_VITA=1 -DTWV_VITA_MATRIX_BLOCKS=1 -ffp-contract=off
   -fno-strict-aliasing -fpermissive -fsanitize=address,undefined -fno-sanitize=alignment,vptr
@@ -1071,11 +1079,11 @@ j3d=(-std=c++20 -O1 -g -w -DNDEBUG -DTARGET_PC=1 -DTARGET_VITA=1 -DTWV_VITA_MATR
   -I "$repo/external/dusklight/libs/JSystem/include" -I "$repo/external/dusklight/libs" -I "$repo/platform/vita")
 for name in "$mtx/libs/JSystem/src/J3DGraphBase/"{J3DShapeMtx,J3DGD,J3DTransform} \
     "$repo/external/dusklight/libs/JSystem/src/JMath/JMATrigonometric"; do
-  ${CXX:-g++} "${j3d[@]}" -c "$name.cpp" -o "$mtx/$(basename "$name").o" &
+  ${CXX:-g++} "${j3d[@]}" -c "$name.cpp" -o "$mtx/$(basename "$name").o" & started+=("$!")
 done
 ${CXX:-g++} "${j3d[@]}" -UNDEBUG -fno-access-control -I "$out/gx-patched/lib" \
-  -c "$repo/tests/fast_shape_mtx_load_test.cpp" -o "$mtx/test.o" &
-for job in $(jobs -p); do wait "$job"; done
+  -c "$repo/tests/fast_shape_mtx_load_test.cpp" -o "$mtx/test.o" & started+=("$!")
+finish_jobs
 for form in "" "-D__ARM_NEON=1 -I $repo/tests/fake_neon"; do
   # shellcheck disable=SC2086 # separate words
   ${CXX:-g++} -std=c++20 -O2 -g -Wall -Wextra -Werror -ffp-contract=off -fsanitize=address,undefined $form \
@@ -1099,9 +1107,9 @@ for flags in "-O2" "-O1 -fsanitize=address"; do
       -I "$out/anim/libs/JSystem/include" -I "$repo/external/dusklight/include" -I "$repo/external/dusklight/src" \
       -I "$repo/external/dusklight/libs/JSystem/include" -I "$repo/external/dusklight/libs" \
       -I "$repo/external/dusklight/extern/aurora/include" -I "$repo/external/dusklight/extern/aurora/include/dolphin" \
-      -c "$file" -o "$out/anim/$(basename "$file" .cpp).o" &
+      -c "$file" -o "$out/anim/$(basename "$file" .cpp).o" & started+=("$!")
   done
-  for job in $(jobs -p); do wait "$job"; done
+  finish_jobs
   ${CXX:-g++} $flags -no-pie -Wl,--unresolved-symbols=ignore-all "$out"/anim/*.o -o "$out/fast_anim_keys_test"
   "$out/fast_anim_keys_test"
 done
