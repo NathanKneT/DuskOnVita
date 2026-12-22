@@ -43,6 +43,8 @@ struct Texture : aurora::gfx::TextureRef {
     // CPU copy, for the map screens (map_pass.cpp): a palette's colours (RGBA, one per entry), or
     // a map picture's palette indices (one byte per pixel) inside its copy's texture. Empty otherwise.
     std::vector<uint8_t> cpu;
+    // map_pass.cpp: the number of the coloured map picture this texture's storage holds; 0 none.
+    uint32_t mapShown = 0;
     Texture(uint32_t w,uint32_t h,uint32_t mips,uint32_t format,bool deferred=false);
     ~Texture();
 };
@@ -58,6 +60,8 @@ bool decode_screen_positions(const Pipeline&,const aurora::gx::DrawData&,float l
 // map_pass.cpp: the map screens' off-screen pass, drawn on the CPU.
 void map_pass_begin(uint32_t w,uint32_t h) noexcept;
 bool map_pass_draw(const Pipeline&,const aurora::gx::DrawData&,float left,float top,float width,float height) noexcept;
+// A debug marker in the stream: the minimap's kept path (runtime/map_key.hpp); any other is ignored.
+void map_pass_marker(const char* label) noexcept;
 bool map_pass_resolve(Texture& into,uint32_t format) noexcept;
 bool map_palette_convert(Texture* source,Texture* target,Texture* palette,bool eightBit) noexcept;
 // The map passes' cost over the last `frames` frames (gfx_map_pass_window), then a new window.

@@ -800,7 +800,8 @@ void begin_offscreen(uint32_t w,uint32_t h) {twv::vgl::off_w=w;twv::vgl::off_h=h
 void end_offscreen() {twv::vgl::offscreen=false;}
 bool is_offscreen() noexcept {return twv::vgl::offscreen;}
 void push_debug_group(std::string){}
-void insert_debug_marker(std::string){}
+// The minimap's kept path (map_pass.cpp); any other marker is ignored.
+void insert_debug_marker(std::string label) {if(twv::vgl::offscreen) twv::vgl::map_pass_marker(label.c_str());}
 }
 void push_debug_group(const char*){}
 void pop_debug_group(){}

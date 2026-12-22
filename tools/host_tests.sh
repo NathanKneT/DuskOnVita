@@ -709,6 +709,28 @@ ${CXX:-g++} -std=c++20 -O1 -g -Wall -Wextra -Werror -fsanitize=address,undefined
 ${CXX:-g++} -std=c++20 -O1 -g -Wall -Wextra -Werror -fsanitize=address,undefined \
   -I "$repo/platform/vita" "$repo/tests/map_raster_test.cpp" -o "$out/map_raster_test"
 "$out/map_raster_test"
+# The minimap's kept path (--vita-fast-map-cache): the key, the marks, the kept picture and its
+# colours on their own, then under the game's own map code (patches/dusklight/0090): the same
+# pictures as a full redraw, whatever changes. The game's sources give warnings and use its own
+# alignment rules, hence -w and the address sanitizer alone.
+${CXX:-g++} -std=c++20 -O1 -g -Wall -Wextra -Werror -fsanitize=address,undefined \
+  -I "$repo/platform/vita" "$repo/tests/map_cache_test.cpp" -o "$out/map_cache_test"
+"$out/map_cache_test"
+python3 "$repo/tools/map_key_test_fixture.py" --output-dir "$out/map-key"
+game="$repo/external/dusklight"
+${CXX:-g++} -std=gnu++20 -O1 -g -w -fsigned-char -fno-access-control -fsanitize=address \
+  -ffunction-sections -fdata-sections -Wl,--gc-sections \
+  -DAURORA -DAURORA_ENABLE_GX -DAVOID_UB=1 -DDUSK_BUILDING_GAME=1 -DDUSK_HAS_FUNCHOOK=0 \
+  -DDUSK_HAS_PREPATCH=0 -DMTX_USE_PS=1 -DPARTIAL_DEBUG=1 -DTARGET_PC=1 -DTARGET_VITA=1 -DVERSION=0 \
+  -DWIDESCREEN_SUPPORT=1 -DDEBUG_DEFINED=0 -DNDEBUG=1 -DNDEBUG_DEFINED=1 \
+  -I "$repo/platform/vita" -I "$game/include" -I "$game/assets/GZ2E01" -I "$game/libs/JSystem/include" \
+  -I "$game/extern/aurora/include/dolphin" -I "$game/extern/aurora/include" -I "$game/sdk/include" \
+  -I "$game/src" -I "$game/extern" -isystem "$work/deps/fmt/include" -isystem "$work/deps/tracy/public" \
+  -isystem "$work/deps/json/include" \
+  -include "$repo/platform/vita/compat/twv_prelude.h" -include "$game/include/dusk_pch.hpp" \
+  "$out/map-key/src/d/d_map.cpp" "$out/map-key/src/d/d_map_path.cpp" "$out/map-key/src/d/d_map_path_dmap.cpp" \
+  "$game/src/helpers/offset_ptr.cpp" "$repo/tests/map_key_test.cpp" -o "$out/map_key_test"
+"$out/map_key_test"
 # Front touch for the menu pointer: finger tracking and the drawn area it maps to.
 ${CXX:-g++} -std=c++20 -O1 -g -Wall -Wextra -Werror -fsanitize=address,undefined \
   -I "$repo/platform/vita" "$repo/tests/touch_test.cpp" -o "$out/touch_test"

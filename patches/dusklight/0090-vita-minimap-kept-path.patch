@@ -1,0 +1,229 @@
+Vita: the minimap's path is sent once and kept (--vita-fast-map-cache).
+
+With the settings page's Minimap on, the minimap's pass is sent every painted frame: its black
+outline (the rooms' border lines, up to four times), then the rooms' polygons and lines, then the
+doors, the icons and the cursors. In Hyrule Field that was 350 draws per frame on the console, set up
+and written by the game thread and drawn by the GX worker. The outline and the rooms do not follow
+Link: the map's centre and scale come from the room or the stage (dMap_c::_move), so this part is the
+same from frame to frame while he stays in a place, and only the cursors and icons move over it.
+
+d_map.cpp (twv_vita_minimap_path) hands the platform every value this part depends on
+(twilight-vita: platform/vita/runtime/map_key.hpp keeps and compares the values themselves, not a
+hash). A path that is not the kept one is sent as before, followed by a debug marker that has the
+renderer keep the picture drawn so far (gfx_vgl/map_cache.hpp); for the same path only a marker is
+sent, and the renderer starts from the kept picture. Doors, icons and cursors are always sent. In
+verify the pass is drawn from the kept picture, then again in full, and the renderer compares the two.
+
+d_map_path_dmap.cpp counts the changes of the rooms' map data, so that a room loaded at the address
+of another one is not taken for it. The two map screens' passes are untouched, and without the
+platform's functions, or with the switch off, everything is sent as before.
+
+--- a/src/d/d_map.cpp
++++ b/src/d/d_map.cpp
+@@ -16,6 +16,9 @@
+ #if TARGET_PC
+ #include <dolphin/gx/GXExtra.h>
+ #endif
++#if TARGET_VITA
++#include <aurora/math.hpp>
++#endif
+ #include <cstring>
+ 
+ #if DEBUG
+@@ -345,6 +348,98 @@
+ 
+ #if TARGET_VITA
+ extern int twv_vita_minimap_pass;
++// Vita (patches/dusklight/0052, platform/vita/runtime/fast_painter.hpp): the end of a pass whose
++// path was not left out, for its game-thread time.
++extern "C" void twv_vita_minimap_sent(void) __attribute__((weak));
++
++// Vita (patches/dusklight/0090): --vita-fast-map-cache. The minimap's path (its black outline, its
++// rooms) is sent once and kept by the renderer as a picture; while nothing it depends on changes,
++// only the doors, the icons and the cursors are sent, over that picture. This function gives the
++// platform every value the path depends on; it compares them with those of the kept path.
++//   beforeDrawPath and drawPath read: the pass's size, centre and scale (preRenderingMap,
++//   preDrawPath), the mirror mode, the outline (isDrawOutSideTrim, field_0x1ae and its widths),
++//   the border lines' widths (field_0x1a8, field_0x1a9), the halved line width (rendering of a
++//   line), the floor; and per room drawn: its data, its colours (getColor), its line widths
++//   (getLineWidthSub) and its switches (isSwitch).
++// A new reader in the path's code needs its value here: tests/map_key_test.cpp draws the path with
++// this very code and checks that the same key always gives the same draws.
++extern "C" int twv_vita_map_cache_begin(void) __attribute__((weak));
++extern "C" void twv_vita_map_cache_add(unsigned part, u32 word) __attribute__((weak));
++extern "C" int twv_vita_map_cache_end(void) __attribute__((weak));
++extern u32 twv_vita_map_data;                                  // d_map_path_dmap.cpp
++aurora::Vec2<u16> map_render_size_for(u16 width, u16 height);  // d_map_path.cpp
++
++static u32 twv_map_bits(f32 i_value) {
++    u32 bits;
++    memcpy(&bits, &i_value, sizeof(bits));
++    return bits;
++}
++
++// Called by the minimap's own pass only (twv_vita_minimap_pass), which is a renderingAmap_c.
++int twv_vita_minimap_path(dRenderingMap_c* i_map) {
++    if (!twv_vita_map_cache_begin || !twv_vita_map_cache_begin()) {
++        return 0;
++    }
++
++    enum { PART_DATA, PART_VIEW, PART_ROOMS, PART_SWITCHES };  // runtime/map_key.hpp MapKeyPart
++    renderingAmap_c* map = static_cast<renderingAmap_c*>(i_map);
++    const dMap_prm_res_s* res = dMap_HIO_prm_res_dst_s::m_res;
++
++    twv_vita_map_cache_add(PART_DATA, twv_vita_map_data);
++
++    const auto [rw, rh] = map_render_size_for(map->mTexWidth, map->mTexHeight);
++    twv_vita_map_cache_add(PART_VIEW, (u32)rw << 16 | rh);
++    twv_vita_map_cache_add(PART_VIEW, (u32)map->mTexWidth << 16 | map->mTexHeight);
++    twv_vita_map_cache_add(PART_VIEW, twv_map_bits(map->field_0x8));
++    twv_vita_map_cache_add(PART_VIEW, twv_map_bits(map->field_0xc));
++    twv_vita_map_cache_add(PART_VIEW, twv_map_bits(map->mPosX));
++    twv_vita_map_cache_add(PART_VIEW, twv_map_bits(map->mPosZ));
++    twv_vita_map_cache_add(PART_VIEW,
++                           (u32)(u8)map->mRenderedFloor |
++                               (dusk::getSettings().game.enableMirrorMode ? 1u << 8 : 0) |
++                               (map->isDrawOutSideTrim() ? 1u << 9 : 0) |
++                               (JUTVideo::getManager()->getRenderHeight() / 448.0f > 1.0f ? 1u << 10 : 0));
++    twv_vita_map_cache_add(PART_VIEW, (u32)(u16)(s16)res->field_0x1ae << 16 | (u32)res->field_0x1a8 << 8 |
++                                          res->field_0x1a9);
++    twv_vita_map_cache_add(PART_VIEW, (u32)(u16)(s16)res->field_0x1b0 << 16 | (u16)(s16)res->field_0x1b2);
++    twv_vita_map_cache_add(PART_VIEW, (u32)(u16)(s16)res->field_0x1b4 << 16 | (u16)(s16)res->field_0x1b6);
++
++    // The rooms in drawPath's order, with the same calls.
++    dDrawPath_c::room_class* room = map->getFirstRoomPointer();
++    while (room != NULL) {
++        twv_vita_map_cache_add(PART_ROOMS, (u32)(uintptr_t)room);
++        // getColor picks one of three tables, whose first entries differ.
++        twv_vita_map_cache_add(PART_ROOMS, (u32)map->getColor(0)->r << 24 |
++                                               (u32)map->getLineWidthSub(2) << 16 |
++                                               (u32)map->getLineWidthSub(1) << 8 |
++                                               (u32)map->getLineWidthSub(0));
++
++        u32 switches = 0;
++        u32 count = 0;
++        dDrawPath_c::floor_class* floor = room->mpFloor;
++        for (int i = 0; floor != NULL && i < room->mFloorNum; i++, floor++) {
++            if (!map->isRenderingFloor(floor->mFloorNo) || floor->mpGroup == NULL) {
++                continue;
++            }
++            dDrawPath_c::group_class* group = floor->mpGroup;
++            for (int j = 0; j < floor->mGroupNum; j++, group++) {
++                if (group->mSwbit == 0xFF) {
++                    continue;  // always drawn
++                }
++                switches = switches << 1 | (map->isSwitch(group) ? 1 : 0);
++                if (++count % 32 == 0) {
++                    twv_vita_map_cache_add(PART_SWITCHES, switches);
++                    switches = 0;
++                }
++            }
++        }
++        if (count % 32 != 0) {
++            twv_vita_map_cache_add(PART_SWITCHES, switches);
++        }
++        room = map->getNextRoomPointer();
++    }
++    return twv_vita_map_cache_end();
++}
+ #endif
+ 
+ void renderingAmap_c::draw() {
+@@ -389,6 +484,9 @@
+     GX_DEBUG_GROUP(renderingDAmap_c::draw);
+ #if TARGET_VITA
+     twv_vita_minimap_pass = 0;
++    if (twv_vita_minimap_sent) {
++        twv_vita_minimap_sent();
++    }
+ #endif
+ }
+ 
+--- a/src/d/d_map_path.cpp
++++ b/src/d/d_map_path.cpp
+@@ -426,6 +426,12 @@
+ // platform/vita/gfx_vgl/map_pass.cpp), so their path is always sent; only the minimap's path is
+ // still left out. Set by renderingAmap_c::draw (d_map.cpp) around its own pass. Game thread only.
+ int twv_vita_minimap_pass = 0;
++// Vita (patches/dusklight/0090): --vita-fast-map-cache (platform/vita/runtime/fast_painter.hpp).
++// d_map.cpp: compares everything the minimap's path depends on with the path the renderer kept.
++// 0: send the path; 1: send it, then the mark that has it kept; 2: send the mark that takes the
++// kept path instead; 3 (verify): draw the pass from the kept path, then in full.
++int twv_vita_minimap_path(dRenderingMap_c* i_map);
++extern "C" const char* twv_vita_map_cache_mark(int mark) __attribute__((weak));
+ #endif
+ 
+ void dRenderingMap_c::renderingMap() {
+@@ -438,8 +444,27 @@
+ #endif
+     if (isDrawPath()) {
+         preDrawPath();
++#if TARGET_VITA
++        const int kept = twv_vita_minimap_pass ? twv_vita_minimap_path(this) : 0;
++        if (kept >= 2) {
++            GXInsertDebugMarker(twv_vita_map_cache_mark('u'));
++        }
++        if (kept == 3) {
++            afterDrawPath();
++            GXInsertDebugMarker(twv_vita_map_cache_mark('v'));
++            preDrawPath();
++        }
++        if (kept != 2) {
++            beforeDrawPath();
++            drawPath();
++        }
++        if (kept == 1) {
++            GXInsertDebugMarker(twv_vita_map_cache_mark('k'));
++        }
++#else
+         beforeDrawPath();
+         drawPath();
++#endif
+         afterDrawPath();
+         postDrawPath();
+     }
+--- a/src/d/d_map_path_dmap.cpp
++++ b/src/d/d_map_path_dmap.cpp
+@@ -362,6 +362,12 @@
+ 
+ DUSK_GAME_DATA dDrawPath_c::layer_data* dMpath_c::mLayerList;
+ 
++#if TARGET_VITA
++// Vita (patches/dusklight/0090, d_map.cpp): changes whenever a room's map data is set or dropped, so
++// that a room loaded where another one was is not taken for it. Game thread only.
++u32 twv_vita_map_data = 0;
++#endif
++
+ // these are needed for sinit, but its got reversed reg alloc?
+ DUSK_GAME_DATA f32 dMpath_c::mMinX = FLT_MAX;
+ 
+@@ -531,6 +537,9 @@
+         roomNo = i_roomNo;
+ 
+         reset();
++#if TARGET_VITA
++        twv_vita_map_data++;
++#endif
+         data_80450E88 = true;
+         setPointer(room, &mBottomFloorNo, &mTopFloorNo);
+ 
+@@ -581,6 +590,9 @@
+ 
+ void dMpath_c::reset() {
+     if (data_80450636) {
++#if TARGET_VITA
++        twv_vita_map_data++;
++#endif
+         for (int i = 0; i < 0x40; i++) {
+             for (int j = 0; j < 2; j++) {
+                 mLayerList->mRooms[j][i] = NULL;
+@@ -599,6 +611,9 @@
+ }
+ 
+ void dMpath_c::remove() {
++#if TARGET_VITA
++    twv_vita_map_data++;
++#endif
+     data_80450636 = 1;
+     dMpath_n::m_texObjAgg.remove();
+     dMapInfo_c::remove();

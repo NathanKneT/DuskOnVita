@@ -21,6 +21,12 @@
 // and the game's two-stage "intensity to palette index" rule. Not drawn: the round line ends
 // (GX_POINTS) of the field map's decoration lines.
 //
+// The minimap's path (its outline and rooms) is the same picture for as long as Link stays in a
+// place: with --vita-fast-map-cache (runtime/fast_painter.hpp) the game marks it in the stream
+// (map_pass_marker), it is kept here and the next passes start from it (map_cache.hpp MapDrawing).
+// The conversion then only colours the rows that changed and leaves the texture alone when none
+// did (MapShown; the map screens gain from it too).
+//
 // Everything here runs where Aurora processes the GX stream (the GX worker thread in the play
 // profile), in stream order: no lock.
 //
@@ -33,21 +39,31 @@
 // drawing here, but also the GX worker's waits for the game thread writing the path (the worker
 // sleeps when it has caught up; without the worker it is all game-thread time): a rough guide, not
 // the worker's own time. The frame times with the minimap on and off (prof_frame_*) give the real
-// cost. A pass without a path (the minimap left out) is not counted.
+// cost. A pass without a path (the minimap left out) is not counted. With the map cache a second
+// line, gfx_map_cache_window: paths kept, passes started from the kept path, pictures put on screen
+// without a write, rows coloured again out of the rows shown.
 #include "internal.hpp"
-#include "map_raster.hpp"
+#include "map_cache.hpp"
+#include "runtime/fast_painter.hpp"
 #include "runtime/telemetry.hpp"
 #include <cmath>
 #include <cstdio>
+
+// runtime/fast_painter.cpp, absent from a build of the renderer alone.
+extern "C" int twv_vita_fast_painter_mode(unsigned option) __attribute__((weak));
+extern "C" void twv_vita_map_cache_note(int what) __attribute__((weak));
+// gfx_gxm/gxm_backend.cpp: texture writes given up because the pool was full.
+extern "C" uint32_t twv_gxm_texture_writes_lost(void) __attribute__((weak));
 
 namespace twv::vgl {
 namespace {
 enum class Pass : uint8_t { Unknown, Map, Other };
 Pass pass = Pass::Other;
 uint32_t passW = 0, passH = 0;
-uint8_t backIndex = 0;
-unsigned pathDraws = 0;
-MapPicture picture;
+MapDrawing drawing;
+MapPicture& picture = drawing.picture;
+MapShown shown;
+uint32_t shownSerial = 0; // the texture that holds `shown` has this number (Texture::mapShown)
 std::vector<float> positions, coordinates;
 std::vector<uint8_t> colours;
 
@@ -55,10 +71,20 @@ std::vector<uint8_t> colours;
 struct CostWindow {
     uint32_t passes = 0, draws = 0, maxDraws = 0, w = 0, h = 0;
     uint64_t us = 0;
+    uint32_t kept = 0, used = 0, unchanged = 0, rows = 0, rowsShown = 0; // the map cache
 };
 CostWindow window;
 uint32_t passDraws = 0; // draws after the back quad in this pass
 uint64_t passStart = 0; // when its back quad came
+
+// --vita-fast-map-cache (runtime/fast_painter.hpp; fixed before the game starts).
+int cache_mode() noexcept {
+    return twv_vita_fast_painter_mode ? twv_vita_fast_painter_mode(twv::vita::FastMapCache) : int(twv::vita::FastOff);
+}
+uint32_t writes_lost() noexcept { return twv_gxm_texture_writes_lost ? twv_gxm_texture_writes_lost() : 0; }
+void cache_note(int what) noexcept {
+    if (twv_vita_map_cache_note) twv_vita_map_cache_note(what);
+}
 
 bool flat_colour(const Pipeline& p) noexcept { return p.info.sampledTextures.none(); }
 // The red byte of a TEV colour register (1 = GX_TEVREG0): the game sets {index, 0, 0, 0}.
@@ -105,7 +131,6 @@ void map_pass_begin(uint32_t w, uint32_t h) noexcept {
     pass = Pass::Unknown;
     passW = w;
     passH = h;
-    pathDraws = 0;
     passDraws = 0;
 }
 
@@ -116,7 +141,7 @@ bool map_pass_draw(const Pipeline& p, const aurora::gx::DrawData& data, float le
                           c.blendMode == GX_BM_NONE && !c.depthCompare && passW && passH && passW <= 1024 && passH <= 1024;
         pass = back ? Pass::Map : Pass::Other;
         if (back) {
-            backIndex = palette_index();
+            drawing.begin(passW, passH, palette_index());
             passStart = twv_vgl_time_us();
         }
         return back; // the back quad covers the whole target: the picture starts filled with it
@@ -126,7 +151,7 @@ bool map_pass_draw(const Pipeline& p, const aurora::gx::DrawData& data, float le
     ++passDraws;
     if (!flat_colour(p) || c.shaderConfig.lineMode == 3) {
         // A square on a picture that has no path yet would start it: only on one that has.
-        if (pathDraws && icon_squares(p, data, left, top, width, height)) count("map_icons_drawn");
+        if (drawing.draws && icon_squares(p, data, left, top, width, height)) count("map_icons_drawn");
         else count("map_draws_not_drawn");
         return true;
     }
@@ -135,8 +160,7 @@ bool map_pass_draw(const Pipeline& p, const aurora::gx::DrawData& data, float le
         count("map_draws_not_drawn");
         return true;
     }
-    if (!pathDraws) picture.begin(passW, passH, backIndex);
-    ++pathDraws;
+    drawing.path_draw();
     const int line = c.shaderConfig.lineMode;
     const MapShape shape = line == 1 ? MapShape::Lines : line == 2 ? MapShape::LineStrip :
         data.primitive == GX_TRIANGLESTRIP ? MapShape::Strip : data.primitive == GX_TRIANGLEFAN ? MapShape::Fan :
@@ -150,12 +174,29 @@ bool map_pass_draw(const Pipeline& p, const aurora::gx::DrawData& data, float le
     return true;
 }
 
+void map_pass_marker(const char* label) noexcept {
+    uint32_t id = 0;
+    const auto mark = twv::vita::mapMarkRead(label, id);
+    if (mark == twv::vita::MapMarkNone || pass != Pass::Map) return;
+    if (!drawing.mark(mark, id)) {
+        count("map_kept_paths_lost");
+        cache_note(twv::vita::MapCacheLost); // the game sends the path again
+        return;
+    }
+    if (mark == twv::vita::MapMarkKeep) ++window.kept;
+    else if (mark == twv::vita::MapMarkUse) ++window.used;
+}
+
 bool map_pass_resolve(Texture& into, uint32_t format) noexcept {
     if (format != GX_CTF_R8) return false;
-    if (pass != Pass::Map || !pathDraws || into.size.width != picture.w || into.size.height != picture.h) {
+    // The kept path was not here (counted above): the last picture stays for this frame.
+    if (pass == Pass::Map && drawing.lost() && !into.cpu.empty()) return true;
+    if (pass != Pass::Map || !drawing.draws || drawing.lost() || into.size.width != picture.w || into.size.height != picture.h) {
         into.cpu.clear(); // no picture this time: a conversion asked for later must not show an old one
         return false;
     }
+    if (const int same = drawing.checked(); same >= 0)
+        cache_note(same ? twv::vita::MapCacheChecked : twv::vita::MapCachePictureDiffers);
     into.cpu = picture.px;
     count("map_pictures_copied");
     ++window.passes;
@@ -181,9 +222,30 @@ bool map_palette_convert(Texture* source, Texture* target, Texture* palette, boo
         return false;
     }
     const uint64_t start = twv_vgl_time_us();
-    colours.resize(pixels * 4);
-    map_colours(source->cpu.data(), pixels, palette->cpu.data(), palette->cpu.size() / 4, colours.data());
-    twv_vgl_texture_write(target->gpu, 0, target->size.width, target->size.height, colours.data());
+    const uint32_t w = target->size.width, h = target->size.height;
+    const uint8_t* const table = palette->cpu.data();
+    const size_t entries = palette->cpu.size() / 4;
+    const int mode = cache_mode();
+    uint32_t rows = h;
+    if (mode != twv::vita::FastOff) {
+        rows = shown.colour(target->mapShown && target->mapShown == shownSerial, source->cpu.data(), w, h, table, entries);
+        // One texture at a time holds `shown`: another one written before is no longer current.
+        if (rows) target->mapShown = ++shownSerial ? shownSerial : ++shownSerial;
+        window.rows += rows;
+        window.rowsShown += h;
+        window.unchanged += rows == 0;
+    }
+    if (mode != twv::vita::FastOn) {
+        colours.resize(pixels * 4);
+        map_colours(source->cpu.data(), pixels, table, entries, colours.data());
+        if (mode == twv::vita::FastVerify && colours != shown.rgba) cache_note(twv::vita::MapCacheColoursDiffer);
+    }
+    // verify writes the full result every time, as off does.
+    if (rows || mode == twv::vita::FastVerify) {
+        const uint32_t lost = writes_lost();
+        twv_vgl_texture_write(target->gpu, 0, w, h, mode == twv::vita::FastOn ? shown.rgba.data() : colours.data());
+        if (writes_lost() != lost) target->mapShown = 0; // it still holds an older picture: written again next time
+    }
     window.us += twv_vgl_time_us() - start;
     target->efbCopy = false;
     count("map_pictures_shown");
@@ -203,6 +265,12 @@ void map_pass_report(uint32_t frames) noexcept {
                       (unsigned long long)window.us, (unsigned long long)(us / 1000),
                       (unsigned long long)(us % 1000 / 10), (unsigned long)window.w, (unsigned long)window.h);
         twv::vita::telemetryText("gfx_map_pass_window", text);
+        if (cache_mode() != twv::vita::FastOff) {
+            std::snprintf(text, sizeof text, "kept=%lu;used=%lu;unchanged=%lu;rows=%lu;rows_shown=%lu", (unsigned long)window.kept,
+                          (unsigned long)window.used, (unsigned long)window.unchanged, (unsigned long)window.rows,
+                          (unsigned long)window.rowsShown);
+            twv::vita::telemetryText("gfx_map_cache_window", text);
+        }
     }
     window = {};
 }

@@ -345,9 +345,9 @@ STATE_DIFF = [
      '  sDrawSplit.previousMatrix=matrix;\n'),
 ]
 
-# Map screens: their off-screen pass is drawn on the CPU (gfx_vgl/map_pass.cpp). Three
+# Map screens: their off-screen pass is drawn on the CPU (gfx_vgl/map_pass.cpp). Four
 # hooks: the pass begins, a draw is offered to it before the off-screen drop, the copy keeps its
-# picture. Outside the sampled-texture loop.
+# picture, the kept path's marks. Outside the sampled-texture loop.
 MAP_SCREENS = [
     (' if(offscreen && !OffscreenDrawSupported) {count("unsupported_offscreen_draw");tally_offscreen_discard();return;}\n',
      " // The map screens' pass is drawn on the CPU (map_pass.cpp); every other off-screen pass is dropped.\n"
@@ -362,6 +362,10 @@ MAP_SCREENS = [
      ' twv::vgl::count("unsupported_efb_copy");\n'
      '}\n'
      'void begin_offscreen(uint32_t w,uint32_t h) {twv::vgl::off_w=w;twv::vgl::off_h=h;twv::vgl::offscreen=true;twv::vgl::map_pass_begin(w,h);}\n'),
+    # The minimap's kept path: its marks come as debug markers (patches/dusklight/0090).
+    ('void insert_debug_marker(std::string){}\n',
+     "// The minimap's kept path (map_pass.cpp); any other marker is ignored.\n"
+     'void insert_debug_marker(std::string label) {if(twv::vgl::offscreen) twv::vgl::map_pass_marker(label.c_str());}\n'),
 ]
 
 # end_frame's insertions, each after its anchor line: the texture pool's frame step (grey textures

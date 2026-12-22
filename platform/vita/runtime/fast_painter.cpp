@@ -1,8 +1,10 @@
 // --vita-fast-<name> (fast_painter.hpp). The selection happens on the game thread before game_main;
 // the frame hook runs on the game thread after each painter.
 #include "runtime/fast_painter.hpp"
+#include "runtime/map_key.hpp"
 #include "runtime/telemetry.hpp"
 
+#include <atomic>
 #include <cstdio>
 
 // patches/aurora/0020 (fifo.cpp): the wake mode in use and its counts (worker signals, worker sleeps,
@@ -31,6 +33,9 @@ extern "C" void twv_gx_fast_draw_runs_census(uint32_t* counts, unsigned n) noexc
 // gfx_vgl/backend.cpp: 1 while the backend drops every draw into an offscreen framebuffer.
 extern "C" int twv_vita_offscreen_draws_dropped(void) __attribute__((weak));
 
+// gfx_vgl/gpu_common.cpp: the clock, for the minimap's game-thread time.
+extern "C" uint64_t twv_vgl_time_us(void) __attribute__((weak));
+
 namespace {
 uint32_t sUnseenMaps = 0; // maps left out (on) or that would have been (verify)
 uint32_t sMinimapsSent = 0; // minimap passes whose path was sent (the minimap drawn)
@@ -40,6 +45,46 @@ constexpr unsigned ReceiptFrames = 300;
 unsigned sFrames = 0;
 uint32_t sLostReported = 0, sMismatchReported = 0, sGenModeReported = 0, sRegRepeatsReported = 0,
          sDrawRunsReported = 0;
+
+// The minimap's passes on the game thread since the last receipts: how many, their time and the longest.
+uint64_t sMinimapStart = 0, sMinimapUs = 0;
+uint32_t sMinimapPasses = 0, sMinimapMaxUs = 0;
+// map-cache (patches/dusklight/0090): game thread, but the notes come from the GX worker.
+twv::vita::MapKey sMapKey;
+uint32_t sMapId = 0, sMapHits = 0, sMapMisses[twv::vita::MapMissCount] = {};
+std::atomic<uint32_t> sMapNotes[twv::vita::MapCacheNoteCount];
+std::atomic<bool> sMapLost{false};
+uint32_t sMapDiffersReported = 0;
+uint32_t map_differs() {
+    return sMapNotes[twv::vita::MapCachePictureDiffers].load(std::memory_order_relaxed) +
+           sMapNotes[twv::vita::MapCacheColoursDiffer].load(std::memory_order_relaxed);
+}
+void minimap_receipts() {
+    // Only once a minimap path was sent (with the play profile and the Minimap entry off, never).
+    if (sMinimapsSent) twv::vita::telemetryEvent("minimap_passes_sent", sMinimapsSent);
+    char text[176];
+    if (sMinimapPasses) {
+        std::snprintf(text, sizeof text, "passes=%lu;us=%llu;us_per_pass=%llu;max_us=%lu", (unsigned long)sMinimapPasses,
+                      (unsigned long long)sMinimapUs, (unsigned long long)(sMinimapUs / sMinimapPasses),
+                      (unsigned long)sMinimapMaxUs);
+        twv::vita::telemetryText("minimap_game_thread", text);
+        sMinimapUs = 0;
+        sMinimapPasses = sMinimapMaxUs = 0;
+    }
+    if (!sMinimapsSent || sModes[twv::vita::FastMapCache] == twv::vita::FastOff) return;
+    twv::vita::telemetryEvent("fast_map_cache_mode", sModes[twv::vita::FastMapCache]);
+    twv::vita::telemetryEvent("fast_map_cache_hits", sMapHits);
+    int n = 0;
+    for (unsigned i = 0; i < twv::vita::MapMissCount; ++i)
+        n += std::snprintf(text + n, sizeof text - size_t(n), "%s%s=%lu", i ? ";" : "", twv::vita::MapMissNames[i],
+                           (unsigned long)sMapMisses[i]);
+    twv::vita::telemetryText("fast_map_cache_misses", text);
+    const auto note = [](int what) { return sMapNotes[what].load(std::memory_order_relaxed); };
+    twv::vita::telemetryEvent("fast_map_cache_checked", note(twv::vita::MapCacheChecked));
+    twv::vita::telemetryEvent("fast_map_cache_picture_mismatches", note(twv::vita::MapCachePictureDiffers));
+    twv::vita::telemetryEvent("fast_map_cache_colour_mismatches", note(twv::vita::MapCacheColoursDiffer));
+    sMapDiffersReported = map_differs();
+}
 
 uint32_t sShadowLists[3]; // patches/dusklight/0066: joined, plain, verify mismatches
 uint32_t sLeaves[4]; // patches/dusklight/0082: blocks, original calls, verified, mismatches
@@ -67,8 +112,7 @@ void receipts() {
         twv::vita::telemetryEvent("fast_unseen_map_mode", sModes[twv::vita::FastUnseenMap]);
         twv::vita::telemetryEvent("fast_unseen_map_maps", sUnseenMaps);
     }
-    // Only once a minimap path was sent (with the play profile and the Minimap entry off, never).
-    if (sMinimapsSent) twv::vita::telemetryEvent("minimap_passes_sent", sMinimapsSent);
+    minimap_receipts();
     if (twv_gx_fast_gen_mode_stats) {
         uint32_t g[5] = {};
         const int mode = twv_gx_fast_gen_mode_stats(g, 5);
@@ -187,12 +231,49 @@ extern "C" int twv_vita_unseen_map_skip(void) {
     const int mode = sModes[twv::vita::FastUnseenMap];
     if (mode == twv::vita::FastOff || !twv_vita_offscreen_draws_dropped || !twv_vita_offscreen_draws_dropped()) {
         ++sMinimapsSent;
+        if (twv_vgl_time_us) sMinimapStart = twv_vgl_time_us();
         return 0;
     }
     ++sUnseenMaps;
+    sMinimapStart = 0;
     if (mode == twv::vita::FastOn) return 1;
     ++sMinimapsSent;
+    if (twv_vgl_time_us) sMinimapStart = twv_vgl_time_us();
     return 0;
+}
+extern "C" void twv_vita_minimap_sent(void) {
+    if (!sMinimapStart) return; // left out, or no clock
+    const uint64_t us = twv_vgl_time_us() - sMinimapStart;
+    sMinimapStart = 0;
+    ++sMinimapPasses;
+    sMinimapUs += us;
+    if (us > sMinimapMaxUs) sMinimapMaxUs = uint32_t(us);
+}
+extern "C" int twv_vita_map_cache_begin(void) {
+    if (sModes[twv::vita::FastMapCache] == twv::vita::FastOff) return 0;
+    sMapKey.begin();
+    return 1;
+}
+extern "C" void twv_vita_map_cache_add(unsigned part, uint32_t word) { sMapKey.add(part, word); }
+extern "C" int twv_vita_map_cache_end(void) {
+    const auto answer = sMapKey.end(sMapLost.exchange(false, std::memory_order_relaxed));
+    sMapId = answer.id;
+    if (answer.same) {
+        ++sMapHits;
+        return sModes[twv::vita::FastMapCache] == twv::vita::FastVerify ? twv::vita::MapCacheUseCheck : twv::vita::MapCacheUse;
+    }
+    ++sMapMisses[answer.miss];
+    return answer.id ? twv::vita::MapCacheKeep : twv::vita::MapCacheSend;
+}
+extern "C" const char* twv_vita_map_cache_mark(int mark) {
+    static char label[twv::vita::MapMarkBytes];
+    twv::vita::mapMarkWrite(label, twv::vita::MapMark(mark), sMapId);
+    return label;
+}
+extern "C" void twv_vita_map_cache_note(int what) {
+    if (what < 0 || what >= twv::vita::MapCacheNoteCount) return;
+    sMapNotes[what].fetch_add(1, std::memory_order_relaxed);
+    if (what == twv::vita::MapCacheLost) sMapLost.store(true, std::memory_order_relaxed);
 }
 extern "C" void twv_vita_minimap_choosable_set(int choosable) { sMinimapChoosable = choosable != 0; }
 extern "C" int twv_vita_minimap_choosable(void) { return sMinimapChoosable; }
@@ -231,5 +312,6 @@ extern "C" void twv_vita_fast_painter_frame(void) {
         twv_gx_fast_reg_repeats_stats(r, 4);
         now = r[2] + r[3] != sRegRepeatsReported;
     }
+    if (!now && sModes[twv::vita::FastMapCache] == twv::vita::FastVerify) now = map_differs() != sMapDiffersReported;
     if (now) receipts();
 }

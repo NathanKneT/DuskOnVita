@@ -8,9 +8,10 @@
 #include <string>
 
 std::map<std::string, long long> events;
+std::map<std::string, std::string> texts;
 unsigned receiptGroups = 0;
 namespace twv::vita {
-void telemetryText(const char*, const char*) {}
+void telemetryText(const char* name, const char* text) { texts[name] = text; }
 void telemetryEvent(const char* name, long long value) {
     if (std::string(name) == "fast_gx_wake_mode") ++receiptGroups;
     events[name] = value;
@@ -30,6 +31,10 @@ extern "C" int twv_gx_fast_static_dl_stats(uint32_t* counts, unsigned n) noexcep
 // gfx_vgl/backend.cpp: 1 while the backend drops off-screen draws (always, today).
 int fakeDropped = 1;
 extern "C" int twv_vita_offscreen_draws_dropped(void) { return fakeDropped; }
+
+// gfx_vgl/gpu_common.cpp's clock.
+uint64_t fakeUs = 1000;
+extern "C" uint64_t twv_vgl_time_us(void) { return fakeUs; }
 
 int main() {
     using namespace twv::vita;
@@ -103,6 +108,59 @@ int main() {
     assert(twv_vita_fast_painter_select(FastUnseenMap, FastOn) && twv_vita_unseen_map_skip() == 0);
     for (unsigned i = 0; i < 300; ++i) twv_vita_fast_painter_frame();
     assert(events["minimap_passes_sent"] == 3 && events["fast_unseen_map_maps"] == 4);
+    // The minimap's game-thread time: from the path's turn to the end of the pass, sent passes only.
+    fakeDropped = 1;
+    assert(twv_vita_fast_painter_select(FastUnseenMap, FastOn) && twv_vita_unseen_map_skip() == 1);
+    twv_vita_minimap_sent();
+    for (unsigned i = 0; i < 300; ++i) twv_vita_fast_painter_frame();
+    assert(!texts.count("minimap_game_thread")); // left out: not counted
+    assert(twv_vita_fast_painter_select(FastUnseenMap, FastOff));
+    for (unsigned us : {200u, 100u}) {
+        assert(twv_vita_unseen_map_skip() == 0);
+        fakeUs += us;
+        twv_vita_minimap_sent();
+        twv_vita_minimap_sent(); // once per pass
+    }
+    for (unsigned i = 0; i < 300; ++i) twv_vita_fast_painter_frame();
+    assert(texts["minimap_game_thread"] == "passes=2;us=300;us_per_pass=150;max_us=200");
+    assert(!events.count("fast_map_cache_hits")); // off
+    // map-cache: off asks for no key; a first pass is sent and kept, the same key uses it.
+    choices[FastMapCache] = -1;
+    assert(fastPainterOption("--vita-fast-map-cache=verify", choices) == 1 && choices[FastMapCache] == FastVerify);
+    assert(FastPainterPlay[FastMapCache] == FastOn && twv_vita_map_cache_begin() == 0);
+    assert(twv_vita_fast_painter_select(FastMapCache, FastOn));
+    const auto pass = [](uint32_t centre) {
+        assert(twv_vita_map_cache_begin() == 1);
+        twv_vita_map_cache_add(MapKeyData, 1);
+        twv_vita_map_cache_add(MapKeyView, centre);
+        return twv_vita_map_cache_end();
+    };
+    assert(pass(10) == MapCacheKeep && std::string(twv_vita_map_cache_mark('k')) == "TWMk00000001");
+    assert(pass(10) == MapCacheUse && std::string(twv_vita_map_cache_mark('u')) == "TWMu00000001");
+    assert(pass(11) == MapCacheKeep && std::string(twv_vita_map_cache_mark('k')) == "TWMk00000002");
+    // The renderer lost it: sent once more.
+    twv_vita_map_cache_note(MapCacheLost);
+    assert(pass(11) == MapCacheKeep && pass(11) == MapCacheUse);
+    // A key too long is sent and not kept.
+    assert(twv_vita_map_cache_begin() == 1);
+    for (unsigned i = 0; i <= MapKey::MaxWords; ++i) twv_vita_map_cache_add(MapKeyRooms, i);
+    assert(twv_vita_map_cache_end() == MapCacheSend);
+    assert(twv_vita_fast_painter_select(FastMapCache, FastVerify));
+    assert(pass(11) == MapCacheKeep && pass(11) == MapCacheUseCheck);
+    twv_vita_map_cache_note(MapCacheChecked);
+    twv_vita_map_cache_note(-1);
+    twv_vita_map_cache_note(MapCacheNoteCount);
+    for (unsigned i = 0; i < 300; ++i) twv_vita_fast_painter_frame();
+    assert(events["fast_map_cache_mode"] == FastVerify && events["fast_map_cache_hits"] == 3);
+    assert(texts["fast_map_cache_misses"] == "data=0;view=1;rooms=0;switches=0;first=2;lost=1;size=1");
+    assert(events["fast_map_cache_checked"] == 1 && events["fast_map_cache_picture_mismatches"] == 0);
+    // verify: a difference reports at once, once.
+    const unsigned groups = receiptGroups;
+    twv_vita_map_cache_note(MapCacheColoursDiffer);
+    twv_vita_fast_painter_frame();
+    assert(receiptGroups == groups + 1 && events["fast_map_cache_colour_mismatches"] == 1);
+    twv_vita_fast_painter_frame();
+    assert(receiptGroups == groups + 1);
     std::puts("fast_painter_test: ok");
     return 0;
 }

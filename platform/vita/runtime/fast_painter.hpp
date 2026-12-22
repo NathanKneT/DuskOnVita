@@ -24,6 +24,13 @@
 //     path is left out; the map screens' pass is drawn on the CPU (gfx_vgl/map_pass.cpp). The
 //     settings page's Minimap entry (off by default) turns it off with the play profile, so that
 //     the minimap's path is sent and drawn on the CPU too (twv_vita_minimap_select).
+// The minimap, when it is drawn (unseen-map off):
+//   map-cache (patches/dusklight/0090, runtime/map_key.hpp, gfx_vgl/map_cache.hpp): the outline and
+//     the rooms are sent once and kept as pixels; while the place, the floor, the view, the rooms
+//     and their switches stay the same, only the doors, icons and cursors are sent and drawn over
+//     them. A map picture (the map screens' too) is coloured again only where it changed, and its
+//     texture is left alone when nothing did. verify: the pass is drawn from the kept path, then in
+//     full; the two pictures are compared, the colours too, and the full ones are shown.
 // The geometry cache's shape:
 //   wide-cache (gfx_vgl/geometry_cache.hpp set_ways): a packet is looked for in a group of 8 entries
 //     instead of 4 (the same 512 entries), so a packet is no longer decoded every frame because
@@ -75,7 +82,7 @@ constexpr const char* FastModeNames[] = {"off", "on", "verify"};
 enum FastPainterOption : unsigned {
     FastGxWake, FastStaticDl, FastGenMode, FastPipelineInfo, FastUnseenMap, FastWideCache,
     FastDecodeBlocks, FastPatientCache, FastRegRepeats, FastDrawRuns, FastShadowLists, FastLeaves,
-    FastHud,
+    FastHud, FastMapCache,
     FastPainterOptionCount
 };
 constexpr const char* FastPainterOptionNames[FastPainterOptionCount] = {"gx-wake", "static-dl", "gen-mode",
@@ -83,7 +90,7 @@ constexpr const char* FastPainterOptionNames[FastPainterOptionCount] = {"gx-wake
                                                                         "wide-cache", "decode-blocks",
                                                                         "patient-cache", "reg-repeats",
                                                                         "draw-runs", "shadow-lists", "leaves",
-                                                                        "hud"};
+                                                                        "hud", "map-cache"};
 // Play-profile defaults: the first five on since the console session of 10 Nov
 // (docs/benchmarks.csv). Vita3K verify in the six bench-v2 places found no lost wakeup, no
 // different list id, no different pipeline and no differing draw digest; on the console the GX
@@ -101,9 +108,12 @@ constexpr const char* FastPainterOptionNames[FastPainterOptionCount] = {"gx-wake
 // reg-repeats: on since 13 Nov as well: no mismatch of BP writes or light loads in any console run
 // since 12 Nov.
 // leaves, hud: off until a console session.
+// map-cache: on, but it only acts on map pictures: the minimap, which the settings page leaves off,
+// and the colours of the map screens. Checked on the host only so far (tests/map_key_test.cpp,
+// tests/map_cache_test.cpp).
 constexpr int FastPainterPlay[FastPainterOptionCount] = {FastOn, FastOn, FastOn, FastOn, FastOn, FastOn,
                                                          FastOn, FastOn, FastOn, FastOn, FastOn, FastOff,
-                                                         FastOff};
+                                                         FastOff, FastOn};
 
 // "--vita-fast-<name>=off|on|verify" for a name above: 1 (choices[option] set), -1 for another
 // value or a second time, 0 for any other token.
@@ -124,6 +134,21 @@ inline int fastPainterOption(const char* token, int (&choices)[FastPainterOption
     }
     return 0;
 }
+// What the renderer reports about the kept path (gfx_vgl/map_pass.cpp, on the GX worker).
+enum MapCacheNote : int {
+    MapCacheLost,           // the game asked for a kept path that is not there
+    MapCacheChecked,        // verify: a pass drawn both ways, the same picture
+    MapCachePictureDiffers, // verify: a pass drawn both ways, another picture
+    MapCacheColoursDiffer,  // verify: the rows coloured again do not give the full result
+    MapCacheNoteCount
+};
+// What the game does with a minimap pass (twv_vita_map_cache_end).
+enum MapCacheAction : int {
+    MapCacheSend,    // send the path, nothing kept
+    MapCacheKeep,    // send the path, then the keep mark
+    MapCacheUse,     // send the use mark instead of the path
+    MapCacheUseCheck // verify: the use mark, the moving part, the check mark, then everything
+};
 }  // namespace twv::vita
 
 extern "C" {
@@ -155,6 +180,18 @@ int twv_vita_unseen_map_skip(void);
 void twv_vita_minimap_choosable_set(int choosable);
 int twv_vita_minimap_choosable(void);
 int twv_vita_minimap_select(int on);
+// The end of a minimap pass whose path was not left out (d_map.cpp, after twv_vita_unseen_map_skip
+// returned 0): its game-thread time is counted (minimap_game_thread).
+void twv_vita_minimap_sent(void);
+// patches/dusklight/0090, game thread: begin returns 0 when map-cache is off; then each value the
+// path depends on (part: runtime/map_key.hpp MapKeyPart), then end, which returns a MapCacheAction.
+// mark: the debug marker to put in the stream for a MapMark ('k', 'u' or 'v') of that pass.
+int twv_vita_map_cache_begin(void);
+void twv_vita_map_cache_add(unsigned part, uint32_t word);
+int twv_vita_map_cache_end(void);
+const char* twv_vita_map_cache_mark(int mark);
+// GX worker: a MapCacheNote.
+void twv_vita_map_cache_note(int what);
 // After every painter (actor_profile.cpp): receipts once in ReceiptFrames painted frames.
 void twv_vita_fast_painter_frame(void);
 }
