@@ -127,8 +127,14 @@ std::string cut(std::string& s,size_t from,size_t& at) {
  s.erase(at,end+7-at);
  return inside;
 }
+// Without its marked sections: the scales (G2) and the uniform buffers of the split (G3).
 std::string strip(std::string s) {
- for(size_t at=0;;){cut(s,0,at);if(at==std::string::npos)return s;}
+ for(const std::string kind:{"G2","G3"})
+  for(size_t at;(at=s.find("/*"+kind+"{*/"))!=std::string::npos;) {
+   const size_t end=s.find("/*}"+kind+"*/",at);assert(end!=std::string::npos);
+   s.erase(at,end+7-at);
+  }
+ return s;
 }
 // What the draw digest makes of a draw whose program has this vertex shader.
 uint64_t digest(const std::string& vertex) {
