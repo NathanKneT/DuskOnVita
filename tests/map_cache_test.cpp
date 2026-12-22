@@ -149,6 +149,7 @@ static void colours() {
     };
     unsigned none = 0, some = 0, all = 0;
     bool current = false;
+    uint32_t oldW = 0, oldH = 0;
     for (unsigned frame = 0; frame < 6000; ++frame) {
         switch (r() % 8) {
         case 0: case 1: case 2: // the cursor moves
@@ -169,7 +170,7 @@ static void colours() {
         }
         // The rows that have to be coloured again: another index, or an index whose colour changed.
         uint32_t needed = h;
-        if (current && oldPx.size() == px.size()) {
+        if (current && oldW == w && oldH == h) {
             needed = 0;
             for (uint32_t y = 0; y < h; ++y) {
                 bool differs = false;
@@ -178,8 +179,10 @@ static void colours() {
                 needed += differs;
             }
         }
-        const uint32_t rows = shown.colour(current && oldPx.size() == px.size(), px.data(), w, h, palette.data(), palette.size() / 4);
+        const uint32_t rows = shown.colour(current, px.data(), w, h, palette.data(), palette.size() / 4);
         oldPx = px;
+        oldW = w;
+        oldH = h;
         oldPalette = palette;
         want.resize(px.size() * 4);
         twv::vgl::map_colours(px.data(), px.size(), palette.data(), palette.size() / 4, want.data());
@@ -193,6 +196,8 @@ static void colours() {
     assert(none > 1000 && some > 1000 && all > 100);
     std::printf("map_cache_test: colours as a full pass; unchanged %u, some rows %u, all rows %u\n", none, some, all);
     // A border line that pulses on four rows: those four, every time.
+    w = 40;
+    h = 30;
     px.assign(size_t(w) * h, 4);
     for (uint32_t y = 7; y < 11; ++y) px[size_t(y) * w + 3 + y] = 0x2D;
     shown.colour(false, px.data(), w, h, palette.data(), palette.size() / 4);
@@ -203,6 +208,16 @@ static void colours() {
         twv::vgl::map_colours(px.data(), px.size(), palette.data(), palette.size() / 4, want.data());
         assert(shown.rgba == want);
     }
+    // As many pixels in another shape: every row is new, and the line is then found on its new rows.
+    const uint32_t w2 = 4, h2 = uint32_t(px.size()) / 4;
+    px.assign(size_t(w2) * h2, 4);
+    px[size_t(h2 - 1) * w2] = 0x2D;
+    assert(shown.colour(true, px.data(), w2, h2, palette.data(), palette.size() / 4) == h2);
+    ++palette[0x2D * 4 + 1];
+    assert(shown.colour(true, px.data(), w2, h2, palette.data(), palette.size() / 4) == 1);
+    want.resize(px.size() * 4);
+    twv::vgl::map_colours(px.data(), px.size(), palette.data(), palette.size() / 4, want.data());
+    assert(shown.rgba == want);
 }
 
 int main() {
