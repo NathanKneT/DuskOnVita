@@ -87,12 +87,12 @@ public:
         const float32x4_t hiX = vdupq_n_f32(high[0]), hiY = vdupq_n_f32(high[1]), hiZ = vdupq_n_f32(high[2]);
         const uint8x8_t weights = vcreate_u8(0x8040201008040201ull);
         const auto away = [&](unsigned at) {
-            uint32x4_t out4 = vcgtq_f32(vld1q_f32(mMin[0] + at), hiX);
-            out4 = vorrq_u32(out4, vcgtq_f32(loX, vld1q_f32(mMax[0] + at)));
-            out4 = vorrq_u32(out4, vcgtq_f32(vld1q_f32(mMin[2] + at), hiZ));
-            out4 = vorrq_u32(out4, vcgtq_f32(loZ, vld1q_f32(mMax[2] + at)));
-            out4 = vorrq_u32(out4, vcgtq_f32(vld1q_f32(mMin[1] + at), hiY));
-            out4 = vorrq_u32(out4, vcgtq_f32(loY, vld1q_f32(mMax[1] + at)));
+            uint32x4_t out4 = above(vld1q_f32(mMin[0] + at), hiX);
+            out4 = vorrq_u32(out4, above(loX, vld1q_f32(mMax[0] + at)));
+            out4 = vorrq_u32(out4, above(vld1q_f32(mMin[2] + at), hiZ));
+            out4 = vorrq_u32(out4, above(loZ, vld1q_f32(mMax[2] + at)));
+            out4 = vorrq_u32(out4, above(vld1q_f32(mMin[1] + at), hiY));
+            out4 = vorrq_u32(out4, above(loY, vld1q_f32(mMax[1] + at)));
             return vbicq_u32(out4, vld1q_u32(mAlways + at));
         };
         for (unsigned at = 0; at < mCount; at += 8) {
@@ -120,6 +120,19 @@ public:
     }
 
 private:
+#if defined(__ARM_NEON) || defined(__ARM_NEON__)
+    static uint32x4_t above(float32x4_t a, float32x4_t b) {
+#ifdef __arm__
+        // vcgtq_f32 is this instruction, but GCC makes four comparisons in ARM registers of it, to be exact
+        // about NaN; "false for a NaN" is what the instruction does too.
+        uint32x4_t result;
+        asm("vcgt.f32 %q0, %q1, %q2" : "=w"(result) : "w"(a), "w"(b));
+        return result;
+#else
+        return vcgtq_f32(a, b);
+#endif
+    }
+#endif
     static bool isBox(const float* min, const float* max) {
         return min && min[0] <= max[0] && min[1] <= max[1] && min[2] <= max[2];
     }

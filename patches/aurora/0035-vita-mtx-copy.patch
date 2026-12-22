@@ -1,0 +1,20 @@
+Vita: C_MTXCopy, about 1,900 calls per game tick, copies its twelve numbers in three loads and three
+stores instead of twelve of each. A copy changes no bits, so there is no switch.
+
+--- a/lib/dolphin/mtx/mtx.c
++++ b/lib/dolphin/mtx/mtx.c
+@@ -34,6 +34,14 @@ void C_MTXCopy(const Mtx src, Mtx dst) {
+   assert(src && "MTXCopy():  NULL MtxPtr 'src' ");
+   assert(dst && "MTXCopy():  NULL MtxPtr 'dst' ");
+   if (src != dst) {
++#if TARGET_VITA && defined(__ARM_NEON)
++    /* Vita (patches/aurora/0035): the same twelve words, four at a time. */
++    const float32x4_t row0 = vld1q_f32(src[0]), row1 = vld1q_f32(src[1]), row2 = vld1q_f32(src[2]);
++    vst1q_f32(dst[0], row0);
++    vst1q_f32(dst[1], row1);
++    vst1q_f32(dst[2], row2);
++    return;
++#endif
+     dst[0][0] = src[0][0];
+     dst[0][1] = src[0][1];
+     dst[0][2] = src[0][2];

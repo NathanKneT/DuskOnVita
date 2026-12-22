@@ -194,6 +194,9 @@ set_property(SOURCE "${DUSK_ROOT}/src/d/d_bg_s.cpp" APPEND PROPERTY
 # patches/dusklight/0093 and 0094 (--vita-fast-hidden-weights, --vita-fast-hidden-lines): runtime/kept_places.hpp.
 set_property(SOURCE "${DUSK_ROOT}/libs/JSystem/src/J3DGraphAnimator/J3DMtxBuffer.cpp"
     "${DUSK_ROOT}/src/m_Do/m_Do_ext.cpp" APPEND PROPERTY INCLUDE_DIRECTORIES "${CMAKE_SOURCE_DIR}/platform/vita")
+# patches/dusklight/0095 (--vita-fast-joints): runtime/fast_joints.hpp.
+set_property(SOURCE "${DUSK_ROOT}/libs/JSystem/src/J3DGraphAnimator/J3DJoint.cpp" APPEND PROPERTY
+    INCLUDE_DIRECTORIES "${CMAKE_SOURCE_DIR}/platform/vita")
 # patches/dusklight/0083 (--vita-fast-gd-blocks): runtime/fast_gd_blocks.hpp; 0088 and
 # patches/aurora/0034 (--vita-fast-shape-mtx): runtime/fast_shape_mtx.hpp.
 set_property(SOURCE "${DUSK_ROOT}/libs/JSystem/src/J3DGraphBase/J3DMatBlock.cpp"

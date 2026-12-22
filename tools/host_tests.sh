@@ -917,36 +917,41 @@ for job in $(jobs -p); do wait "$job"; done
 ${CXX:-g++} -fsanitize=address -no-pie -Wl,--gc-sections -Wl,--unresolved-symbols=ignore-all "$ground"/*.o "$leaves/mtx.o" \
   "$leaves/mtxvec.o" "$leaves/m_Do_mtx.o" "$leaves/JMATrigonometric.o" -o "$out/fast_bg_queries_test"
 "$out/fast_bg_queries_test"
-# What a game tick that nobody sees leaves out (runtime/kept_places.hpp): the skinned models' weighted
-# matrices (patches/dusklight/0093, --vita-fast-hidden-weights) and the ribbons of the ropes and the hair
-# (patches/dusklight/0094, --vita-fast-hidden-lines), in the game's own files with every patch that touches them.
+# The game's models and lines, in its own files with every patch that touches them. What a game tick that
+# nobody sees leaves out (runtime/kept_places.hpp): the skinned models' weighted matrices
+# (patches/dusklight/0093, --vita-fast-hidden-weights; the mixes themselves are 0037, 0053 and 0096), and the
+# ribbons of the ropes and the hair (patches/dusklight/0094, --vita-fast-hidden-lines). Then the joints
+# (patches/dusklight/0095, --vita-fast-joints) and the matrix product and copy (patches/aurora/0022 and 0035).
 hidden="$out/hidden"
 game="$repo/external/dusklight"
-hidden_flags="-O1 -ffp-contract=off -fsanitize=address,undefined -fno-sanitize=alignment,vptr,enum
+hidden_flags="-O1 -ffp-contract=off -fsanitize=address,undefined -fno-sanitize=alignment,vptr,enum -D__ARM_NEON
   -I $game/extern/borealis/include $(python3 "$repo/tools/patched_game_files.py" "$repo" "$hidden" \
   src/m_Do/m_Do_ext.cpp include/m_Do/m_Do_ext.h src/dusk/game_clock.h libs/JSystem/src/J3DGraphAnimator \
-  libs/JSystem/include/JSystem/J3DGraph{Animator,Base})"
-for file in "$repo"/tests/fast_hidden_{weights,lines}_test.cpp "$hidden/src/m_Do/m_Do_ext.cpp" \
-  "$hidden"/libs/JSystem/src/J3DGraphAnimator/J3D{MtxBuffer,Model}.cpp "$game"/src/SSystem/SComponent/c_{xyz,math}.cpp \
-  "$game"/libs/JSystem/src/{J3DGraphBase/J3DTransform,JMath/JMATrigonometric}.cpp; do
+  libs/JSystem/include/JSystem/J3DGraph{Animator,Base} extern/aurora/lib/dolphin/mtx)"
+for file in "$repo"/tests/fast_{hidden_weights,hidden_lines,joints}_test.cpp "$hidden/src/m_Do/m_Do_ext.cpp" \
+  "$hidden"/libs/JSystem/src/J3DGraphAnimator/J3D{MtxBuffer,Model,Joint,JointTree}.cpp \
+  "$hidden"/extern/aurora/lib/dolphin/mtx/{mtx,mtxvec,vec,quat}.c "$game"/src/SSystem/SComponent/c_{xyz,math,m3d}.cpp \
+  "$game"/libs/JSystem/src/{J3DGraphBase/J3DTransform,JMath/JMATrigonometric,JMath/JMath}.cpp; do
+  name=$(basename "$file")
   # shellcheck disable=SC2086 # separate words
-  ${CXX:-g++} -std=gnu++20 -fpermissive -fno-access-control -include dolphin/types.h -include global.h -include tracy/Tracy.hpp \
-    $hidden_flags -c "$file" -o "$hidden/$(basename "$file" .cpp).o" &
-done
-for name in mtx mtxvec vec; do
-  # shellcheck disable=SC2086
-  ${CC:-gcc} -Wno-implicit-function-declaration $hidden_flags -c "$game/extern/aurora/lib/dolphin/mtx/$name.c" -o "$hidden/$name.o" &
+  ${CXX:-g++} -x c++ -std=gnu++20 -fpermissive -fno-access-control -include dolphin/types.h -include global.h \
+    -include tracy/Tracy.hpp $hidden_flags -c "$file" -o "$hidden/${name%.*}.o" &
 done
 for job in $(jobs -p); do wait "$job"; done
 # Those files also name parts of the game that no test calls, hence the unresolved symbols.
 (
   cd "$hidden"
-  link=(-fsanitize=address,undefined -no-pie -Wl,--gc-sections -Wl,--unresolved-symbols=ignore-all mtx.o mtxvec.o vec.o)
-  ${CXX:-g++} fast_hidden_weights_test.o J3D{MtxBuffer,Model,Transform}.o JMATrigonometric.o "${link[@]}" -o "$out/fast_hidden_weights_test"
-  ${CXX:-g++} fast_hidden_lines_test.o m_Do_ext.o c_{xyz,math}.o "${link[@]}" -o "$out/fast_hidden_lines_test"
+  # shellcheck disable=SC2054 # the braces' commas
+  link=(J3DTransform.o JMATrigonometric.o mtx.o mtxvec.o vec.o quat.o c_{xyz,math,m3d}.o
+    -fsanitize=address,undefined -no-pie -Wl,--gc-sections -Wl,--unresolved-symbols=ignore-all)
+  ${CXX:-g++} fast_hidden_weights_test.o J3D{MtxBuffer,Model}.o "${link[@]}" -o "$out/fast_hidden_weights_test"
+  ${CXX:-g++} fast_hidden_lines_test.o m_Do_ext.o "${link[@]}" -o "$out/fast_hidden_lines_test"
+  ${CXX:-g++} fast_joints_test.o m_Do_ext.o J3D{Joint,JointTree}.o JMath.o "${link[@]}" -o "$out/fast_joints_test"
 )
-"$out/fast_hidden_weights_test"
-"$out/fast_hidden_lines_test"
+"$out/fast_hidden_weights_test" &
+"$out/fast_hidden_lines_test" &
+"$out/fast_joints_test" &
+for job in $(jobs -p); do wait "$job"; done
 # The GX functions' commands with one move of the FIFO's write position (patches/aurora/0032): the same
 # calls through Dusklight's sources and through the patched ones print the same bytes.
 for side in original patched; do

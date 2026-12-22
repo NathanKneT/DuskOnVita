@@ -21,7 +21,7 @@
 
 alignas(16) unsigned char sys_storage[sizeof(J3DSys)] asm("j3dSys");
 extern "C" {
-int twv_fast_mtx_mode = 0;
+extern int twv_fast_mtx_mode; // the patched mtx.c's
 unsigned char twv_j3d_probe_mode = 0;
 }
 namespace {
@@ -201,12 +201,15 @@ int main() {
     for (Skeleton& s : skeletons) build(s, 1 + below(MostJoints), 1 + below(MostEnvelopes));
     matrix(j3dSys.mViewMtx);
     unsigned long allLeft = 0, allLate = 0, allVerified = 0;
-    for (const int products : {0, 1, 2}) for (const int kept : {0, 1, 2}) {
-        twv_fast_mtx_mode = products, envelopes = kept;
-        const unsigned seed = 1000u + unsigned(products * 3 + kept);
-        // A village's models, and more than there is room for: the rest is made at once.
-        for (const int crowd : {6, 60}) {
+    // A village's models, and more than there is room for: the rest is made at once.
+    for (const int crowd : {6, 60}) {
+        const unsigned seed = 1000u + unsigned(crowd);
+        twv_fast_mtx_mode = 0, envelopes = 0;
+        const std::uint64_t original = play(seed, 0, 20, crowd); // the game's own loop
+        for (const int products : {0, 1, 2}) for (const int kept : {0, 1, 2}) {
+            twv_fast_mtx_mode = products, envelopes = kept;
             const std::uint64_t off = play(seed, 0, 20, crowd);
+            assert(off == original); // patches/dusklight/0037, 0053 and 0096: the same sums
             assert(!left && !late && !verified);
             const std::uint64_t on = play(seed, 1, 20, crowd);
             assert(on == off && left > 200 && late > 20 && late < left / 2 && !verified);

@@ -18,8 +18,10 @@ Fixed
 - The settings are no longer lost when the console refuses to replace their file.
 
 Other
-- Twelve more savings for the villages are in, all off until they are measured on the console
+- Thirteen more savings for the villages are in, all off until they are measured on the console
   (`docs/PERFORMANCE.md`).
+- The matrix products, the matrix copies and the mixes of the skinned models take fewer steps, with
+  the same results (patches `dusklight/0096`, `aurora/0035`). Not measured on the console yet.
 - The map screens write their texture again only when their picture changed.
 - A texture whose whole picture is replaced is no longer copied first.
 - The log writes what the map passes cost while one is drawn (`gfx_map_pass_window`,

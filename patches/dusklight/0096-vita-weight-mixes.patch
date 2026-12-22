@@ -1,0 +1,126 @@
+Vita: the weighted matrices of the skinned models (villagers, fish, the horse), under the switches of
+patches/dusklight/0037 and 0053 (--vita-fast-mtx, --vita-fast-envelopes). The sums stay in three NEON
+registers from the first mix of a matrix to the last and are stored in their place, instead of being
+added number by number in a copy; a joint's inverse bind matrix is read from the disc's byte order four
+numbers at a time and multiplied in place. Each product is still rounded before it is added, in the same
+order: the same bits, which both verify modes compare with the original loop's.
+
+--- a/libs/JSystem/src/J3DGraphAnimator/J3DMtxBuffer.cpp
++++ b/libs/JSystem/src/J3DGraphAnimator/J3DMtxBuffer.cpp
+@@ -22,6 +22,7 @@ extern "C" void twv_vita_fast_actor_count(int which, int fast, int mismatch);
+ // envelopes are stored as before, then summed again from kept products and compared).
+ #include <vector>
+ #include "dusk/game_clock.h"
++#include "runtime/fast_mtx.h"
+ #include "runtime/kept_places.hpp"
+ extern "C" int twv_vita_fast_actor_mode(int which);
+ namespace {
+@@ -411,66 +412,73 @@ void J3DMtxBuffer::calcWeightEnvelopeMtx() {
+     weights = mJointTree->getWEvlpMixWeight() - 1;
+ 
+ #if TARGET_VITA
+-    // Every envelope summed in a local matrix: stored (compare false) or compared with what the
+-    // original loop stored (compare true).
++    // Every envelope summed in registers: stored (compare false) or compared with what the original loop
++    // stored (compare true). Each product is rounded, then added to the sum, as the original does it
++    // (patches/dusklight/0096; runtime/fast_mtx.h says why the bits are the same).
+     // kept: each joint's product from sTwvJointProducts, computed at its first mix of this call.
+     // which: the switch the comparison counts for (4 mtx, 8 envelopes).
+     auto twvEnvelopes = [&](bool compare, bool kept, int which) {
+-        BE(u16)* mixIndex = mJointTree->getWEvlpMixMtxIndex() - 1;
+-        BE(f32)* mixWeight = mJointTree->getWEvlpMixWeight() - 1;
++        const BE(u16)* mixIndex = mJointTree->getWEvlpMixMtxIndex() - 1;
++        const BE(f32)* mixWeight = mJointTree->getWEvlpMixWeight() - 1;
++        int keptJoints = 0;
+         if (kept) {
+-            const size_t joints = mJointTree->getJointNum();
+-            if (sTwvJointProducts.size() < joints) {
+-                sTwvJointProducts.resize(joints);
+-                sTwvJointStamps.resize(joints, 0);
++            keptJoints = mJointTree->getJointNum();
++            if (sTwvJointProducts.size() < (size_t)keptJoints) {
++                sTwvJointProducts.resize(keptJoints);
++                sTwvJointStamps.resize(keptJoints, 0);
+             }
+             if (++sTwvJointStamp == 0) {
+                 std::fill(sTwvJointStamps.begin(), sTwvJointStamps.end(), 0);
+                 sTwvJointStamp = 1;
+             }
+         }
++        TwvJointProduct* const products = sTwvJointProducts.data();
++        auto* const stamps = sTwvJointStamps.data();
++        const auto stamp = sTwvJointStamp;
++        // The joint's animation matrix times its inverse bind matrix, whose floats are in the disc's byte order.
++        const auto multiply = [&](int joint, Mtx out) {
++            const u8* const from = reinterpret_cast<const u8*>(&mJointTree->getInvJointMtx((u16)joint));
++            const auto row = [from](int i) { return vreinterpretq_f32_u8(vrev32q_u8(vld1q_u8(from + i * 16))); };
++            float32x4_t made[3];
++            twv_mtx_rows_neon(mpAnmMtx[joint], row(0), row(1), row(2), made);
++            vst1q_f32(out[0], made[0]);
++            vst1q_f32(out[1], made[1]);
++            vst1q_f32(out[2], made[2]);
++        };
+         for (int e = 0; e < max; ++e) {
+-            Mtx sum, local, inverse;
++            Mtx local;
+             u8 scale = 1;
+-            sum[0][0] = sum[0][1] = sum[0][2] = sum[0][3] = sum[1][0] = sum[1][1] = sum[1][2] = sum[1][3] =
+-            sum[2][0] = sum[2][1] = sum[2][2] = sum[2][3] = 0.0f;
++            float32x4_t sum0 = vdupq_n_f32(0.0f), sum1 = sum0, sum2 = sum0;
+             const int mixes = mJointTree->getWEvlpMixMtxNum(e);
+             int k = 0;
+             do {
+                 const int joint = *++mixIndex;
+-                const f32 (*product)[4] = local;
+-                if (kept && (size_t)joint < sTwvJointProducts.size()) {
+-                    if (sTwvJointStamps[joint] != sTwvJointStamp) {
+-                        mJointTree->getInvJointMtx((u16)joint).to_host(inverse);
+-                        MTXConcat(mpAnmMtx[joint], inverse, sTwvJointProducts[joint].m);
+-                        sTwvJointStamps[joint] = sTwvJointStamp;
++                f32 (*product)[4] = local;
++                if (joint < keptJoints) {
++                    product = products[joint].m;
++                    if (stamps[joint] != stamp) {
++                        multiply(joint, product);
++                        stamps[joint] = stamp;
+                     }
+-                    product = sTwvJointProducts[joint].m;
+                 } else {
+-                    mJointTree->getInvJointMtx((u16)joint).to_host(inverse);
+-                    MTXConcat(mpAnmMtx[joint], inverse, local);
++                    multiply(joint, local);
+                 }
+-                const f32 w = *++mixWeight;
+-                sum[0][0] += product[0][0] * w;
+-                sum[0][1] += product[0][1] * w;
+-                sum[0][2] += product[0][2] * w;
+-                sum[0][3] += product[0][3] * w;
+-                sum[1][0] += product[1][0] * w;
+-                sum[1][1] += product[1][1] * w;
+-                sum[1][2] += product[1][2] * w;
+-                sum[1][3] += product[1][3] * w;
+-                sum[2][0] += product[2][0] * w;
+-                sum[2][1] += product[2][1] * w;
+-                sum[2][2] += product[2][2] * w;
+-                sum[2][3] += product[2][3] * w;
++                const float32x2_t w = vdup_n_f32(*++mixWeight);
++                sum0 = vmlaq_lane_f32(sum0, vld1q_f32(product[0]), w, 0);
++                sum1 = vmlaq_lane_f32(sum1, vld1q_f32(product[1]), w, 0);
++                sum2 = vmlaq_lane_f32(sum2, vld1q_f32(product[2]), w, 0);
+                 scale &= mpScaleFlagArr[joint];
+             } while (++k < mixes);
++            Mtx checked;
++            f32 (*const sum)[4] = compare ? checked : mpWeightEvlpMtx[e];
++            vst1q_f32(sum[0], sum0);
++            vst1q_f32(sum[1], sum1);
++            vst1q_f32(sum[2], sum2);
+             if (compare) {
+-                const bool differs = std::memcmp(sum, mpWeightEvlpMtx[e], sizeof sum) != 0 ||
++                const bool differs = std::memcmp(checked, mpWeightEvlpMtx[e], sizeof checked) != 0 ||
+                                      scale != mpEvlpScaleFlagArr[e];
+                 twv_vita_fast_actor_count(which, 0, differs ? 1 : 0);
+             } else {
+-                std::memcpy(mpWeightEvlpMtx[e], sum, sizeof sum);
+                 mpEvlpScaleFlagArr[e] = scale;
+             }
+         }

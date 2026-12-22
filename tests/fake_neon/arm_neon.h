@@ -73,3 +73,26 @@ inline uint8x8_t vpadd_u8(uint8x8_t a, uint8x8_t b) {
     return r;
 }
 inline void vst1_lane_u8(std::uint8_t* p, uint8x8_t v, int lane) {*p = v[lane];}
+inline float32x2_t vld1_f32(const float* p) {float32x2_t v; std::memcpy(&v, p, 8); return v;}
+inline float32x2_t vdup_n_f32(float x) {return float32x2_t{x, x};}
+inline float32x2_t vld1_dup_f32(const float* p) {return vdup_n_f32(*p);}
+inline float32x2_t vadd_f32(float32x2_t a, float32x2_t b) {return a + b;}
+inline float32x2_t vneg_f32(float32x2_t v) {return -v;}
+inline float32x2_t vmul_lane_f32(float32x2_t a, float32x2_t b, int lane) {return a * vdup_n_f32(b[lane]);}
+inline float32x2_t vmla_lane_f32(float32x2_t s, float32x2_t a, float32x2_t b, int lane) {
+    const float32x2_t product = a * vdup_n_f32(b[lane]);
+    return s + product;
+}
+inline float32x2_t vext_f32(float32x2_t a, float32x2_t b, int first) {return first ? float32x2_t{a[1], b[0]} : a;}
+inline uint32x2_t vdup_n_u32(std::uint32_t x) {return uint32x2_t{x, x};}
+inline uint32x2_t vcreate_u32(std::uint64_t x) {uint32x2_t v; std::memcpy(&v, &x, 8); return v;}
+inline uint32x4_t vcombine_u32(uint32x2_t low, uint32x2_t high) {return uint32x4_t{low[0], low[1], high[0], high[1]};}
+inline uint32x2_t veor_u32(uint32x2_t a, uint32x2_t b) {return a ^ b;}
+inline uint32x2_t vrev64_u32(uint32x2_t v) {return uint32x2_t{v[1], v[0]};}
+inline uint32x2_t vreinterpret_u32_f32(float32x2_t v) {uint32x2_t r; std::memcpy(&r, &v, 8); return r;}
+inline float32x2_t vreinterpret_f32_u32(uint32x2_t v) {float32x2_t r; std::memcpy(&r, &v, 8); return r;}
+inline float32x4_t vreinterpretq_f32_u32(uint32x4_t v) {float32x4_t r; std::memcpy(&r, &v, 16); return r;}
+inline float32x4_t vreinterpretq_f32_u8(uint8x16_t v) {float32x4_t r; std::memcpy(&r, &v, 16); return r;}
+inline float32x2_t vbsl_f32(uint32x2_t which, float32x2_t a, float32x2_t b) {
+    return vreinterpret_f32_u32((which & vreinterpret_u32_f32(a)) | (~which & vreinterpret_u32_f32(b)));
+}

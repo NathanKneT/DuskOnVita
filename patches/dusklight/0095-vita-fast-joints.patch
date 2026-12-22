@@ -1,0 +1,281 @@
+Vita: --vita-fast-joints=off|on|verify (switch "joints" of platform/vita/runtime/fast_actors.hpp). At
+every calc of a model, J3D makes each joint's matrix from its rotation and its translation, divides it
+by its parent's scale, multiplies it by the parent's matrix and copies the product; the animation adds
+the rotation as a quaternion, for the fade that may begin at the next animation. Of 5.70 million joints
+counted over the game's test places, 5.31 million have a scale of 1. On, for a joint whose scale is 1,
+and whose parent's is where it would be divided by it, the matrix is made and multiplied in registers
+and stored once in each of its two places (runtime/fast_joints.hpp); brothers are visited in a loop and
+share the copy of their parent's matrix unless a callback ran between them; and the quaternion is made
+only when a fade starts from it, or when Midna turns hers. The same operations with the same roundings:
+the same matrices bit for bit. Verify makes each matrix and each quaternion that is used both ways, and
+compares.
+
+--- a/include/m_Do/m_Do_ext.h
++++ b/include/m_Do/m_Do_ext.h
+@@ -442,7 +442,11 @@ public:
+     void onMorfNone() { mMorfNone = true; }
+     inline void setTranslateScale(cXyz& i_scale) { mTranslateScale = i_scale; }
+     J3DTransformInfo* getOldTransInfo() { return mpTransformInfo; }
++#if TARGET_VITA
++    Quaternion* getOldQuaternion(); // m_Do_ext.cpp: makes first the ones calc() left (patches/dusklight/0095)
++#else
+     Quaternion* getOldQuaternion() { return mpQuat; }
++#endif
+     void offTranslate() { mTranslate = true; }
+     void setTranslateScale(const cXyz& scale) { mTranslateScale = scale; }
+ 
+--- a/libs/JSystem/src/J3DGraphAnimator/J3DJoint.cpp
++++ b/libs/JSystem/src/J3DGraphAnimator/J3DJoint.cpp
+@@ -80,6 +80,36 @@ void J3DMtxCalcCalcTransformSoftimage::calcTransform(J3DTransformInfo const& tra
+     }
+ }
+ 
++#if TARGET_VITA
++// Vita (patches/dusklight/0095): --vita-fast-joints=off|on|verify, the switch "joints" of
++// platform/vita/runtime/fast_actors.hpp. The same joint matrices in fewer steps (runtime/fast_joints.hpp).
++#include "JSystem/JMath/JMATrigonometric.h"
++#include "runtime/fast_joints.hpp"
++extern "C" {
++int twv_fast_joints_mode = 0; // 1 on, 2 verify; set by fast_actors.cpp, read by every joint
++void twv_vita_fast_actor_count(int which, int fast, int mismatch);
++}
++static constexpr int TwvFastJoints = 21; // FastJoints
++
++static const f32* twvSinCos(s16 angle) {
++    return &JMath::sincosTable_.table[static_cast<u16>(angle) >> 3].first;
++}
++
++static void twvJointProduct(const J3DTransformInfo& transInfo, Mtx out, Mtx copy) {
++    const S16Vec& angles = transInfo.mRotation;
++    twv::vita::jointProduct(J3DSys::mCurrentMtx, twvSinCos(angles.x), twvSinCos(angles.y), twvSinCos(angles.z),
++                            &transInfo.mTranslate.x, out, copy);
++}
++
++[[gnu::noinline]] static bool twvJointDiffers(const J3DTransformInfo& transInfo, Mtx parent, Mtx product, u8 scaleFlag) {
++    Mtx made;
++    MTXCopy(parent, J3DSys::mCurrentMtx);
++    twvJointProduct(transInfo, made, made);
++    MTXCopy(product, J3DSys::mCurrentMtx);
++    return memcmp(made, product, sizeof made) != 0 || scaleFlag != 1;
++}
++#endif
++
+ void J3DMtxCalcCalcTransformMaya::calcTransform(J3DTransformInfo const& transInfo) {
+     J3DJoint* joint = J3DMtxCalc::getJoint();
+     J3DMtxBuffer* mtxBuf = J3DMtxCalc::getMtxBuffer();
+@@ -88,6 +118,21 @@ void J3DMtxCalcCalcTransformMaya::calcTransform(J3DTransformInfo const& transInf
+ 
+     MtxP anmMtx = mtxBuf->getAnmMtx(jntNo);
+ 
++#if TARGET_VITA
++    const bool twvPlain = twv_fast_joints_mode != 0 && twv::vita::jointScaleIsOne(&transInfo.mScale.x) &&
++                          (joint->getScaleCompensate() != 1 || twv::vita::jointScaleIsOne(&J3DSys::mParentS.x));
++    if (twvPlain && twv_fast_joints_mode == 1) {
++        twvJointProduct(transInfo, J3DSys::mCurrentMtx, anmMtx);
++        mtxBuf->setScaleFlag(jntNo, 1);
++        J3DSys::mParentS = transInfo.mScale;
++        return;
++    }
++    Mtx twvParent;
++    if (twvPlain) {
++        MTXCopy(J3DSys::mCurrentMtx, twvParent);
++    }
++#endif
++
+     J3DGetTranslateRotateMtx(transInfo, anmMtx);
+ 
+     if (transInfo.mScale.x == 1.0f && transInfo.mScale.y == 1.0f && transInfo.mScale.z == 1.0f) {
+@@ -122,6 +167,12 @@ void J3DMtxCalcCalcTransformMaya::calcTransform(J3DTransformInfo const& transInf
+     J3DSys::mParentS.x = transInfo.mScale.x;
+     J3DSys::mParentS.y = transInfo.mScale.y;
+     J3DSys::mParentS.z = transInfo.mScale.z;
++#if TARGET_VITA
++    if (twvPlain) { // verify
++        twv_vita_fast_actor_count(TwvFastJoints, 0,
++                                  twvJointDiffers(transInfo, twvParent, anmMtx, mtxBuf->getScaleFlag(jntNo)));
++    }
++#endif
+ }
+ 
+ void J3DJoint::appendChild(J3DJoint* pChild) {
+@@ -191,7 +242,58 @@ void J3DJoint::entryIn() {
+ 
+ DUSK_GAME_DATA J3DMtxCalc* J3DJoint::mCurrentMtxCalc;
+ 
++#if TARGET_VITA
++// The walk below (recursiveCalc), which every joint of the model goes through: brothers are visited in a loop,
++// and share the copy of their parent's matrix unless a callback, which may change it, runs between them.
++static void twvWalk(J3DJoint* joint) {
++    Mtx parentMtx;
++    Vec current, parent;
++    bool kept = false;
++    do {
++        if (!kept) {
++            twv::vita::jointCopy(J3DSys::mCurrentMtx, parentMtx);
++            current = J3DSys::mCurrentS;
++            parent = J3DSys::mParentS;
++        }
++        J3DMtxCalc* const own = joint->getMtxCalc();
++        J3DMtxCalc* const before = joint->getCurrentMtxCalc();
++        if (own != NULL) {
++            joint->setCurrentMtxCalc(own);
++        }
++        if (J3DMtxCalc* const calc = own != NULL ? own : before) {
++            J3DMtxCalc::setJoint(joint);
++            calc->calc();
++        }
++        const J3DJointCallBack callback = joint->getCallBack();
++        if (callback != NULL) {
++            callback(joint, 0);
++        }
++        if (J3DJoint* const child = joint->getChild()) {
++            twvWalk(child);
++        }
++        twv::vita::jointCopy(parentMtx, J3DSys::mCurrentMtx);
++        J3DSys::mCurrentS = current;
++        J3DSys::mParentS = parent;
++        if (own != NULL && before != NULL) {
++            joint->setCurrentMtxCalc(before);
++        }
++        if (callback != NULL) {
++            callback(joint, 1);
++        }
++        kept = callback == NULL;
++        joint = joint->getYounger();
++    } while (joint != NULL);
++}
++#endif
++
+ void J3DJoint::recursiveCalc() {
++#if TARGET_VITA
++    if (twv_fast_joints_mode == 1) { // called for a model's root only
++        twvWalk(this);
++        twv_vita_fast_actor_count(TwvFastJoints, 1, -1);
++        return;
++    }
++#endif
+     J3DMtxCalc* prevMtxCalc = NULL;
+     Mtx prevCurrentMtx;
+     MTXCopy(J3DSys::mCurrentMtx, prevCurrentMtx);
+--- a/src/m_Do/m_Do_ext.cpp
++++ b/src/m_Do/m_Do_ext.cpp
+@@ -1413,6 +1413,59 @@ int mDoExt_McaMorf::create(J3DModelData* modelData, mDoExt_McaMorfCallBack1_c* c
+     return 0;
+ }
+ 
++#if TARGET_VITA
++// Vita (patches/dusklight/0095, --vita-fast-joints): a joint's rotation is kept as a quaternion too, for the
++// fade that may begin at the next animation, and nothing else reads it. While no fade runs it is not made:
++// the two bytes J3DTransformInfo leaves free after its rotation say so, and the fade's first step, or Midna,
++// who turns hers, makes it from the rotation. Verify makes both, and compares.
++extern "C" {
++extern int twv_fast_joints_mode; // J3DJoint.cpp
++void twv_vita_fast_actor_count(int which, int fast, int mismatch);
++}
++namespace {
++constexpr int TwvFastJoints = 21; // platform/vita/runtime/fast_actors.hpp FastJoints
++constexpr u16 TwvQuatLeft = 1;
++static_assert(offsetof(J3DTransformInfo, mRotation) == 0xC && offsetof(J3DTransformInfo, mTranslate) == 0x14 &&
++              sizeof(S16Vec) == 6);
++u16& twvQuatState(J3DTransformInfo* info) {
++    return *reinterpret_cast<u16*>(reinterpret_cast<u8*>(info) + 0x12);
++}
++
++// True: left for later.
++bool twvLeaveQuat(J3DTransformInfo* info) {
++    if (twv_fast_joints_mode == 0) {
++        return false;
++    }
++    twvQuatState(info) = TwvQuatLeft;
++    return twv_fast_joints_mode == 1;
++}
++
++void twvMakeQuat(J3DTransformInfo* info, Quaternion* quat) {
++    if (twv_fast_joints_mode == 0 || twvQuatState(info) != TwvQuatLeft) {
++        return;
++    }
++    twvQuatState(info) = 0;
++    Quaternion made;
++    JMAEulerToQuat(info->mRotation.x, info->mRotation.y, info->mRotation.z, &made);
++    if (twv_fast_joints_mode == 2) {
++        twv_vita_fast_actor_count(TwvFastJoints, 0, memcmp(&made, quat, sizeof made) != 0);
++        return;
++    }
++    *quat = made;
++    twv_vita_fast_actor_count(TwvFastJoints, 2, -1);
++}
++}  // namespace
++
++Quaternion* mDoExt_McaMorfSO::getOldQuaternion() {
++    if (mpTransformInfo != NULL && mpQuat != NULL && mpModel != NULL) {
++        for (int i = mpModel->getModelData()->getJointNum() - 1; i >= 0; i--) {
++            twvMakeQuat(&mpTransformInfo[i], &mpQuat[i]);
++        }
++    }
++    return mpQuat;
++}
++#endif
++
+ void mDoExt_McaMorf::calc() {
+     if (mpModel == NULL) {
+         return;
+@@ -1444,6 +1497,9 @@ void mDoExt_McaMorf::calc() {
+             mpCallback1->execute(jntNo, var_r29);
+         }
+ 
++#if TARGET_VITA
++        if (!twvLeaveQuat(var_r29))
++#endif
+         JMAEulerToQuat(var_r29->mRotation.x, var_r29->mRotation.y, var_r29->mRotation.z, var_r27);
+         J3DMtxCalcCalcTransformMaya::calcTransform(*var_r29);
+     } else if (mCurMorf >= 1.0f || mpTransformInfo == NULL || mpQuat == NULL) {
+@@ -1451,6 +1507,9 @@ void mDoExt_McaMorf::calc() {
+         if (mpCallback1 != NULL) {
+             mpCallback1->execute(jntNo, var_r29);
+         }
++#if TARGET_VITA
++        if (!twvLeaveQuat(var_r29))
++#endif
+         JMAEulerToQuat(var_r29->mRotation.x, var_r29->mRotation.y, var_r29->mRotation.z, var_r27);
+         J3DMtxCalcCalcTransformMaya::calcTransform(*var_r29);
+     } else {
+@@ -1462,6 +1521,9 @@ void mDoExt_McaMorf::calc() {
+         }
+         f32 var_f30 = 1.0f - var_f31;
+ 
++#if TARGET_VITA
++        twvMakeQuat(var_r29, var_r27);
++#endif
+         Quaternion sp8;
+         getTransform(jntNo, &sp28);
+ 
+@@ -1717,6 +1779,9 @@ void mDoExt_McaMorfSO::calc() {
+                 mpCallback1->execute(jnt_no, trans_p);
+             }
+ 
++#if TARGET_VITA
++            if (!twvLeaveQuat(trans_p))
++#endif
+             JMAEulerToQuat(trans_p->mRotation.x, trans_p->mRotation.y, trans_p->mRotation.z,
+                            quat_p);
+             J3DMtxCalcCalcTransformMaya::calcTransform(*trans_p);
+@@ -1727,6 +1792,9 @@ void mDoExt_McaMorfSO::calc() {
+                 mpCallback1->execute(jnt_no, trans_p);
+             }
+ 
++#if TARGET_VITA
++            if (!twvLeaveQuat(trans_p))
++#endif
+             JMAEulerToQuat(trans_p->mRotation.x, trans_p->mRotation.y, trans_p->mRotation.z,
+                            quat_p);
+             J3DMtxCalcCalcTransformMaya::calcTransform(*trans_p);
+@@ -1739,6 +1807,9 @@ void mDoExt_McaMorfSO::calc() {
+             }
+             f32 inv_lerp_factor = 1.0f - lerp_factor;
+ 
++#if TARGET_VITA
++            twvMakeQuat(trans_p, quat_p);
++#endif
+             J3DTransformInfo trans2;
+             getTransform(jnt_no, &trans2);
+ 

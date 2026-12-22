@@ -118,7 +118,8 @@ constexpr int FastActorPlay[twv::vita::FastActorSwitchCount] = {
     twv::vita::FastActorOn,  // search
     twv::vita::FastActorOn,  // bg-list
     twv::vita::FastActorOn,  // flow-bind
-    twv::vita::FastActorOn,  // mtx (aurora 0022, dusklight 0037): console m1 verify 10.6 M products, 0 differences
+    twv::vita::FastActorOn,  // mtx (aurora 0022, dusklight 0037): console m1 verify 10.6 M products, 0 differences; the
+                             // same operations in other registers since (runtime/fast_mtx.h)
     // Round 2 and the envelope products, on since the console session of 10 Nov
     // (docs/benchmarks.csv): execute per tick 16.9 -> 14.7 ms in Ordon centre, 11.4 -> 9.5 ms in Kakariko, with
     // the four on together. Vita3K verify in the six places: no difference in any of them.
@@ -138,7 +139,7 @@ constexpr int FastActorPlay[twv::vita::FastActorSwitchCount] = {
     // Kakariko; Ordon 14.0 -> 14.6 FPS standing and 16.0 -> 17.2 walking, Kakariko 17.8 -> 19.1 and
     // 19.2 -> 20.5. Verify compared 430,220 lists in the two places, no difference.
     twv::vita::FastActorOn,  // gd-write
-    twv::vita::FastActorOff, // gd-blocks: off until a console session, as the next eight
+    twv::vita::FastActorOff, // gd-blocks: off until a console session, as the next nine
     twv::vita::FastActorOff, // hidden-diff
     twv::vita::FastActorOff, // leaves-update
     twv::vita::FastActorOff, // anim-keys
@@ -147,6 +148,7 @@ constexpr int FastActorPlay[twv::vita::FastActorSwitchCount] = {
     twv::vita::FastActorOff, // bg-prisms
     twv::vita::FastActorOff, // hidden-weights
     twv::vita::FastActorOff, // hidden-lines
+    twv::vita::FastActorOff, // joints
 };
 // GXM additions the play profile turns on unless the command line chooses (console, 10 Nov):
 // the pipeline memo (with gen-mode and pipeline-info the worker's pipeline step fell from 10.7 to

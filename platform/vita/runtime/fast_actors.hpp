@@ -72,12 +72,17 @@ constexpr const char* FastActorModeNames[] = {"off", "on", "verify"};
 //  hidden-lines (dusklight 0094, runtime/kept_places.hpp): in such a tick the points of the ropes and the
 //    hair are copied instead of turned into ribbons facing the camera, and the ribbons are made from the
 //    copy if they are painted. Verify makes them in every tick, and again from the copy, and compares.
+//  joints (dusklight 0095, runtime/fast_joints.hpp): at every calc, a joint's matrix is made and multiplied
+//    by its parent's in registers and stored once in each of its two places, without dividing by a parent's
+//    scale of 1; and the quaternion of its rotation is made only when a fade between two animations starts
+//    from it. Verify makes each matrix both ways, and each quaternion that is used, and compares.
 enum FastActorSwitch : int { FastObstacle = 0, FastSearch = 1, FastBgList = 2, FastFlowBind = 3,
                              FastMtx = 4, FastSearchIndex = 5, FastHair = 6, FastRnd = 7, FastEnvelopes = 8,
                              FastPad = 9, FastPadEvents = 10, FastGdWrite = 11,
                              FastGdBlocks = 12, FastHiddenDiff = 13, FastLeavesUpdate = 14,
                              FastAnimKeys = 15, FastHiddenShadow = 16, FastBgBoxes = 17,
                              FastBgPrisms = 18, FastHiddenWeights = 19, FastHiddenLines = 20,
+                             FastJoints = 21,
                              FastActorSwitchCount };
 constexpr const char* FastActorSwitchNames[FastActorSwitchCount] = {"obstacle", "search", "bg-list",
                                                                     "flow-bind", "mtx", "search-index",
@@ -86,7 +91,7 @@ constexpr const char* FastActorSwitchNames[FastActorSwitchCount] = {"obstacle", 
                                                                     "hidden-diff", "leaves-update",
                                                                     "anim-keys", "hidden-shadow", "bg-boxes",
                                                                     "bg-prisms", "hidden-weights",
-                                                                    "hidden-lines"};
+                                                                    "hidden-lines", "joints"};
 
 // "--vita-fast-<name>=off|on|verify" for a known name: 1 (choices[name] set), -1 for another value
 // or a second time, 0 for any other token.
