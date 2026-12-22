@@ -76,7 +76,7 @@ void call() {
   float m[16];
   for (float& f : m) f = real();
   const auto stage = GXTevStageID(below(16));
-  switch (below(59)) {
+  switch (below(60)) {
   case 0: GXSetTevColorIn(stage, GXTevColorArg(below(16)), GXTevColorArg(below(16)), GXTevColorArg(below(16)), GXTevColorArg(below(16))); break;
   case 1: GXSetTevAlphaIn(stage, GXTevAlphaArg(below(8)), GXTevAlphaArg(below(8)), GXTevAlphaArg(below(8)), GXTevAlphaArg(below(8))); break;
   case 2: GXSetTevColorOp(stage, GXTevOp(below(2)), GXTevBias(below(3)), GXTevScale(below(4)), below(2), GXTevRegID(below(4))); break;
@@ -159,6 +159,15 @@ void call() {
   case 56: GXColor4f32(unit(), unit(), unit(), unit()); break;
   case 57: GXTexCoord2u16(u16(bits()), u16(bits())); break;
   case 58: GXTexCoord2s8(s8(bits()), s8(bits())); break;
+  case 59: { // patches/aurora/0040
+    GXLightObj light;
+    GXInitLightColor(&light, color());
+    GXInitLightPos(&light, real(), real(), real());
+    GXInitLightDir(&light, real(), real(), real());
+    GXInitLightAttn(&light, real(), real(), real(), real(), real(), real());
+    GXLoadLightObjImm(&light, GXLightID(1u << below(8)));
+    break;
+  }
   }
 }
 void out(const void* data, std::size_t n) {

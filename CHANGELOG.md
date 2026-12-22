@@ -58,8 +58,9 @@ Fixed
 Other
 - Eighteen more savings for the villages, Castle Town and busy fights are in, all off until they are measured
   on the console (`docs/PERFORMANCE.md`).
-- The matrix products, the matrix copies and the mixes of the skinned models take fewer steps, with
-  the same results (patches `dusklight/0096`, `aurora/0035`). Not measured on the console yet.
+- The matrix products, the matrix copies, the mixes of the skinned models and the lights' commands take fewer
+  steps, with the same results (patches `dusklight/0096`, `aurora/0035`, `aurora/0039`, `aurora/0040`). Not
+  measured on the console yet.
 - The map screens write their texture again only when their picture changed.
 - A texture whose whole picture is replaced is no longer copied first.
 - The log writes what the map passes cost while one is drawn (`gfx_map_pass_window`,

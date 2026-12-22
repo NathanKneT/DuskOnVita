@@ -1,0 +1,76 @@
+Vita: a light, and a texture's registers, are written into the FIFO in one go (write_values, 0032).
+
+GXLoadLightObjImm wrote its 69 bytes as 18 values, each with its check and its move of the write position, after a
+log2 in double precision for the light's number. The game loads its eight lights again for each group of objects:
+about 190 lights per frame in the heavy places. GXLoadTexObj does the same with its six registers, 400 times.
+Same bytes.
+
+--- a/lib/dolphin/gx/GXLighting.cpp
++++ b/lib/dolphin/gx/GXLighting.cpp
+@@ -1,3 +1,4 @@
++#include <bit>
+ #include "gx.hpp"
+ #include "__gx.h"
+ 
+@@ -131,7 +132,7 @@
+ }
+ 
+ void GXLoadLightObjImm(GXLightObj* light_, GXLightID id) {
+-  u32 idx = std::log2<u32>(id);
++  u32 idx = std::bit_width(static_cast<u32>(id) | 1u) - 1;
+   auto* light = reinterpret_cast<const GXLightObj_*>(light_);
+ 
+   // XF bulk write: 16 values at light base address
+@@ -143,30 +144,10 @@
+   u32 colorPacked = (static_cast<u32>(light->color.r) << 24) | (static_cast<u32>(light->color.g) << 16) |
+                     (static_cast<u32>(light->color.b) << 8) | static_cast<u32>(light->color.a);
+ 
+-  GX_WRITE_U8(0x10);
+-  GX_WRITE_U32(reg);
+-  // Padding (3 u32s)
+-  GX_WRITE_U32(0);
+-  GX_WRITE_U32(0);
+-  GX_WRITE_U32(0);
+-  // Color
+-  GX_WRITE_U32(colorPacked);
+-  // Cosine attenuation (a0, a1, a2)
+-  GX_WRITE_F32(light->a0);
+-  GX_WRITE_F32(light->a1);
+-  GX_WRITE_F32(light->a2);
+-  // Distance attenuation (k0, k1, k2)
+-  GX_WRITE_F32(light->k0);
+-  GX_WRITE_F32(light->k1);
+-  GX_WRITE_F32(light->k2);
+-  // Position (px, py, pz)
+-  GX_WRITE_F32(light->px);
+-  GX_WRITE_F32(light->py);
+-  GX_WRITE_F32(light->pz);
+-  // Direction (nx, ny, nz)
+-  GX_WRITE_F32(light->nx);
+-  GX_WRITE_F32(light->ny);
+-  GX_WRITE_F32(light->nz);
++  // 3 words of padding, the colour, the cosine attenuation, the distance attenuation, the position, the direction
++  aurora::gx::fifo::write_values(u8{0x10}, reg, u32{0}, u32{0}, u32{0}, colorPacked, light->a0, light->a1, light->a2,
++                                 light->k0, light->k1, light->k2, light->px, light->py, light->pz, light->nx, light->ny,
++                                 light->nz);
+ }
+ 
+ void GXSetChanAmbColor(GXChannelID id, GXColor color) {
+--- a/lib/dolphin/gx/GXTexture.cpp
++++ b/lib/dolphin/gx/GXTexture.cpp
+@@ -210,12 +210,9 @@
+   SET_REG_FIELD(0, image2, 8, 24, GXTexImage2Ids[id]);
+   SET_REG_FIELD(0, obj->image3, 8, 24, GXTexImage3Ids[id]);
+ 
+-  GX_WRITE_RAS_REG(obj->mode0);
+-  GX_WRITE_RAS_REG(obj->mode1);
+-  GX_WRITE_RAS_REG(obj->image0);
+-  GX_WRITE_RAS_REG(image1);
+-  GX_WRITE_RAS_REG(image2);
+-  GX_WRITE_RAS_REG(obj->image3);
++  constexpr u8 bp = 0x61;
++  aurora::gx::fifo::write_values(bp, u32{obj->mode0}, bp, u32{obj->mode1}, bp, u32{obj->image0}, bp, image1, bp, image2,
++                                 bp, u32{obj->image3});
+ 
+   if ((obj->flags & 2) == 0) {
+     u32 tlut = 0;

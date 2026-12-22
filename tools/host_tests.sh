@@ -1104,7 +1104,7 @@ finish_jobs
 ${CXX:-g++} -fsanitize=address,undefined -no-pie -Wl,--gc-sections -Wl,--unresolved-symbols=ignore-all "$sound"/*.o \
   -o "$out/fast_sound_mix_test"
 "$out/fast_sound_mix_test"
-# The GX functions' commands with one move of the FIFO's write position (patches/aurora/0032): the same
+# The GX functions' commands with one move of the FIFO's write position (patches/aurora/0032, 0040): the same
 # calls through Dusklight's sources and through the patched ones print the same bytes.
 for side in original patched; do
   gx="$out/gx-$side/lib"
