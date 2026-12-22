@@ -851,38 +851,11 @@ done
 # --vita-fast-leaves): the grass actor's own file with every patch that touches it, the game and the GX
 # functions around it replaced.
 leaves="$out/leaves_update"
-mkdir -p "$leaves"
-for file in src/d/actor/d_grass.inc src/d/actor/d_flower.inc src/dusk/game_clock.h include/d/d_menu_window.h \
-  src/d/d_drawlist.cpp \
-  libs/JSystem/include/JSystem/J3DGraphBase/J3DPacket.h src/m_Do/m_Do_mtx.cpp include/m_Do/m_Do_mtx.h \
-  extern/aurora/include/dolphin/gx/GXVert.h extern/aurora/include/dolphin/gx/GXTransform.h \
-  extern/aurora/lib/dolphin/mtx/mtx.c; do
-  mkdir -p "$leaves/$(dirname "$file")"
-  cp "$repo/external/dusklight/$file" "$leaves/$file"
-done
-(
-  cd "$leaves"
-  export GIT_CEILING_DIRECTORIES="$out"
-  for patch in "$repo"/patches/dusklight/*.patch; do
-    for file in $({ find src include libs -type f; echo include/d/d_vita_shadow_fast.h; } | sort -u); do
-      git apply --include="$file" "$patch"
-    done
-  done
-  cd extern/aurora
-  for patch in "$repo"/patches/aurora/*.patch; do
-    for file in $(find include lib -type f); do git apply --include="$file" "$patch"; done
-  done
-)
 game="$repo/external/dusklight"
-leaves_flags="-O2 -g -w -fsigned-char -fno-strict-aliasing -ffunction-sections -fdata-sections -DAURORA
-  -DAURORA_ENABLE_GX -DAVOID_UB=1 -DDUSK_BUILDING_GAME=1 -DDUSK_HAS_FUNCHOOK=0 -DDUSK_HAS_PREPATCH=0 -DMTX_USE_PS=1
-  -DPARTIAL_DEBUG=1 -DTARGET_PC=1 -DTARGET_VITA=1 -DVERSION=0 -DWIDESCREEN_SUPPORT=1 -DDEBUG_DEFINED=0
-  -DNDEBUG_DEFINED=1 -I $repo/platform/vita -I $repo/tests/fake_neon -I $repo/tests/fake_aurora"
-for tree in "$leaves" "$game"; do
-  leaves_flags="$leaves_flags -I $tree/include -I $tree/libs/JSystem/include -I $tree/extern/aurora/include/dolphin
-    -I $tree/extern/aurora/include -I $tree/src"
-done
-leaves_flags="$leaves_flags -I $game/assets/GZ2E01 -I $game/sdk/include -I $game/extern -I $game/libs/freeverb/include -I $game/libs"
+leaves_flags="-O2 $(python3 "$repo/tools/patched_game_files.py" "$repo" "$leaves" \
+  src/d/actor/d_{grass,flower}.inc src/dusk/game_clock.h include/d/d_{menu_window,vita_shadow_fast}.h src/d/d_drawlist.cpp \
+  libs/JSystem/include/JSystem/J3DGraphBase/J3DPacket.h src/m_Do/m_Do_mtx.cpp include/m_Do/m_Do_mtx.h \
+  extern/aurora/include/dolphin/gx/GX{Vert,Transform}.h extern/aurora/lib/dolphin/mtx/mtx.c)"
 for file in "$repo/tests/fast_leaves_update_test.cpp" "$leaves/src/m_Do/m_Do_mtx.cpp" \
   "$game/libs/JSystem/src/JMath/JMATrigonometric.cpp"; do
   # shellcheck disable=SC2086 # separate words
@@ -926,28 +899,13 @@ done
 # The game's terrain queries with both switches (patches/dusklight/0091 and 0092, --vita-fast-bg-boxes and
 # --vita-fast-bg-prisms): its own collision files with every patch that touches them, on a made-up place.
 ground="$out/ground"
-mkdir -p "$ground/fake/dusk"
-printf '%s\n' '#pragma once' 'struct NoLog {template <class... A> void warn(A&&...) const {}};' \
-  'inline constexpr NoLog DuskLog;' '#define STUB_LOG()' '#define STUB_RET(...) return __VA_ARGS__;' > "$ground/fake/dusk/logging.h"
-for file in src/d/d_bg_{s,s_acch,w,w_base,w_kcol}.cpp include/d/d_bg_{s,s_acch,w,w_base,w_kcol}.h; do
-  mkdir -p "$ground/$(dirname "$file")"
-  cp "$game/$file" "$ground/$file"
-done
-(
-  cd "$ground"
-  export GIT_CEILING_DIRECTORIES="$out"
-  for patch in "$repo"/patches/dusklight/*.patch; do
-    for file in $({ find src include -type f; echo include/d/d_vita_shadow_fast.h; } | sort -u); do
-      git apply --include="$file" "$patch"
-    done
-  done
-)
+ground_flags="-O2 -fsanitize=address -I $game/extern/borealis/include $(python3 "$repo/tools/patched_game_files.py" "$repo" "$ground" \
+  src/d/d_bg_{s,s_acch,w,w_base,w_kcol}.cpp include/d/d_bg_{s,s_acch,w,w_base,w_kcol}.h include/d/d_vita_shadow_fast.h)"
 for file in d_bg_{w,w_base,s_acch,s_chk,s_gnd_chk,s_lin_chk,s_roof_chk,s_spl_grp_chk,s_sph_chk,s_wtr_chk,s_poly_pass_chk} \
   d_bg_{s_grp_pass_chk,pc,plc}; do printf '#include "d/%s.cpp"\n' "$file"; done > "$ground/queries.cpp"
 echo '#include "helpers/offset_ptr.cpp"' >> "$ground/queries.cpp"
 for file in c_bg_{s_chk,s_gnd_chk,s_lin_chk,s_poly_info,w} c_m3d c_m3d_g_{aab,cir,cyl,lin,pla,sph,tri,vtx} c_m2d c_math c_xyz c_sxyz \
   c_angle c_lib; do printf '#include "SSystem/SComponent/%s.cpp"\n' "$file"; done > "$ground/geometry.cpp"
-ground_flags="-I $ground/fake -I $ground/include -I $ground/src $leaves_flags -I $game/extern/borealis/include -fsanitize=address"
 for file in "$repo/tests/fast_bg_queries_test.cpp" "$ground/queries.cpp" "$ground/geometry.cpp"; do
   # shellcheck disable=SC2086 # separate words
   ${CXX:-g++} -std=gnu++20 -fpermissive -include dolphin/types.h -include global.h -include tracy/Tracy.hpp \
@@ -959,6 +917,36 @@ for job in $(jobs -p); do wait "$job"; done
 ${CXX:-g++} -fsanitize=address -no-pie -Wl,--gc-sections -Wl,--unresolved-symbols=ignore-all "$ground"/*.o "$leaves/mtx.o" \
   "$leaves/mtxvec.o" "$leaves/m_Do_mtx.o" "$leaves/JMATrigonometric.o" -o "$out/fast_bg_queries_test"
 "$out/fast_bg_queries_test"
+# What a game tick that nobody sees leaves out (runtime/kept_places.hpp): the skinned models' weighted
+# matrices (patches/dusklight/0093, --vita-fast-hidden-weights) and the ribbons of the ropes and the hair
+# (patches/dusklight/0094, --vita-fast-hidden-lines), in the game's own files with every patch that touches them.
+hidden="$out/hidden"
+game="$repo/external/dusklight"
+hidden_flags="-O1 -ffp-contract=off -fsanitize=address,undefined -fno-sanitize=alignment,vptr,enum
+  -I $game/extern/borealis/include $(python3 "$repo/tools/patched_game_files.py" "$repo" "$hidden" \
+  src/m_Do/m_Do_ext.cpp include/m_Do/m_Do_ext.h src/dusk/game_clock.h libs/JSystem/src/J3DGraphAnimator \
+  libs/JSystem/include/JSystem/J3DGraph{Animator,Base})"
+for file in "$repo"/tests/fast_hidden_{weights,lines}_test.cpp "$hidden/src/m_Do/m_Do_ext.cpp" \
+  "$hidden"/libs/JSystem/src/J3DGraphAnimator/J3D{MtxBuffer,Model}.cpp "$game"/src/SSystem/SComponent/c_{xyz,math}.cpp \
+  "$game"/libs/JSystem/src/{J3DGraphBase/J3DTransform,JMath/JMATrigonometric}.cpp; do
+  # shellcheck disable=SC2086 # separate words
+  ${CXX:-g++} -std=gnu++20 -fpermissive -fno-access-control -include dolphin/types.h -include global.h -include tracy/Tracy.hpp \
+    $hidden_flags -c "$file" -o "$hidden/$(basename "$file" .cpp).o" &
+done
+for name in mtx mtxvec vec; do
+  # shellcheck disable=SC2086
+  ${CC:-gcc} -Wno-implicit-function-declaration $hidden_flags -c "$game/extern/aurora/lib/dolphin/mtx/$name.c" -o "$hidden/$name.o" &
+done
+for job in $(jobs -p); do wait "$job"; done
+# Those files also name parts of the game that no test calls, hence the unresolved symbols.
+(
+  cd "$hidden"
+  link=(-fsanitize=address,undefined -no-pie -Wl,--gc-sections -Wl,--unresolved-symbols=ignore-all mtx.o mtxvec.o vec.o)
+  ${CXX:-g++} fast_hidden_weights_test.o J3D{MtxBuffer,Model,Transform}.o JMATrigonometric.o "${link[@]}" -o "$out/fast_hidden_weights_test"
+  ${CXX:-g++} fast_hidden_lines_test.o m_Do_ext.o c_{xyz,math}.o "${link[@]}" -o "$out/fast_hidden_lines_test"
+)
+"$out/fast_hidden_weights_test"
+"$out/fast_hidden_lines_test"
 # The GX functions' commands with one move of the FIFO's write position (patches/aurora/0032): the same
 # calls through Dusklight's sources and through the patched ones print the same bytes.
 for side in original patched; do
@@ -1029,31 +1017,16 @@ ${CXX:-g++} -g -no-pie -fsanitize=address,undefined -Wl,--unresolved-symbols=ign
 # A group's matrices as one command (patches/dusklight/0088, patches/aurora/0034, --vita-fast-shape-mtx):
 # the block's own arithmetic against Aurora's mtx.c, scalar and NEON, then J3D's matrix loading itself,
 # through the patched GX functions built above.
-mtx="$out/shape-mtx"; mkdir -p "$mtx/libs/JSystem/src" "$mtx/libs/JSystem/include/JSystem"
-cp -r "$repo/external/dusklight/libs/JSystem/src/J3DGraphBase" "$mtx/libs/JSystem/src/"
-cp -r "$repo/external/dusklight/libs/JSystem/include/JSystem/"{J3DGraphBase,J3DGraphAnimator} "$mtx/libs/JSystem/include/JSystem/"
-cp -r "$repo/external/dusklight/extern/aurora/include" "$mtx/"
-python3 - "$repo/patches" "$mtx" <<'PY'
-import re, subprocess, sys
-from pathlib import Path
-base = Path(sys.argv[2])
-for patch in sorted(Path(sys.argv[1]).glob('*/*.patch')):
-    parts = re.split(r'(?m)^(?=--- (?:a/|/dev/null))', patch.read_text())
-    names = 'libs/JSystem/' if patch.parent.name == 'dusklight' else 'include/' if patch.parent.name == 'aurora' else '-'
-    keep = ''.join(p for p in parts if (m := re.match(r'--- \S+\n\+\+\+ b/(\S+)', p)) and
-                   m.group(1).startswith(names) and (base/m.group(1)).exists())
-    if keep: subprocess.run(['patch', '-s', '-p1', '-d', str(base)], input=keep, text=True, check=True)
-# Of the log's header, the FIFO's matrix writers' file uses one macro.
-source = base/'libs/JSystem/src/J3DGraphBase/J3DGD.cpp'
-source.write_text(source.read_text().replace('#include "dusk/logging.h"', '#define STUB_RET(...) return __VA_ARGS__'))
-PY
+mtx="$out/shape-mtx"
+python3 "$repo/tools/patched_game_files.py" "$repo" "$mtx" libs/JSystem/src/J3DGraphBase \
+  libs/JSystem/include/JSystem/J3DGraph{Base,Animator} extern/aurora/include > /dev/null
 for name in mtx vec; do
   ${CC:-gcc} -O2 -g -w -ffp-contract=off -I "$repo/external/dusklight/extern/aurora/include" \
     -c "$repo/external/dusklight/extern/aurora/lib/dolphin/mtx/$name.c" -o "$mtx/$name.o" &
 done
 j3d=(-std=c++20 -O1 -g -w -DNDEBUG -DTARGET_PC=1 -DTARGET_VITA=1 -DTWV_VITA_MATRIX_BLOCKS=1 -ffp-contract=off
   -fno-strict-aliasing -fpermissive -fsanitize=address,undefined -fno-sanitize=alignment,vptr
-  -I "$mtx/libs/JSystem/include" -I "$mtx/include" -I "$mtx/include/dolphin"
+  -I "$repo/tests/fake_game" -I "$mtx/libs/JSystem/include" -I "$mtx/extern/aurora/include" -I "$mtx/extern/aurora/include/dolphin"
   -I "$repo/external/dusklight/include" -I "$repo/external/dusklight/src"
   -I "$repo/external/dusklight/libs/JSystem/include" -I "$repo/external/dusklight/libs" -I "$repo/platform/vita")
 for name in "$mtx/libs/JSystem/src/J3DGraphBase/"{J3DShapeMtx,J3DGD,J3DTransform} \

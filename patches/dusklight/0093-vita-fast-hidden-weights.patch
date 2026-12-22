@@ -1,0 +1,227 @@
+Vita: --vita-fast-hidden-weights=off|on|verify (switch "hidden-weights" of platform/vita/runtime/
+fast_actors.hpp). A skinned model (the villagers, the fish, the horse) mixes its joints' matrices into
+one matrix per group of weights, and only the painter reads them, with a few effects that ask for one.
+With fixed game ticks a slow frame runs two ticks and paints the second one's models: the first one's
+mixes are work nobody sees (1.2 ms per tick in Ordon village, console, 15 Dec 2026). On, that tick
+copies the joints' matrices instead, which are what the mixes are made of; whoever asks for a mix gets
+it made from the copy, and the next calc drops the copy. The copies live in 256 numbered places
+(runtime/kept_places.hpp); a model that finds none free mixes as before. Verify mixes in every tick, and
+mixes again from the copy when it is dropped or asked for, and compares the matrices and their flags.
+The loops that hand the matrices to the frame interpolation, which the Vita build leaves off, are not
+entered when it is off.
+
+--- a/libs/JSystem/include/JSystem/J3DGraphAnimator/J3DMtxBuffer.h
++++ b/libs/JSystem/include/JSystem/J3DGraphAnimator/J3DMtxBuffer.h
+@@ -28,14 +28,34 @@ public:
+ 
+     MtxP getAnmMtx(int idx) { return mpAnmMtx[idx]; }
+     void setAnmMtx(int i, Mtx m) { MTXCopy(m, (MtxP)mpAnmMtx[i]); }
++#if TARGET_VITA
++    // Vita (patches/dusklight/0093, --vita-fast-hidden-weights): the weighted matrices are read by the
++    // painter only. A tick that another tick follows before the paint keeps a copy of the joints they
++    // are made from instead of making them, and the next calc drops the copy; a reader who comes before
++    // passes here, and they are made from the copy. The upper half of mMtxNum, which nothing reads once
++    // the arrays are allocated, is the copy's number (0: none).
++    bool twvLeaveWeights();
++    void twvDropWeights(bool needed);
++    void twvNeedWeights() const {
++        if ((mMtxNum >> 16) != 0) {
++            const_cast<J3DMtxBuffer*>(this)->twvDropWeights(true);
++        }
++    }
++    MtxP getWeightAnmMtx(int idx) { twvNeedWeights(); return mpWeightEvlpMtx[idx]; }
++#else
+     MtxP getWeightAnmMtx(int idx) { return mpWeightEvlpMtx[idx]; }
++#endif
+     MtxP getUserAnmMtx(int idx) { return mpUserAnmMtx[idx]; }
+ 
+     void setScaleFlag(int idx, u8 flag) { mpScaleFlagArr[idx] = flag; }
+     u32* getCurrentViewNoPtr() { return &mCurrentViewNo; }
+     u8* getScaleFlagArray() const { return mpScaleFlagArr; }
+     u8 getScaleFlag(int idx) const { return mpScaleFlagArr[idx]; }
++#if TARGET_VITA
++    u8 getEnvScaleFlag(int idx) const { twvNeedWeights(); return mpEvlpScaleFlagArr[idx]; }
++#else
+     u8 getEnvScaleFlag(int idx) const { return mpEvlpScaleFlagArr[idx]; }
++#endif
+     Mtx** getDrawMtxPtrPtr() { return mpDrawMtxArr[1]; }
+     Mtx* getDrawMtxPtr() { return mpDrawMtxArr[1][mCurrentViewNo]; }
+     Mtx* getDrawMtx(int idx) { return &mpDrawMtxArr[1][mCurrentViewNo][idx]; }
+--- a/libs/JSystem/src/J3DGraphAnimator/J3DModel.cpp
++++ b/libs/JSystem/src/J3DGraphAnimator/J3DModel.cpp
+@@ -541,6 +541,13 @@ void J3DModel::calcAnmMtx() {
+ void J3DModel::calcWeightEnvelopeMtx() {
+     if (getModelData()->getWEvlpMtxNum() != 0 && !checkFlag(J3DMdlFlag_EnableLOD)) {
+         if (!getModelData()->checkFlag(0x100)) {
++#if TARGET_VITA
++            // patches/dusklight/0093: not made in a tick whose picture nobody sees. The skin deform
++            // that follows in calc() reads them.
++            if (mSkinDeform == NULL && mMtxBuffer->twvLeaveWeights()) {
++                return;
++            }
++#endif
+             mMtxBuffer->calcWeightEnvelopeMtx();
+ #if TARGET_VITA
+             if (twv_j3d_probe_mode == 4) {
+@@ -606,6 +613,11 @@ void J3DModel::calc() {
+ #if TARGET_PC
+     dusk::interp::vertex::capture(&mVertexBuffer, mDeformData);
+ 
++#if TARGET_VITA
++    if (!dusk::interp::is_enabled()) {
++        return; // nothing is recorded (0093: and nothing reads the weighted matrices)
++    }
++#endif
+     for (u16 i = 0; i < mModelData->getJointNum(); ++i) {
+         dusk::interp::record_final_mtx(getAnmMtx(i));
+     }
+--- a/libs/JSystem/src/J3DGraphAnimator/J3DMtxBuffer.cpp
++++ b/libs/JSystem/src/J3DGraphAnimator/J3DMtxBuffer.cpp
+@@ -21,6 +21,8 @@ extern "C" void twv_vita_fast_actor_count(int which, int fast, int mismatch);
+ // same MTXConcat of the same two matrices, the same sums in the same order. 1 on; 2 verify (the
+ // envelopes are stored as before, then summed again from kept products and compared).
+ #include <vector>
++#include "dusk/game_clock.h"
++#include "runtime/kept_places.hpp"
+ extern "C" int twv_vita_fast_actor_mode(int which);
+ namespace {
+ constexpr int TwvFastEnvelopes = 8; // platform/vita/runtime/fast_actors.hpp FastEnvelopes
+@@ -268,7 +270,104 @@ s32 J3DMtxBuffer::createBumpMtxArray(J3DModelData* i_modelData, u32 mtxNum) {
+ 
+ static f32 J3DUnit01[] = { 0.0f, 1.0f };
+ 
++#if TARGET_VITA
++// Vita (patches/dusklight/0093, --vita-fast-hidden-weights): see J3DMtxBuffer.h. 1 on; 2 verify (the
++// matrices are made in every tick, and made again from the copy when it is dropped or read, and compared).
++namespace {
++constexpr int TwvFastHiddenWeights = 19; // platform/vita/runtime/fast_actors.hpp FastHiddenWeights
++struct TwvKeptJoints {
++    J3DMtxBuffer* owner;
++    bool made; // verify: the matrices are there as well
++    std::vector<TwvJointProduct> joints;
++    std::vector<u8> scales;
++};
++twv::vita::KeptPlaces<TwvKeptJoints, 256> sTwvKept;
++
++// The matrices of a copy, into the buffer's arrays.
++void twvMake(J3DMtxBuffer* buffer, TwvKeptJoints& kept) {
++    Mtx* const joints = buffer->mpAnmMtx;
++    u8* const scales = buffer->mpScaleFlagArr;
++    buffer->mpAnmMtx = &kept.joints[0].m;
++    buffer->mpScaleFlagArr = kept.scales.data();
++    buffer->calcWeightEnvelopeMtx();
++    buffer->mpAnmMtx = joints;
++    buffer->mpScaleFlagArr = scales;
++}
++// Verify: the copy still gives the matrices that the calc had made.
++void twvCompare(J3DMtxBuffer* buffer, TwvKeptJoints& kept) {
++    static std::vector<TwvJointProduct> weights;
++    static std::vector<u8> scales;
++    const u32 num = buffer->mJointTree->getWEvlpMtxNum();
++    weights.resize(num);
++    scales.resize(num);
++    Mtx* const madeWeights = buffer->mpWeightEvlpMtx;
++    u8* const madeScales = buffer->mpEvlpScaleFlagArr;
++    buffer->mpWeightEvlpMtx = &weights[0].m;
++    buffer->mpEvlpScaleFlagArr = scales.data();
++    twvMake(buffer, kept);
++    buffer->mpWeightEvlpMtx = madeWeights;
++    buffer->mpEvlpScaleFlagArr = madeScales;
++    const bool differs = std::memcmp(madeWeights, weights.data(), num * sizeof(Mtx)) != 0 ||
++                         std::memcmp(madeScales, scales.data(), num) != 0;
++    twv_vita_fast_actor_count(TwvFastHiddenWeights, 0, differs ? 1 : 0);
++}
++}
++
++// The buffer's copy goes: its matrices are read (needed), or made again.
++void J3DMtxBuffer::twvDropWeights(bool needed) {
++    const u32 number = mMtxNum >> 16;
++    mMtxNum &= 0xFFFF;
++    TwvKeptJoints* const kept = sTwvKept.of(number, this);
++    if (kept == NULL) {
++        return;
++    }
++    if (kept->made) {
++        twvCompare(this, *kept);
++    } else if (needed) {
++        twvMake(this, *kept);
++        twv_vita_fast_actor_count(TwvFastHiddenWeights, 2, -1);
++    }
++    sTwvKept.give(number);
++}
++
++// J3DModel::calcWeightEnvelopeMtx, instead of calcWeightEnvelopeMtx: false, nothing was done.
++bool J3DMtxBuffer::twvLeaveWeights() {
++    const int mode = twv_vita_fast_actor_mode(TwvFastHiddenWeights);
++    if (mode == 0 || !dusk::game_clock::vita_tick_has_successor()) {
++        return false;
++    }
++    if (mode == 2) {
++        calcWeightEnvelopeMtx();
++    }
++    u32 number = mMtxNum >> 16; // from an earlier calc of this tick
++    if (sTwvKept.of(number, this) == NULL &&
++        (number = sTwvKept.take([](const J3DMtxBuffer* owner) { return owner->mMtxNum >> 16; })) == 0) {
++        return mode == 2;
++    }
++    TwvKeptJoints& kept = sTwvKept[number];
++    const u32 num = mJointTree->getJointNum();
++    if (kept.joints.size() < num) {
++        kept.joints.resize(num);
++        kept.scales.resize(num);
++    }
++    std::memcpy(kept.joints.data(), mpAnmMtx, num * sizeof(Mtx));
++    std::memcpy(kept.scales.data(), mpScaleFlagArr, num);
++    kept.owner = this;
++    kept.made = mode == 2;
++    mMtxNum = (mMtxNum & 0xFFFF) | number << 16;
++    if (mode == 1) {
++        twv_vita_fast_actor_count(TwvFastHiddenWeights, 1, -1);
++    }
++    return true;
++}
++#endif
++
+ void J3DMtxBuffer::calcWeightEnvelopeMtx() {
++#if TARGET_VITA
++    if ((mMtxNum >> 16) != 0) {
++        twvDropWeights(false);
++    }
++#endif
+     __REGISTER MtxP weightAnmMtx;
+     __REGISTER Mtx* worldMtx;
+     __REGISTER Mtx invMtx;
+@@ -520,6 +619,9 @@ void J3DMtxBuffer::calcWeightEnvelopeMtx() {
+ }
+ 
+ void J3DMtxBuffer::calcDrawMtx(u32 mdlFlag, Vec const& param_1, Mtx const& param_2) {
++#if TARGET_VITA
++    twvNeedWeights();
++#endif
+     Mtx* sp24, *sp20;
+     int sp1C = 0;
+     sp20 = mpAnmMtx;
+--- a/src/d/actor/d_a_alink_horse.inc
++++ b/src/d/actor/d_a_alink_horse.inc
+@@ -361,6 +361,9 @@ void daAlink_c::setHorseStirrup() {
+     if (field_0x2fab & 3) {
+         horse->calcWeightEnvMtx();
+ #if TARGET_PC
++#if TARGET_VITA
++        if (dusk::interp::is_enabled()) // 0093: nothing else reads them here
++#endif
+         for (u16 i = 0; i < horse->m_model->getModelData()->getWEvlpMtxNum(); i++) {
+             dusk::interp::record_final_mtx(horse->m_model->getWeightAnmMtx(i));
+         }
+--- a/src/d/actor/d_a_midna.cpp
++++ b/src/d/actor/d_a_midna.cpp
+@@ -1111,6 +1111,9 @@ void daMidna_c::setBodyPartMatrix() {
+         mpModel->calcWeightEnvelopeMtx();
+ #if TARGET_PC
+         // FRAME INTERP NOTE: Record weight envelopes for Midna here, as they are otherwise missed causing distortion
++#if TARGET_VITA
++        if (dusk::interp::is_enabled()) // 0093: nothing else reads them here
++#endif
+         for (u16 i = 0; i < mpModel->getModelData()->getWEvlpMtxNum(); i++) {
+             dusk::interp::record_final_mtx(mpModel->getWeightAnmMtx(i));
+         }

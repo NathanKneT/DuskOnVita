@@ -1,0 +1,399 @@
+Vita: --vita-fast-hidden-lines=off|on|verify (switch "hidden-lines" of platform/vita/runtime/
+fast_actors.hpp). The ropes, the reins and the shadow beasts' hair are lines of points that every game
+tick turns into ribbons facing the camera, for the painter only. With fixed game ticks a slow frame
+runs two ticks and paints the second one's ribbons: the first one's are work nobody sees (1.35 ms per
+tick in Kakariko, console, 15 Dec 2026). On, that tick copies the points and the camera's place
+instead, and the next update drops the copy; ribbons that are painted without a new update, or whose
+line gets shorter, are made from the copy first, so the arrays hold the same bytes whenever something
+can read them. The copies live in 64 numbered places (runtime/kept_places.hpp); a line that finds none
+free is turned into ribbons at once. Verify makes the ribbons in every tick, makes them again from the
+copy when it is dropped or painted, and compares them.
+
+--- a/include/m_Do/m_Do_ext.h
++++ b/include/m_Do/m_Do_ext.h
+@@ -563,6 +563,11 @@ public:
+ #if TARGET_PC
+ protected:
+     u8 mInterpKind;
++#if TARGET_VITA
++    // Vita (patches/dusklight/0094, --vita-fast-hidden-lines): the number of the copy of the points that a
++    // tick nobody sees left instead of the ribbons (0: none). Where there was a gap: the size is the same.
++    u16 mTwvKept;
++#endif
+     f32 mInterpWidth;
+     u16 mInterpTaper;
+ #endif
+@@ -596,6 +601,11 @@ public:
+     f32* getSize(int param_0) { return field_0x18[param_0].field_0x4; }
+ 
+ private:
++#if TARGET_VITA
++    void twvUpdate();
++    void twvDropLines(bool needed);
++    bool twvLeaveLines();
++#endif
+     /* 0x08 */ GXColor field_0x8;
+     /* 0x0C */ dKy_tevstr_c* field_0xc;
+     /* 0x10 */ u16 field_0x10;
+@@ -623,6 +633,11 @@ public:
+     f32* getSize(int i_idx) { return mpLines[i_idx].field_0x4; }
+ 
+ private:
++#if TARGET_VITA
++    void twvUpdate();
++    void twvDropLines(bool needed);
++    bool twvLeaveLines();
++#endif
+     /* 0x08 */ TGXTexObj mTextureObject;
+     /* 0x28 */ GXColor mColor;
+     /* 0x2C */ dKy_tevstr_c* mpTevStr;
+--- a/src/m_Do/m_Do_ext.cpp
++++ b/src/m_Do/m_Do_ext.cpp
+@@ -2415,6 +2415,203 @@ int mDoExt_3Dline_c::init(u16 param_0, int param_1, BOOL param_2) {
+     return 1;
+ }
+ 
++#if TARGET_VITA
++// Vita (patches/dusklight/0094, --vita-fast-hidden-lines): the ropes, the reins, the shadow beasts' hair.
++// update() makes ribbons that face the camera out of the lines' points: for the painter only, and in the
++// same arrays until the painter has used them. In a tick that another tick follows before the paint the
++// points and the camera are copied instead, and the next update drops the copy; ribbons that are painted
++// without one are made from the copy. 1 on; 2 verify (the ribbons are made in every tick, and made again
++// from the copy when it is dropped or painted, and compared).
++#include <vector>
++#include "runtime/kept_places.hpp"
++extern "C" int twv_vita_fast_actor_mode(int which);
++extern "C" void twv_vita_fast_actor_count(int which, int fast, int mismatch);
++namespace {
++constexpr int TwvFastHiddenLines = 20; // platform/vita/runtime/fast_actors.hpp FastHiddenLines
++struct TwvKeptPoints {
++    mDoExt_3DlineMat_c* owner;
++    bool made; // verify: the ribbons are there as well
++    cXyz eye;
++    std::vector<cXyz> points;
++    std::vector<f32> sizes; // the lines whose width changes from point to point
++};
++twv::vita::KeptPlaces<TwvKeptPoints, 64> sTwvKeptPoints;
++bool sTwvMakesLines = false; // update() is called from here
++
++// A material's lines: how many, the points of each, and which of the two sets of arrays is next.
++struct TwvLines {
++    mDoExt_3Dline_c* lines;
++    int lineNum;
++    int num;
++    int at;
++    bool sized;
++    bool textured;
++};
++
++void twvCopyPoints(TwvKeptPoints& kept, const TwvLines& of) {
++    const size_t all = of.lineNum * of.num;
++    if (kept.points.size() < all) {
++        kept.points.resize(all);
++    }
++    if (of.sized && kept.sizes.size() < all) {
++        kept.sizes.resize(all);
++    }
++    kept.eye = dComIfGd_getView()->lookat.eye;
++    for (int i = 0; i < of.lineNum; i++) {
++        memcpy((void*)&kept.points[i * of.num], of.lines[i].field_0x0, of.num * sizeof(cXyz));
++        if (of.sized) {
++            memcpy(&kept.sizes[i * of.num], of.lines[i].field_0x4, of.num * sizeof(f32));
++        }
++    }
++}
++
++// The ribbons of a copy, into the lines' arrays. update: the material's own, with its last parameters.
++template <class Update>
++void twvMakeLines(TwvKeptPoints& kept, const TwvLines& of, Update update) {
++    static std::vector<mDoExt_3Dline_c> own;
++    own.assign(of.lines, of.lines + of.lineNum);
++    view_class* const view = dComIfGd_getView();
++    const cXyz eye = view->lookat.eye;
++    view->lookat.eye = kept.eye;
++    for (int i = 0; i < of.lineNum; i++) {
++        of.lines[i].field_0x0 = &kept.points[i * of.num];
++        if (of.sized) {
++            of.lines[i].field_0x4 = &kept.sizes[i * of.num];
++        }
++    }
++    sTwvMakesLines = true;
++    update();
++    sTwvMakesLines = false;
++    view->lookat.eye = eye;
++    for (int i = 0; i < of.lineNum; i++) {
++        of.lines[i].field_0x0 = own[i].field_0x0;
++        of.lines[i].field_0x4 = own[i].field_0x4;
++    }
++}
++
++// Verify: the copy still gives the ribbons that update() had made.
++template <class Update>
++void twvCompareLines(TwvKeptPoints& kept, const TwvLines& of, Update update) {
++    static std::vector<cXyz> pos;
++    static std::vector<mDoExt_3Dline_field_0x10_c> nrm;
++    static std::vector<cXy> tex;
++    static std::vector<mDoExt_3Dline_c> made;
++    const int vertices = of.num * 2;
++    pos.resize(of.lineNum * vertices);
++    nrm.resize(of.lineNum * vertices);
++    tex.resize(of.lineNum * vertices);
++    made.assign(of.lines, of.lines + of.lineNum);
++    for (int i = 0; i < of.lineNum; i++) {
++        of.lines[i].field_0x8[of.at] = &pos[i * vertices];
++        of.lines[i].field_0x10[of.at] = &nrm[i * vertices];
++        if (of.textured) { // update() writes one of the two coordinates
++            memcpy((void*)&tex[i * vertices], made[i].field_0x18[of.at], vertices * sizeof(cXy));
++            of.lines[i].field_0x18[of.at] = &tex[i * vertices];
++        }
++    }
++    twvMakeLines(kept, of, update);
++    bool differs = false;
++    for (int i = 0; i < of.lineNum; i++) {
++        const int first = i * vertices;
++        differs = differs || memcmp((void*)made[i].field_0x8[of.at], (void*)&pos[first], vertices * sizeof(cXyz)) != 0 ||
++                  memcmp(made[i].field_0x10[of.at], &nrm[first], vertices * sizeof(nrm[0])) != 0 ||
++                  (of.textured &&
++                   memcmp((void*)made[i].field_0x18[of.at], (void*)&tex[first], vertices * sizeof(cXy)) != 0);
++        of.lines[i] = made[i];
++    }
++    twv_vita_fast_actor_count(TwvFastHiddenLines, 0, differs ? 1 : 0);
++}
++
++// The copy goes: the ribbons are painted (needed), or update() makes the next ones. It makes these first
++// (needed) when it has fewer points: the rest of the arrays stays, and a longer line may paint it later.
++template <class Update>
++void twvDrop(u16& number, const mDoExt_3DlineMat_c* owner, const TwvLines& of, bool needed, Update update) {
++    const u16 held = number;
++    number = 0;
++    TwvKeptPoints* const kept = sTwvKeptPoints.of(held, owner);
++    if (kept == NULL) {
++        return;
++    }
++    if (kept->made) {
++        twvCompareLines(*kept, of, update);
++    } else if (needed) {
++        twvMakeLines(*kept, of, update);
++        twv_vita_fast_actor_count(TwvFastHiddenLines, 2, -1);
++    }
++    sTwvKeptPoints.give(held);
++}
++
++// update(), once it has its parameters: true, there is nothing left to do.
++template <class Update, class Held>
++bool twvLeave(u16& number, mDoExt_3DlineMat_c* owner, const TwvLines& of, Update update, Held held) {
++    const int mode = sTwvMakesLines ? 0 : twv_vita_fast_actor_mode(TwvFastHiddenLines);
++    if (mode == 0 || of.num < 2 || !dusk::game_clock::vita_tick_has_successor()) {
++        return false;
++    }
++    if (mode == 2) {
++        sTwvMakesLines = true;
++        update();
++        sTwvMakesLines = false;
++    }
++    number = sTwvKeptPoints.take(held);
++    if (number == 0) {
++        return mode == 2;
++    }
++    TwvKeptPoints& kept = sTwvKeptPoints[number];
++    kept.owner = owner;
++    kept.made = mode == 2;
++    twvCopyPoints(kept, of);
++    if (mode == 1) {
++        twv_vita_fast_actor_count(TwvFastHiddenLines, 1, -1);
++    }
++    return true;
++}
++}  // namespace
++
++// The place's owner may be either class, or neither any more: only the number they share is read.
++struct TwvLineNumber : mDoExt_3DlineMat_c {
++    static u16 of(const mDoExt_3DlineMat_c* mat) { return mat->*&TwvLineNumber::mTwvKept; }
++};
++
++void mDoExt_3DlineMat0_c::twvUpdate() {
++    if (mInterpKind == LINE_PER_POINT_WIDTH) {
++        update(field_0x14, field_0x8, field_0xc);
++    } else {
++        update(field_0x14, mInterpWidth, field_0x8, mInterpTaper, field_0xc);
++    }
++}
++
++void mDoExt_3DlineMat0_c::twvDropLines(bool needed) {
++    twvDrop(mTwvKept, this, {field_0x18, field_0x10, field_0x14, field_0x16, mInterpKind == LINE_PER_POINT_WIDTH, false},
++            needed, [this] { twvUpdate(); });
++}
++
++bool mDoExt_3DlineMat0_c::twvLeaveLines() {
++    return twvLeave(mTwvKept, this,
++                    {field_0x18, field_0x10, field_0x14, field_0x16, mInterpKind == LINE_PER_POINT_WIDTH, false},
++                    [this] { twvUpdate(); }, TwvLineNumber::of);
++}
++
++void mDoExt_3DlineMat1_c::twvUpdate() {
++    if (mInterpKind == LINE_PER_POINT_WIDTH) {
++        update(field_0x34, mColor, mpTevStr);
++    } else {
++        update(field_0x34, mInterpWidth, mColor, mInterpTaper, mpTevStr);
++    }
++}
++
++void mDoExt_3DlineMat1_c::twvDropLines(bool needed) {
++    twvDrop(mTwvKept, this, {mpLines, mNumLines, field_0x34, mIsDrawn, mInterpKind == LINE_PER_POINT_WIDTH, true},
++            needed, [this] { twvUpdate(); });
++}
++
++bool mDoExt_3DlineMat1_c::twvLeaveLines() {
++    return twvLeave(mTwvKept, this,
++                    {mpLines, mNumLines, field_0x34, mIsDrawn, mInterpKind == LINE_PER_POINT_WIDTH, true},
++                    [this] { twvUpdate(); }, TwvLineNumber::of);
++}
++#endif
++
+ int mDoExt_3DlineMat0_c::init(u16 param_0, u16 param_1, int param_2) {
+     field_0x10 = param_0;
+     field_0x12 = param_1;
+@@ -2436,6 +2633,9 @@ int mDoExt_3DlineMat0_c::init(u16 param_0, u16 param_1, int param_2) {
+     mInterpWidth = 0.0f;
+     mInterpTaper = 0;
+     mInterpKind = LINE_NONE;
++#if TARGET_VITA
++    mTwvKept = 0;
++#endif
+     dusk::interp::line::reset(this);
+ #endif
+     return 1;
+@@ -2471,6 +2671,11 @@ void mDoExt_3DlineMat0_c::setMaterial() {
+ 
+ void mDoExt_3DlineMat0_c::draw() {
+     ZoneScoped;
++#if TARGET_VITA
++    if (mTwvKept != 0) {
++        twvDropLines(true);
++    }
++#endif
+     GXSetTevColor(GX_TEVREG2, field_0x8);
+ 
+     if (field_0xc != NULL) {
+@@ -2506,6 +2711,11 @@ void mDoExt_3DlineMat0_c::draw() {
+ 
+ void mDoExt_3DlineMat0_c::update(int param_0, f32 param_1, GXColor& param_2, u16 param_3,
+                                      dKy_tevstr_c* param_4) {
++#if TARGET_VITA
++    if (mTwvKept != 0) {
++        twvDropLines(param_0 >= 0 && param_0 < field_0x14);
++    }
++#endif
+     field_0x8 = param_2;
+     field_0xc = param_4;
+ 
+@@ -2523,6 +2733,12 @@ void mDoExt_3DlineMat0_c::update(int param_0, f32 param_1, GXColor& param_2, u16
+     mInterpKind = LINE_UNIFORM_WIDTH;
+ #endif
+ 
++#if TARGET_VITA
++    if (twvLeaveLines()) {
++        return;
++    }
++#endif
++
+     view_class* sp_2c = dComIfGd_getView();
+ 
+     mDoExt_3Dline_c* sp_28 = field_0x18;
+@@ -2630,6 +2846,11 @@ void mDoExt_3DlineMat0_c::update(int param_0, f32 param_1, GXColor& param_2, u16
+ }
+ 
+ void mDoExt_3DlineMat0_c::update(int param_0, GXColor& param_2, dKy_tevstr_c* param_4) {
++#if TARGET_VITA
++    if (mTwvKept != 0) {
++        twvDropLines(param_0 >= 0 && param_0 < field_0x14);
++    }
++#endif
+     field_0x8 = param_2;
+     field_0xc = param_4;
+ 
+@@ -2643,6 +2864,12 @@ void mDoExt_3DlineMat0_c::update(int param_0, GXColor& param_2, dKy_tevstr_c* pa
+ 
+     IF_DUSK(mInterpKind = LINE_PER_POINT_WIDTH);
+ 
++#if TARGET_VITA
++    if (twvLeaveLines()) {
++        return;
++    }
++#endif
++
+     view_class* sp_34 = dComIfGd_getView();
+ 
+     mDoExt_3Dline_c* sp_30 = field_0x18;
+@@ -2763,6 +2990,9 @@ int mDoExt_3DlineMat1_c::init(u16 param_0, u16 param_1, ResTIMG* param_2, int pa
+     mInterpWidth = 0.0f;
+     mInterpTaper = 0;
+     mInterpKind = LINE_NONE;
++#if TARGET_VITA
++    mTwvKept = 0;
++#endif
+     dusk::interp::line::reset(this);
+ #endif
+ 
+@@ -2809,6 +3039,11 @@ void mDoExt_3DlineMat1_c::setMaterial() {
+ 
+ void mDoExt_3DlineMat1_c::draw() {
+     ZoneScoped;
++#if TARGET_VITA
++    if (mTwvKept != 0) {
++        twvDropLines(true);
++    }
++#endif
+     GXLoadTexObj(&mTextureObject, GX_TEXMAP0);
+     GXSetTexCoordScaleManually(GX_TEXCOORD0, 1, GXGetTexObjWidth(&mTextureObject), GXGetTexObjHeight(&mTextureObject));
+     GXSetTevColor(GX_TEVREG2, mColor);
+@@ -2848,6 +3083,11 @@ void mDoExt_3DlineMat1_c::draw() {
+ }
+ 
+ void mDoExt_3DlineMat1_c::update(int param_0, f32 param_1, GXColor& param_2, u16 param_3, dKy_tevstr_c* param_4) {
++#if TARGET_VITA
++    if (mTwvKept != 0) {
++        twvDropLines(param_0 >= 0 && param_0 < field_0x34);
++    }
++#endif
+     mColor = param_2;
+     this->mpTevStr = param_4;
+     if (param_0 < 0) {
+@@ -2864,6 +3104,12 @@ void mDoExt_3DlineMat1_c::update(int param_0, f32 param_1, GXColor& param_2, u16
+     mInterpKind = LINE_UNIFORM_WIDTH;
+ #endif
+ 
++#if TARGET_VITA
++    if (twvLeaveLines()) {
++        return;
++    }
++#endif
++
+     view_class* sp_3c = dComIfGd_getView();
+     mDoExt_3Dline_c* sp_38 = mpLines;
+     f32 local_f27 = param_3 != 0 ? param_1 / param_3 : 0.0f;
+@@ -3026,6 +3272,11 @@ void mDoExt_3DlineMat2_c::setMaterial() {
+ }
+ 
+ void mDoExt_3DlineMat1_c::update(int param_0, GXColor& param_2, dKy_tevstr_c* param_4) {
++#if TARGET_VITA
++    if (mTwvKept != 0) {
++        twvDropLines(param_0 >= 0 && param_0 < field_0x34);
++    }
++#endif
+     mColor = param_2;
+     this->mpTevStr = param_4;
+     if (param_0 < 0) {
+@@ -3038,6 +3289,12 @@ void mDoExt_3DlineMat1_c::update(int param_0, GXColor& param_2, dKy_tevstr_c* pa
+ 
+     IF_DUSK(mInterpKind = LINE_PER_POINT_WIDTH);
+ 
++#if TARGET_VITA
++    if (twvLeaveLines()) {
++        return;
++    }
++#endif
++
+     view_class* stack_3c = dComIfGd_getView();
+     mDoExt_3Dline_c* sp_38 = mpLines;
+     f32 local_f30;

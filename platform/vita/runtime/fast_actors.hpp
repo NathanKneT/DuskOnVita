@@ -65,12 +65,19 @@ constexpr const char* FastActorModeNames[] = {"off", "on", "verify"};
 //  bg-prisms (dusklight 0092): whether a triangle of a room's ground can be a floor, a ceiling, a wall
 //    or water is kept in one byte per triangle, and a query reads only the triangles that can answer
 //    it. Verify reads them all, and counts the ones it keeps that would have been left out.
+//  hidden-weights (dusklight 0093, runtime/kept_places.hpp): in a tick that another tick follows before
+//    the paint, a skinned model's joints are copied instead of mixed into its weighted matrices, and the
+//    mixes are made from the copy if anybody asks for one. Verify mixes in every tick, and again from
+//    the copy, and compares.
+//  hidden-lines (dusklight 0094, runtime/kept_places.hpp): in such a tick the points of the ropes and the
+//    hair are copied instead of turned into ribbons facing the camera, and the ribbons are made from the
+//    copy if they are painted. Verify makes them in every tick, and again from the copy, and compares.
 enum FastActorSwitch : int { FastObstacle = 0, FastSearch = 1, FastBgList = 2, FastFlowBind = 3,
                              FastMtx = 4, FastSearchIndex = 5, FastHair = 6, FastRnd = 7, FastEnvelopes = 8,
                              FastPad = 9, FastPadEvents = 10, FastGdWrite = 11,
                              FastGdBlocks = 12, FastHiddenDiff = 13, FastLeavesUpdate = 14,
                              FastAnimKeys = 15, FastHiddenShadow = 16, FastBgBoxes = 17,
-                             FastBgPrisms = 18,
+                             FastBgPrisms = 18, FastHiddenWeights = 19, FastHiddenLines = 20,
                              FastActorSwitchCount };
 constexpr const char* FastActorSwitchNames[FastActorSwitchCount] = {"obstacle", "search", "bg-list",
                                                                     "flow-bind", "mtx", "search-index",
@@ -78,7 +85,8 @@ constexpr const char* FastActorSwitchNames[FastActorSwitchCount] = {"obstacle", 
                                                                     "pad-events", "gd-write", "gd-blocks",
                                                                     "hidden-diff", "leaves-update",
                                                                     "anim-keys", "hidden-shadow", "bg-boxes",
-                                                                    "bg-prisms"};
+                                                                    "bg-prisms", "hidden-weights",
+                                                                    "hidden-lines"};
 
 // "--vita-fast-<name>=off|on|verify" for a known name: 1 (choices[name] set), -1 for another value
 // or a second time, 0 for any other token.
