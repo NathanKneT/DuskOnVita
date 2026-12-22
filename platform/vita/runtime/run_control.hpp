@@ -3,7 +3,9 @@
 // process exits cleanly N seconds after the player first appears, or N + 240 s
 // after boot if the player never appears. Receipts are drained first.
 namespace twv::vita {
-void runControlExitAfter(unsigned seconds);
+// next: the application starts again instead, for the sequence's next run
+// (run_sequence.hpp, "chain"); if the system refuses, it exits as without it.
+void runControlExitAfter(unsigned seconds, bool next);
 // Once per presented frame, on the render thread.
 void runControlFrame();
 // Whether the scene probe has seen the player (any thread).

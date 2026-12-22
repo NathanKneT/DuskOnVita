@@ -18,6 +18,7 @@
 #include "JSystem/J3DGraphBase/J3DSys.h"
 #include "telemetry.hpp"
 #include "actor_profile_stats.hpp"
+#include "cpu_counters.hpp"
 #include <cmath>
 #include <cstdio>
 #include <cstring>
@@ -311,6 +312,7 @@ struct SubScope {
 // profile_hooks.cpp: the tick's execute and draw handlers and the painter, with the times its
 // wrappers read (end 0: the phase begins).
 extern "C" void twv_actprof_phase(unsigned phase, unsigned long long start, unsigned long long end) {
+    if (twv_vita_cpu_counters_on) twv_vita_cpu_counters_phase(phase, start, end);
     if (phase == PhasePainter && end) twv_vita_fast_painter_frame();
     if (twv::vita::telemetryIsQuiet()) {
         if (gMode != ModeNone || gWin.frames) {

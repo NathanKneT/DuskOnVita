@@ -56,6 +56,8 @@ extern "C" int twv_gxm_shader_compiler_heap_select(unsigned mib) __attribute__((
 extern "C" int OSSetSyncForgetMode(int mode) __attribute__((weak));
 // Strong on purpose: it pulls runtime/gx_thread.o (and the worker's core hook) into the link.
 extern "C" int twv_vita_gx_thread_pin_main(void);
+// --vita-cpu-counters (runtime/cpu_counters.hpp); absent in null-graphics and host builds.
+extern "C" int twv_vita_cpu_counters_start(void) __attribute__((weak));
 // G0/G1 (gfx_vgl/gpu_dispatch.cpp): backend, draw digest and frame capture. Absent in null-graphics builds.
 extern "C" int twv_vita_gpu_select(int backend, int digest, uint32_t digest_first, uint32_t digest_last,
                                    uint32_t capture_first, uint32_t capture_last, uint32_t capture_step,
@@ -378,7 +380,7 @@ int main(int, char**) {
     // A test sequence (run_sequence.hpp) takes precedence over args.txt until
     // its last run has been launched.
     static char sequenceText[twv::vita::SequenceFileLimit + 1];
-    bool haveArgs = false, fromSequence = false;
+    bool haveArgs = false, fromSequence = false, sequenceNext = false;
     if (FILE* file = std::fopen(twv::vita::SequenceFile, "rb")) {
         argsSource = "sequence.txt";
         const auto n = std::fread(sequenceText, 1, sizeof sequenceText - 1, file);
@@ -403,6 +405,7 @@ int main(int, char**) {
             }
             std::snprintf(extra, sizeof extra, "%s", run.args);
             haveArgs = fromSequence = true;
+            sequenceNext = run.next();
             // Advance before starting, so a crash moves on at the next launch.
             bool saved = false;
             if (FILE* stateFile = std::fopen(twv::vita::SequenceStateFile, "wb")) {
@@ -413,6 +416,8 @@ int main(int, char**) {
             twv::vita::telemetryEvent("sequence_index", index);
             twv::vita::telemetryEvent("sequence_count", run.count);
             twv::vita::telemetryEvent("sequence_state_saved", saved);
+            // Without the saved position the next start would be this run again, and so on.
+            sequenceNext = sequenceNext && saved;
         } else {
             twv::vita::telemetryEvent("sequence_complete", run.count);
             argsSource = nullptr;
@@ -593,6 +598,8 @@ int main(int, char**) {
     int stateDigestChoice = -1;
     // --vita-sync-loads=off|on (runtime/visual_skips.hpp): test only, for emulator comparison runs.
     int syncLoadsChoice = -1;
+    // --vita-cpu-counters=off|on (runtime/cpu_counters.hpp): test only.
+    int cpuCountersChoice = -1;
     // --vita-audio-priority=default|high (audio/audio_out.hpp): the sound thread's priority.
     int audioPriorityChoice = -1;
     // --vita-audio-pull=frame|subframe (audio/audio_out.hpp): how much sound one render call makes.
@@ -612,6 +619,10 @@ int main(int, char**) {
     //   choices either. Default: FastPainterPlay with the profile, off otherwise.
     int fastPainterChoices[twv::vita::FastPainterOptionCount];
     for (int& c : fastPainterChoices) c = -1;
+    // --vita-fast-new=off|on|verify: test only, one mode for every switch that is new in this version
+    //   (fastActorIsNew, fastPainterIsNew), except those typed by themselves: all of them do not fit in
+    //   the 511 bytes of a line.
+    int fastNewChoice = -1;
     int languageArg = twv::vita::LangNone, confirmArg = -1;
     long discReadTestMib = 0;
     // --vita-gxm-texture-pool=MIB (test only, gfx_gxm/gxm_backend.cpp): the GXM texture pool's size
@@ -638,6 +649,16 @@ int main(int, char**) {
     if (haveArgs) {
         for (char* token = std::strtok(extra, " \t\r\n"); token; token = std::strtok(nullptr, " \t\r\n")) {
             argsToken = token;
+            if (std::strncmp(token, "--vita-fast-new", 15) == 0 && (token[15] == '=' || !token[15])) {
+                int mode = token[15] ? int(twv::vita::FastVerify) : -1;
+                while (mode >= 0 && std::strcmp(token + 16, twv::vita::FastModeNames[mode]) != 0) --mode;
+                if (mode < 0 || fastNewChoice >= 0) {
+                    argsError("--vita-fast-new needs off, on or verify, once");
+                    argsExit();
+                }
+                fastNewChoice = mode;
+                continue;
+            }
             if (const int choice = twv::vita::fastActorOption(token, fastActorChoices)) {
                 if (choice < 0) {
                     argsError("--vita-fast-<name> needs off, on or verify, once per name");
@@ -701,6 +722,13 @@ int main(int, char**) {
             if (const int choice = twv::vita::crowdOption(token, crowdChoice)) {
                 if (choice < 0) {
                     argsError("--vita-crowd needs full, half or low, once");
+                    argsExit();
+                }
+                continue;
+            }
+            if (const int choice = wordOption(token, "--vita-cpu-counters=", "off", "on", cpuCountersChoice)) {
+                if (choice < 0) {
+                    argsError("--vita-cpu-counters needs off or on, once");
                     argsExit();
                 }
                 continue;
@@ -1051,7 +1079,8 @@ int main(int, char**) {
     twv_vita_save_import_select(importChoice != 0);
     twv::vita::telemetryText("save_import_mode", importChoice < 0 ? "default auto" : importChoice ? "auto" : "off");
     for (int which = 0; which < twv::vita::FastActorSwitchCount; ++which) {
-        const int mode = fastActorChoices[which] >= 0 ? fastActorChoices[which] :
+        const bool asNew = fastNewChoice >= 0 && twv::vita::fastActorIsNew(which);
+        const int mode = fastActorChoices[which] >= 0 ? fastActorChoices[which] : asNew ? fastNewChoice :
             playProfile ? FastActorPlay[which] : int(twv::vita::FastActorOff);
         if (!twv_vita_fast_actor_select(which, mode)) {
             argsError("fast actor mode rejected");
@@ -1059,7 +1088,8 @@ int main(int, char**) {
         }
         char text[64];
         std::snprintf(text, sizeof text, "%s=%s%s", twv::vita::FastActorSwitchNames[which],
-                      twv::vita::FastActorModeNames[mode], fastActorChoices[which] >= 0 ? "" : " (default)");
+                      twv::vita::FastActorModeNames[mode],
+                      fastActorChoices[which] >= 0 ? "" : asNew ? " (new)" : " (default)");
         twv::vita::telemetryText("fast_actor", text);
     }
     // Visual-only speed-ups (runtime/visual_skips.hpp): the command line, else the settings page's
@@ -1107,13 +1137,21 @@ int main(int, char**) {
     if (particlePalette) twv::vita::telemetryText("fast_particle_palette", particlePaletteChoice == 1 ? "on" : "on (default)");
     if (presentBg) twv::vita::telemetryText("fast_present_bg", presentBgChoice == 1 ? "on" : "on (default)");
     if (syncLoadsChoice == 1) twv::vita::telemetryText("sync_loads", "on");
+    if (cpuCountersChoice == 1) {
+        if (!twv_vita_cpu_counters_start) {
+            argsError("--vita-cpu-counters is not in this build");
+            argsExit();
+        }
+        twv::vita::telemetryText("cpu_counters", twv_vita_cpu_counters_start() < 0 ? "refused" : "on");
+    }
     // The settings page's Minimap (vita_settings.json, off by default): with the play profile and no
     // --vita-fast-unseen-map in args.txt, on turns unseen-map off, so the minimap's path is sent.
     const bool minimapChoosable = playProfile && fastPainterChoices[twv::vita::FastUnseenMap] < 0;
     for (unsigned option = 0; option < twv::vita::FastPainterOptionCount; ++option) {
         const int choice = fastPainterChoices[option];
         const bool minimapSetting = option == twv::vita::FastUnseenMap && minimapChoosable && stored.minimap;
-        const int mode = choice >= 0 ? choice : minimapSetting ? int(twv::vita::FastOff) :
+        const bool asNew = fastNewChoice >= 0 && twv::vita::fastPainterIsNew(option);
+        const int mode = choice >= 0 ? choice : minimapSetting ? int(twv::vita::FastOff) : asNew ? fastNewChoice :
                          playProfile ? twv::vita::FastPainterPlay[option] : int(twv::vita::FastOff);
         if (!twv_vita_fast_painter_select(option, mode)) {
             argsError("fast painter mode rejected");
@@ -1121,7 +1159,8 @@ int main(int, char**) {
         }
         char receipt[64];
         std::snprintf(receipt, sizeof receipt, "%s=%s%s", twv::vita::FastPainterOptionNames[option],
-                      twv::vita::FastModeNames[mode], choice >= 0 ? "" : minimapSetting ? " (settings)" : " (default)");
+                      twv::vita::FastModeNames[mode],
+                      choice >= 0 ? "" : minimapSetting ? " (settings)" : asNew ? " (new)" : " (default)");
         twv::vita::telemetryText("fast_painter", receipt);
     }
     twv_vita_minimap_choosable_set(minimapChoosable);
@@ -1205,7 +1244,7 @@ int main(int, char**) {
     if (rendererOptions.gxThread)
         twv::vita::telemetryEvent("gx_thread_main_affinity_result", twv_vita_gx_thread_pin_main());
     if (exitAfter.selected) {
-        twv::vita::runControlExitAfter(exitAfter.seconds);
+        twv::vita::runControlExitAfter(exitAfter.seconds, sequenceNext);
         twv::vita::telemetryEvent("run_exit_after_requested_s", exitAfter.seconds);
     }
     // The settings page shows what is in force and writes the player's changes back to the file.

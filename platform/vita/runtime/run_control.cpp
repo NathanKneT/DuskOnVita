@@ -2,20 +2,26 @@
 #include "run_control.hpp"
 #include "telemetry.hpp"
 
+#include <psp2/appmgr.h>
 #include <psp2/kernel/processmgr.h>
+#include <psp2/kernel/threadmgr.h>
 
 #include <atomic>
 #include <cstdint>
 
 namespace {
 unsigned gExitAfterS = 0;
+bool gNext = false;
 std::atomic<int> gPlayerSeen{0};
 std::uint64_t gPlayerUs = 0;
 constexpr std::uint64_t NoPlayerGraceS = 240;
 }
 
 namespace twv::vita {
-void runControlExitAfter(unsigned seconds) { gExitAfterS = seconds; }
+void runControlExitAfter(unsigned seconds, bool next) {
+    gExitAfterS = seconds;
+    gNext = next;
+}
 bool runControlPlayerSeen() { return gPlayerSeen.load(std::memory_order_relaxed) != 0; }
 
 void runControlFrame() {
@@ -31,7 +37,15 @@ void runControlFrame() {
     telemetryEvent("run_exit_after_s", gExitAfterS);
     telemetryEvent("run_exit_player_seen", gPlayerUs != 0);
     telemetryEvent("run_exit_us", static_cast<long long>(now));
+    telemetryEvent("run_exit_next", gNext);
     telemetrySync();
+    if (gNext) {
+        // As the settings page's restart: accepted, the system ends this process shortly.
+        const int result = sceAppMgrLoadExec("app0:eboot.bin", nullptr, nullptr);
+        for (int pass = 0; result >= 0 && pass < 300; ++pass) sceKernelDelayThread(16000);
+        telemetryEvent("run_next_failed", result);
+        telemetrySync();
+    }
     sceKernelExitProcess(0);
 }
 }

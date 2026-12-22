@@ -3,7 +3,9 @@
 // ux0:data/twilight-vita/sequence.txt exists, each launch takes its next run
 // (the index lives in sequence_state.txt) instead of args.txt. One run per
 // line, "label: args" or just "args"; blank lines and '#' comments are skipped.
-// After the last run, launches fall back to args.txt. SDK-free.
+// After the last run, launches fall back to args.txt. A line that says only
+// "chain" makes every run that ends itself (--vita-exit-after) start the next
+// one, so one launch goes through the whole list. SDK-free.
 #include <cstddef>
 #include <cstdio>
 #include <cstring>
@@ -17,9 +19,12 @@ struct SequenceRun {
     const char* label = "";
     const char* args = "";
     unsigned index = 0, count = 0;
+    bool chain = false;
+    // This run's end starts the next one.
+    bool next() const noexcept { return chain && index + 1 < count; }
 };
 
-// Splits `text` in place. True when run `index` exists (count is always set).
+// Splits `text` in place. True when run `index` exists (count and chain are always set).
 inline bool select_sequence_run(char* text, unsigned index, SequenceRun& out) noexcept {
     out = SequenceRun{};
     out.index = index;
@@ -32,6 +37,10 @@ inline bool select_sequence_run(char* text, unsigned index, SequenceRun& out) no
         while (n && (line[n - 1] == '\r' || line[n - 1] == ' ' || line[n - 1] == '\t')) line[--n] = 0;
         while (*line == ' ' || *line == '\t') ++line;
         if (!*line || *line == '#') continue;
+        if (std::strcmp(line, "chain") == 0) {
+            out.chain = true;
+            continue;
+        }
         if (out.count++ != index) continue;
         found = true;
         out.args = line;

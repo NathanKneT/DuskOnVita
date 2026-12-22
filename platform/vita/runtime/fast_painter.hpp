@@ -133,6 +133,10 @@ constexpr const char* FastPainterOptionNames[FastPainterOptionCount] = {"gx-wake
 constexpr int FastPainterPlay[FastPainterOptionCount] = {FastOn, FastOn, FastOn, FastOn, FastOn, FastOn,
                                                          FastOn, FastOn, FastOn, FastOn, FastOn, FastOff,
                                                          FastOff, FastOn, FastOff, FastOff, FastOff, FastOff};
+// The switches of this version that wait for a console session, for --vita-fast-new (main_vita.cpp).
+constexpr bool fastPainterIsNew(unsigned option) {
+    return option == FastLeaves || option == FastHud || option >= FastShapeMtx;
+}
 
 // "--vita-fast-<name>=off|on|verify" for a name above: 1 (choices[option] set), -1 for another
 // value or a second time, 0 for any other token.

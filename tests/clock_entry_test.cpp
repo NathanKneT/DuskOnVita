@@ -53,6 +53,7 @@ struct EntryState {
     unsigned bundleCalls = 0, gameCalls = 0, benchmarkCalls = 0;
     std::uint32_t bundleFeatures = 0, memoryProfile = 0;
     unsigned exitAfter = 0;
+    bool exitNext = false;
     int gameResult = 7;
     bool quiet = false, gpuCalled = false;
     unsigned quietFrames = 0; // telemetryQuietFrames (--vita-receipts=brief)
@@ -195,7 +196,9 @@ void telemetryEvent(const char* name, long long value) { state.events[name] = va
 void telemetryText(const char* name, const char* value) { state.text[name] = value; }
 void telemetryFlush() {}
 void telemetrySync() { state.calls.emplace_back("sync"); }
-void runControlExitAfter(unsigned seconds) { state.calls.emplace_back("exit_after"); state.exitAfter = seconds; }
+void runControlExitAfter(unsigned seconds, bool next) {
+    state.calls.emplace_back("exit_after"); state.exitAfter = seconds; state.exitNext = next;
+}
 void telemetryQuiet(bool quiet) { state.quiet = quiet; }
 void telemetryQuietFrames(unsigned frames) { state.quietFrames = frames; }
 void startupErrorExit(const MessageText& text, int code) {
@@ -282,6 +285,9 @@ extern "C" int twv_vita_visual_skip_select(int which, int on) {
 }
 extern "C" void twv_vita_state_digest_select(int) {}
 extern "C" void twv_vita_sync_loads_select(int) {}
+// --vita-cpu-counters (runtime/cpu_counters.cpp): called once and only when asked; refused when negative.
+int cpuCounterCalls = 0, cpuCounterResult = 0;
+extern "C" int twv_vita_cpu_counters_start() { ++cpuCounterCalls; return cpuCounterResult; }
 extern "C" void twv_vita_place_select(float, float, float, int) {}
 // audio/audio_out.hpp: --vita-audio-priority.
 namespace twv::vita::audio {
@@ -444,6 +450,33 @@ int main() {
     assert(run(typed.c_str()) == 7 && state.fastActors.at(twv::vita::FastObstacle) == FastActorPlay[0] &&
            state.fastActors.at(twv::vita::FastSearch) == 1 && state.fastActors.at(lastSwitch) == 2 &&
            state.text.at("fast_actor") == std::string(twv::vita::FastActorSwitchNames[lastSwitch]) + "=verify");
+    // --vita-fast-new: one mode for the switches new in this version, a typed one apart, the others as ever.
+    for (int mode = 0; mode < 3; ++mode) {
+        fixedTicks = -1;
+        const std::string all = std::string("--vita-fast-new=") + twv::vita::FastModeNames[mode] +
+            " --vita-fast-joints=verify --vita-fast-hud=off --vita-fast-search=off";
+        assert(run(all.c_str()) == 7 && state.text.at("play_profile") == "on");
+        int actors = 0, painters = 0;
+        for (int which = 0; which < twv::vita::FastActorSwitchCount; ++which) {
+            const bool isNew = which >= twv::vita::FastGdBlocks;
+            assert(state.fastActors.at(which) == (which == twv::vita::FastJoints ? 2 : which == twv::vita::FastSearch ? 0 :
+                                                  isNew ? mode : FastActorPlay[which]));
+            // Off without the option means new, but for obstacle, which waits for another reason.
+            assert(isNew == (FastActorPlay[which] == 0 && which != twv::vita::FastObstacle));
+            actors += isNew;
+        }
+        for (unsigned option = 0; option < twv::vita::FastPainterOptionCount; ++option) {
+            const bool isNew = twv::vita::FastPainterPlay[option] == 0;
+            assert(state.fastPainter[option] == (option == twv::vita::FastHud ? 0 : isNew ? mode :
+                                                 twv::vita::FastPainterPlay[option]));
+            painters += isNew;
+        }
+        assert(actors == 10 && painters == 6);
+    }
+    fixedTicks = -1;
+    for (const char* bad : {"--vita-fast-new", "--vita-fast-new=", "--vita-fast-new=ON", "--vita-fast-new=1",
+                            "--vita-fast-new=on --vita-fast-new=on", "--vita-fast-new=o"})
+        checkRejected(run(bad));
     for (const char* bad : {"--vita-fast-obstacle=ON", "--vita-fast-obstacle=", "--vita-fast-obstacle",
                             "--vita-fast-obstacle=on --vita-fast-obstacle=off"})
         checkRejected(run(bad));
@@ -833,6 +866,22 @@ int main() {
     assert(state.gameArgs.back() == "--args-file-only");
     writeFile("ux0:data/twilight-vita/sequence_state.txt", "garbage");
     assert(run("--vita-clocks=system") == 7); assert(state.events.at("sequence_index") == 0);
+    // "chain" alone on a line, anywhere: a run that ends itself starts the next one, the last one does not.
+    for (const char* text : {"chain\na: --vita-exit-after=90\nb: --vita-exit-after=91\nc: --vita-exit-after=92\n",
+                             "a: --vita-exit-after=90\nb: --vita-exit-after=91\nc: --vita-exit-after=92\n  chain \r\n"}) {
+        writeFile("ux0:data/twilight-vita/sequence.txt", text);
+        std::filesystem::remove("ux0:data/twilight-vita/sequence_state.txt");
+        for (unsigned i = 0; i < 3; ++i) {
+            assert(run("--vita-clocks=system") == 7 && state.events.at("sequence_index") == i);
+            assert(state.events.at("sequence_count") == 3 && state.exitAfter == 90 + i && state.exitNext == (i < 2));
+        }
+        assert(run("--vita-exit-after=93") == 7 && state.events.at("sequence_complete") == 3);
+        assert(state.exitAfter == 93 && !state.exitNext);
+    }
+    writeFile("ux0:data/twilight-vita/sequence.txt", "a: --vita-exit-after=90\nb: --vita-exit-after=91\nchain: --vita-exit-after=92\n");
+    std::filesystem::remove("ux0:data/twilight-vita/sequence_state.txt");
+    for (unsigned i = 0; i < 3; ++i) assert(run(nullptr) == 7 && state.exitAfter == 90 + i && !state.exitNext);
+    assert(state.text.at("sequence_label") == "chain");
     writeFile("ux0:data/twilight-vita/sequence.txt", std::string(4097, '#'));
     checkRejected(run("--vita-clocks=system"));
     writeFile("ux0:data/twilight-vita/sequence.txt", std::string("x: ") + std::string(520, 'a'));
@@ -952,6 +1001,16 @@ int main() {
         checkRejected(run(bad));
         assert(state.compilerHeap == -1 && state.compilerReload == -1);
     }
+    // --vita-cpu-counters=off|on in every build; the console may refuse and the game starts all the same.
+    cpuCounterCalls = 0;
+    assert(run(nullptr) == 7 && run("--vita-cpu-counters=off") == 7 && cpuCounterCalls == 0);
+    assert(run("--vita-cpu-counters=on") == 7 && cpuCounterCalls == 1 && state.text.at("cpu_counters") == "on");
+    cpuCounterResult = -1;
+    assert(run("--vita-cpu-counters=on") == 7 && cpuCounterCalls == 2 && state.text.at("cpu_counters") == "refused");
+    cpuCounterResult = 0;
+    for (const char* bad : {"--vita-cpu-counters=", "--vita-cpu-counters=ON", "--vita-cpu-counters=1",
+                            "--vita-cpu-counters=on --vita-cpu-counters=off"})
+        checkRejected(run(bad)), assert(cpuCounterCalls == 2);
     // --vita-os-forget=on|count|off in every build and with any renderer (the side tables are the
     // game's): the three words, once, nothing else.
     assert(run("--vita-os-forget=on") == 7 && state.osForget == 0 && state.text.at("os_forget_requested") == "on");

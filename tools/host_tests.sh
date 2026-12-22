@@ -103,6 +103,10 @@ ${CXX:-g++} -std=c++20 -O1 -g -Wall -Wextra -Werror -fsanitize=address,undefined
   -DTWV_VITA_BENCHMARK=0 -DTWV_TEST_PLAY_PROFILE=1 -I "$repo/platform/vita" -I "$out" \
   "$repo/tests/clock_entry_test.cpp" -o "$out/clock_entry_test_profile"
 "$out/clock_entry_test_profile"
+# --vita-cpu-counters against a fake Perf module.
+${CXX:-g++} -std=c++20 -O1 -g -Wall -Wextra -Werror -fsanitize=address,undefined -I "$repo/tests/fake_perf" \
+  -I "$repo/platform/vita" "$repo/tests/cpu_counters_test.cpp" -o "$out/cpu_counters_test"
+"$out/cpu_counters_test"
 python3 "$repo/tools/copy_stream_test_fixture.py" --output-dir "$out/copy-stream"
 ${CXX:-g++} -std=c++20 -O1 -g -Wall -Wextra -Werror -fsanitize=address,undefined -DTARGET_VITA=1 \
   -I "$out/copy-stream" "$repo/tests/copy_stream_test.cpp" -o "$out/copy_stream_test"
