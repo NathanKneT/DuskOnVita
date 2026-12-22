@@ -148,19 +148,22 @@ extern "C" void twv_vita_sync_loads_select(int on) {
     twv_sync_loads_mode = on ? 1 : 0;
     sSyncThread = sceKernelGetThreadId();
 }
+// One pause of a wait; false once it has lasted 15 s (patches/dusklight/0104 waits for the sound banks with it).
+extern "C" bool twv_vita_sync_load_pause(unsigned turn) {
+    if (turn == 30000) {
+        ++sSyncTimeouts;
+        twv::vita::telemetryEvent("sync_loads_timeouts", (long long)sSyncTimeouts);
+        return false;
+    }
+    if (turn == 0) ++sSyncWaits;
+    sceKernelDelayThread(500);
+    ++sSyncSleeps;
+    return true;
+}
 extern "C" void twv_vita_sync_load_wait(const bool* done) {
     if (!done || sceKernelGetThreadId() != sSyncThread) return;
     const volatile bool* flag = done;
-    ++sSyncWaits;
-    for (unsigned i = 0; !*flag; ++i) {
-        if (i == 30000) {
-            ++sSyncTimeouts;
-            twv::vita::telemetryEvent("sync_loads_timeouts", (long long)sSyncTimeouts);
-            return;
-        }
-        sceKernelDelayThread(500);
-        ++sSyncSleeps;
-    }
+    for (unsigned turn = 0; !*flag && twv_vita_sync_load_pause(turn); ++turn) {}
 }
 
 // patches/dusklight/0062: draws that drew random numbers, per actor type.

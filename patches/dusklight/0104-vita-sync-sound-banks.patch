@@ -1,0 +1,29 @@
+Vita, test only: --vita-sync-loads=on also waits for the sound banks of a new place. Its scene starts once they are
+there (phase_3, d_s_play.cpp), and the sound's own thread reads them in its own time: the place took one game tick
+more or less from run to run, and two runs of the same places parted there. Off, nothing changes.
+
+--- a/src/Z2AudioLib/Z2SceneMgr.cpp
++++ b/src/Z2AudioLib/Z2SceneMgr.cpp
+@@ -1806,7 +1806,22 @@ void Z2SceneMgr::_load1stWaveInner_2() {
+     }
+ }
+ 
++#if TARGET_VITA
++extern "C" int twv_sync_loads_mode;
++extern "C" bool twv_vita_sync_load_pause(unsigned turn);
++#endif
++
+ bool Z2SceneMgr::check1stDynamicWave() {
++#if TARGET_VITA
++    // --vita-sync-loads (test only): the banks are read by the sound's own thread, in its own time.
++    if (twv_sync_loads_mode != 0 && load1stWait == 0) {
++        for (unsigned turn = 0; getSeLoadStatus(requestSeWave_1) == 1 || getBgmLoadStatus(requestBgmWave_1) == 1; ++turn) {
++            if (!twv_vita_sync_load_pause(turn)) {
++                break;
++            }
++        }
++    }
++#endif
+     return load1stWait != 0 || getSeLoadStatus(requestSeWave_1) == 1 || getBgmLoadStatus(requestBgmWave_1) == 1;
+ }
+ 
