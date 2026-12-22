@@ -73,13 +73,19 @@ extern "C" uint32_t twv_gpu_features(void){return gpuFeatures;}
 // --vita-fast-pipeline-info (runtime/fast_painter.hpp option 3): the start-up choice, and whether the
 // last lookup returned this pipeline for this config object (gfx_vgl/pipeline_fast.cpp).
 int infoFastMode=0;uint32_t resolvedPipeline=UINT32_MAX;const void* resolvedConfig=nullptr;
+// --vita-fast-pipeline-regs: that lookup found the pipeline by its registers, the config was not filled.
+bool resolvedUnfilled=false;
 // Weak, as backend.cpp declares them (it tests their addresses); defined after the callback.
 extern "C" int twv_vita_fast_painter_mode(unsigned option) __attribute__((weak));
 extern "C" int twv_vita_pipeline_ref_resolved(uint32_t pipeline,const void* config) noexcept __attribute__((weak));
+extern "C" int twv_vita_pipeline_config_unfilled(uint32_t pipeline,const void* config) noexcept __attribute__((weak));
 #include "pipeline_info_callback.inc"
 extern "C" int twv_vita_fast_painter_mode(unsigned option){return option==3?infoFastMode:0;}
 extern "C" int twv_vita_pipeline_ref_resolved(uint32_t pipeline,const void* config) noexcept{
  return pipeline==resolvedPipeline&&config==resolvedConfig;
+}
+extern "C" int twv_vita_pipeline_config_unfilled(uint32_t pipeline,const void* config) noexcept{
+ return resolvedUnfilled&&pipeline==resolvedPipeline&&config==resolvedConfig;
 }
 
 namespace aurora::gx {
@@ -136,7 +142,7 @@ static void reset(){
  twv::vgl::pipelines.clear();aurora::gx::fifo::sDrawCache={};g_gxState={};nextConfig={};
  events.clear();textureCalls=uniformCalls=bindCalls=storageCalls=disableReason=0;
  gfx::drawCalls=gfx::pipelineCalls=0;gfx::layoutKey=1;selected=false;bindGeneration=17;sPipelineInfoReuse={};
- gpuFeatures=0;infoFastMode=0;resolvedPipeline=UINT32_MAX;resolvedConfig=nullptr;
+ gpuFeatures=0;infoFastMode=0;resolvedPipeline=UINT32_MAX;resolvedConfig=nullptr;resolvedUnfilled=false;
  test_pipeline_info_copy=twv_vita_pipeline_info_copy;
 }
 static PipelineConfig config(unsigned iteration){
@@ -329,6 +335,43 @@ static void pipeline_info_fast(){
  resolvedPipeline=0;resolvedConfig=&a;copy(0,a);
  assert(sPipelineInfoReuse.infoSkipped==0&&sPipelineInfoReuse.infoChecked==0);
 }
+// --vita-fast-pipeline-regs: a config the lookup left as it was is never read: the pipeline's info is
+// returned, and checked on every 128th call against the pipeline's own config.
+static void pipeline_unfilled(){
+ const auto a=config(31),b=config(32);
+ for(int fast:{0,1,2})for(bool memo:{false,true}){
+  reset();infoFastMode=fast;gpuFeatures=memo?TwvGpuFeaturePipelineMemo:0;
+  twv::vgl::pipelines.push_back({a,build_shader_info(a.shaderConfig)});
+  twv::vgl::pipelines.push_back({b,build_shader_info(b.shaderConfig)});
+  assert(!same_shader_info(twv::vgl::pipelines[0].info,twv::vgl::pipelines[1].info));
+  auto stale=b;ShaderInfo out{};
+  resolvedConfig=&stale;resolvedPipeline=1;assert(twv_vita_pipeline_info_copy(1,&stale,&out)); // filled
+  assert(same_shader_info(out,twv::vgl::pipelines[1].info));
+  resolvedUnfilled=true;resolvedPipeline=0;
+  for(unsigned i=2;i<=256;++i){
+   out={};assert(twv_vita_pipeline_info_copy(0,&stale,&out)&&same_shader_info(out,twv::vgl::pipelines[0].info));
+  }
+  assert(!std::memcmp(&stale,&b,sizeof b)&&sPipelineInfoReuse.oracleChecks==3&&sPipelineInfoReuse.reused==256);
+  assert(sPipelineInfoReuse.memoHits==0&&sPipelineInfoReuse.memoPipeline!=0);
+  // Filled again: the next check is made against the config itself.
+  resolvedUnfilled=false;resolvedPipeline=1;assert(twv_vita_pipeline_info_copy(1,&stale,&out));
+  assert(same_shader_info(out,twv::vgl::pipelines[1].info));
+  for(unsigned wanted:{102u,103u}){
+   const auto child=fork();assert(child>=0);
+   if(child==0){
+    std::signal(SIGABRT,[](int){_exit(100+int(disableReason));});
+    if(wanted==102){ // a damaged info, seen on the 128th call
+     resolvedUnfilled=true;resolvedPipeline=0;twv::vgl::pipelines[0].info.sampledTextures.flip(0);
+     for(unsigned i=0;i<128;++i)twv_vita_pipeline_info_copy(0,&stale,&out);
+    } else { // the config of another pipeline, when the lookup says it filled it
+     resolvedPipeline=UINT32_MAX;twv_vita_pipeline_info_copy(0,&stale,&out);
+    }
+    _exit(2);
+   }
+   int status=0;assert(waitpid(child,&status,0)==child&&WIFEXITED(status)&&unsigned(WEXITSTATUS(status))==wanted);
+  }
+ }
+}
 static void bounded_corruption_death(){
  reset();nextConfig=config(13);twv::vgl::pipelines.push_back({nextConfig,build_shader_info(nextConfig.shaderConfig)});
  ShaderInfo output{};
@@ -346,6 +389,6 @@ int main(){
  compare_frontend();lifecycle_and_sampling();lifecycle_and_sampling(true);texture_transitions();
  pipeline_invalidations();fallback_and_off();
  for(unsigned mutation=0;mutation<17;++mutation)mutation_death(mutation);
- bounded_corruption_death();pipeline_memo();pipeline_info_fast();
- std::printf("pipeline_info_reuse_test: compile=%d; real builder fields/config cases, frontend submission/texture transitions, cache hits/growth/clear, bounded oracle, 17 corruption deaths, the pipeline memo and the fast info check passed\n",TWV_VITA_GX_FAST_DECODE);
+ bounded_corruption_death();pipeline_memo();pipeline_info_fast();pipeline_unfilled();
+ std::printf("pipeline_info_reuse_test: compile=%d; real builder fields/config cases, frontend submission/texture transitions, cache hits/growth/clear, bounded oracle, 17 corruption deaths, the pipeline memo, the fast info check and the unfilled configs passed\n",TWV_VITA_GX_FAST_DECODE);
 }

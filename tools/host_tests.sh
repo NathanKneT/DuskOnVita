@@ -27,6 +27,19 @@ for compiled in 0 1; do
     "$repo/tests/gx_decode_verify_test.cpp" -o "$out/gx_decode_verify_$compiled"
   "$out/gx_decode_verify_$compiled"
 done
+# --vita-fast-pipeline-regs: through Aurora's register handlers and the real pipeline_fast.cpp, a pipeline found by
+# the registers is the one its config gives, and every register bit that changes the config changes the key.
+python3 "$repo/tools/pipeline_regs_fixture.py" --output-dir "$out/gx-oracle"
+for source in "$out/gx-oracle/pipeline_fast/pipeline_fast.cpp" "$repo/tests/pipeline_regs_test.cpp"; do
+  ${CXX:-g++} -std=c++20 -O1 -g -Wall -Wextra -Werror -Wno-deprecated-copy -Wno-parentheses -Wno-implicit-fallthrough \
+    -Wno-unused-parameter -fsanitize=address,undefined -DTARGET_PC=1 -DTWV_VITA_GX_FAST_DECODE=1 \
+    -I "$out/gx-oracle" -I "$out/gx-oracle/include" -I "$repo/tests" -I "$out/gx-oracle/pipeline_fast" \
+    -I "$repo/platform/vita" -I "$repo/platform/vita/gfx_vgl" -c "$source" -o "$out/gx-oracle/$(basename "$source" .cpp).o"
+done
+${CXX:-g++} -fsanitize=address,undefined "$out/gx-oracle/pipeline_fast.o" "$out/gx-oracle/pipeline_regs_test.o" \
+  -o "$out/pipeline_regs_test"
+for mode in 0 1 2; do "$out/pipeline_regs_test" "$mode"; done
+for mode in 1 2; do "$out/pipeline_regs_test" "$mode" wrong; done
 python3 "$repo/tools/pipeline_info_reuse_fixture.py" --output-dir "$out"
 for mode in off on ref; do
   compiled=1; reference=0

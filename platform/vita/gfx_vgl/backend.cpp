@@ -78,6 +78,8 @@ struct DrawSplit {
 }
 // gfx_vgl/pipeline_fast.cpp: whether the last pipeline_ref call returned `pipeline` for `config`.
 extern "C" int twv_vita_pipeline_ref_resolved(uint32_t pipeline,const void* config) noexcept __attribute__((weak));
+// The same, when that config was left unfilled (--vita-fast-pipeline-regs).
+extern "C" int twv_vita_pipeline_config_unfilled(uint32_t pipeline,const void* config) noexcept __attribute__((weak));
 // runtime/fast_painter.cpp: the start-up choice of a --vita-fast-<name> option.
 extern "C" int twv_vita_fast_painter_mode(unsigned option) __attribute__((weak));
 // gfx_gxm/gxm_backend.cpp: whether the program that just failed may compile later (push_draw_command).
@@ -525,12 +527,17 @@ extern "C" int twv_vita_pipeline_info_copy(uint32_t pipeline,const aurora::gx::P
  // check against the stored one: the whole-config comparison runs against the hot copy instead of
  // the pipeline's own, rarely cached, config.
  auto& memo=sPipelineInfoReuse;
+ // --vita-fast-pipeline-regs: the lookup found the pipeline by its registers and `expected` was not
+ // filled; the pipeline's own config is what it would hold.
+ const bool unfilled=pipeline<twv::vgl::pipelines.size() && twv_vita_pipeline_config_unfilled &&
+  twv_vita_pipeline_config_unfilled(pipeline,expected);
+ if(unfilled)expected=&twv::vgl::pipelines[pipeline].config;
  if(memo.memoOn<0)memo.memoOn=(twv_gpu_features()&TwvGpuFeaturePipelineMemo)!=0;
  // --vita-fast-pipeline-info: FastPipelineInfo is option 3 of runtime/fast_painter.hpp.
  if(memo.infoFast<0)memo.infoFast=twv_vita_fast_painter_mode?twv_vita_fast_painter_mode(3):0;
  const bool resolved=memo.infoFast>0 && pipeline<twv::vgl::pipelines.size() && twv_vita_pipeline_ref_resolved &&
   twv_vita_pipeline_ref_resolved(pipeline,expected);
- const bool trusted=resolved && memo.infoFast==1;
+ const bool trusted=unfilled || (resolved && memo.infoFast==1);
  if(trusted)++memo.infoSkipped;
  else if(resolved)++memo.infoChecked;
  const bool remembered=!trusted && memo.memoOn && pipeline==memo.memoPipeline &&

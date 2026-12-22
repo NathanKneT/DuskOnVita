@@ -34,6 +34,11 @@ extern "C" void twv_gx_fast_draw_runs_census(uint32_t* counts, unsigned n) noexc
 // patches/aurora/0034 (command_processor.cpp), --vita-fast-shape-mtx=verify: matrix pairs compared, different.
 extern "C" void twv_gx_pn_mtx_checks(uint32_t* counts) noexcept __attribute__((weak));
 
+// gfx_vgl/pipeline_fast.cpp, --vita-fast-pipeline-regs: its mode and counts (pipelines found by registers,
+// of those looked up by the config too, register sets seen, sets held now, draws before every register
+// was written, checks that gave another pipeline).
+extern "C" int twv_vita_pipeline_regs_stats(uint32_t* counts, unsigned n) noexcept __attribute__((weak));
+
 // gfx_vgl/backend.cpp: 1 while the backend drops every draw into an offscreen framebuffer.
 extern "C" int twv_vita_offscreen_draws_dropped(void) __attribute__((weak));
 
@@ -113,6 +118,16 @@ void receipts() {
         twv::vita::telemetryEvent("fast_shape_mtx_verified", checks[0]);
         twv::vita::telemetryEvent("fast_shape_mtx_mismatches", checks[1]);
         sShapeMtxReported = checks[1];
+    }
+    if (twv_vita_pipeline_regs_stats && sModes[twv::vita::FastPipelineRegs] != twv::vita::FastOff) {
+        uint32_t p[6] = {};
+        twv::vita::telemetryEvent("fast_pipeline_regs_mode", twv_vita_pipeline_regs_stats(p, 6));
+        twv::vita::telemetryEvent("fast_pipeline_regs_found", p[0]);
+        twv::vita::telemetryEvent("fast_pipeline_regs_checked", p[1]);
+        twv::vita::telemetryEvent("fast_pipeline_regs_sets", p[2]);
+        twv::vita::telemetryEvent("fast_pipeline_regs_held", p[3]);
+        twv::vita::telemetryEvent("fast_pipeline_regs_unwritten", p[4]);
+        twv::vita::telemetryEvent("fast_pipeline_regs_mismatches", p[5]);
     }
     if (sModes[twv::vita::FastLeaves] != twv::vita::FastOff) {
         twv::vita::telemetryEvent("fast_leaves_mode", sModes[twv::vita::FastLeaves]);

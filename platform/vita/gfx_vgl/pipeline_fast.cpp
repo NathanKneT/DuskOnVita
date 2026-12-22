@@ -10,12 +10,19 @@
 //    (pipeline_fast_*_mismatch) and the original result is used.
 // --vita-gxm-pipeline-memo=on (GXM only) adds a memo of the last key in front of the index
 // (pipeline_fast.hpp LastKeyMemo); with verify, each memo answer is checked against the original.
+// --vita-fast-pipeline-regs=off|on|verify (runtime/fast_painter.hpp), on top of on: the pipeline is
+// first looked up by the GX registers its config is made of (pipeline_regs.hpp). A set of registers
+// already seen gives the pipeline at once; the config is then not filled and the compact key not made.
+// One found pipeline in 128 goes through the config too, and a different one turns the switch off.
+// verify: every one does.
 // Runs on the FIFO's thread, like the functions it wraps.
 #include "decode_probe.hpp"
 #include "gx/gx.hpp"
 #include "gx/pipeline.hpp"
 #include "internal.hpp"
 #include "pipeline_fast.hpp"
+#include "pipeline_regs.hpp"
+#include "runtime/telemetry.hpp"
 #include <bit>
 
 using aurora::gx::PipelineConfig;
@@ -27,6 +34,7 @@ extern "C" aurora::gfx::PipelineRef __real__ZN6aurora3gfx12pipeline_refINS_2gx14
 extern "C" void twv_decode_probe_mark(unsigned kind) noexcept __attribute__((weak));
 extern "C" bool twv_decode_probe_timing() noexcept __attribute__((weak));
 extern "C" uint64_t twv_vgl_time_us(void);
+extern "C" int twv_vita_fast_painter_mode(unsigned option) __attribute__((weak)); // runtime/fast_painter.hpp
 
 namespace aurora::gx {
 namespace {
@@ -121,6 +129,16 @@ uint64_t sResolvedId=0;
 struct {uint32_t populates,lookups,hits,misses,timedPopulates,timedLookups,populateUs,lookupUs,
         memoHits,memoChecks;} sPending{};
 
+// --vita-fast-pipeline-regs: what the last populate found, for the lookup that follows it.
+struct {
+  int mode=-1; // -1 until read at the first draw, then 0 off, 1 on, 2 verify
+  enum {Nothing,Found,Check,New} last=Nothing; // Found: the config was not filled
+  uint32_t id=0,hash=0;
+  twv::vgl::PipelineRegsKey key;
+  twv::vgl::PipelineRegsTable table;
+  uint32_t found=0,added=0,unwritten=0,checked=0,mismatches=0;
+} sRegs;
+
 // Read at the first lookup: the GPU features are chosen at start-up, before any draw.
 bool memo_on() noexcept {
   static const bool on=(twv_gpu_features()&TwvGpuFeaturePipelineMemo)!=0;
@@ -159,6 +177,21 @@ extern "C" int twv_vita_pipeline_fast_select(int mode) {
 }
 
 namespace {
+// True when the registers give a pipeline already seen: `config` is left as it was, but for the field
+// the draw reads from it (command_processor.cpp push_gx_draw).
+bool populate_by_regs(PipelineConfig& config,GXPrimitive primitive,GXVtxFmt fmt) noexcept {
+  const auto& state=aurora::gx::g_gxState;
+  const unsigned lineMode=primitive==GX_LINES?1:primitive==GX_LINESTRIP?2:primitive==GX_POINTS?3:0;
+  sRegs.last=sRegs.Nothing;
+  if(!twv::vgl::pipeline_regs_key(state,fmt,lineMode,sRegs.key)) {++sRegs.unwritten;return false;}
+  sRegs.hash=twv::vgl::pipeline_regs_hash(sRegs.key);
+  sRegs.id=sRegs.table.find(sRegs.key,sRegs.hash);
+  if(sRegs.id==twv::vgl::PipelineRegsTable::Missing) {sRegs.last=sRegs.New;return false;}
+  sRegs.last=sRegs.mode==1 && ++sRegs.found%128!=0 ? sRegs.Found : sRegs.Check;
+  if(sRegs.last==sRegs.Check)return false;
+  config.shaderConfig.fogRangeEnabled=state.fog.rangeEnabled;
+  return true;
+}
 void populate(PipelineConfig& config,GXPrimitive primitive,GXVtxFmt fmt) noexcept {
   if(sMode==Off || &config!=sSynced) {
     __real__ZN6aurora2gx24populate_pipeline_configERNS0_14PipelineConfigE11GXPrimitive8GXVtxFmt(config,primitive,fmt);
@@ -166,6 +199,8 @@ void populate(PipelineConfig& config,GXPrimitive primitive,GXVtxFmt fmt) noexcep
     return;
   }
   ++sPending.populates;
+  if(sRegs.mode<0)sRegs.mode=sMode==On && twv_vita_fast_painter_mode?twv_vita_fast_painter_mode(16):0;
+  if(sRegs.mode!=0 && populate_by_regs(config,primitive,fmt))return;
   aurora::gx::populate_in_place(config,primitive,fmt);
   if(sMode!=Verify)return;
   __real__ZN6aurora2gx24populate_pipeline_configERNS0_14PipelineConfigE11GXPrimitive8GXVtxFmt(sCheck,primitive,fmt);
@@ -176,7 +211,7 @@ void populate(PipelineConfig& config,GXPrimitive primitive,GXVtxFmt fmt) noexcep
     twv::vgl::count("pipeline_fast_populate_checks");
   }
 }
-aurora::gfx::PipelineRef lookup(const PipelineConfig& config) {
+aurora::gfx::PipelineRef lookup_config(const PipelineConfig& config) {
   if(sMode==Off)return __real__ZN6aurora3gfx12pipeline_refINS_2gx14PipelineConfigEEEjRKT_(config);
   const auto key=twv::vgl::pipeline_compact_key(config);
   const bool memo=memo_on();
@@ -208,6 +243,24 @@ aurora::gfx::PipelineRef lookup(const PipelineConfig& config) {
   const auto id=__real__ZN6aurora3gfx12pipeline_refINS_2gx14PipelineConfigEEEjRKT_(config);
   sIndex.insert(hash,key,id);
   if(memo)sMemo.store(key,id);
+  return id;
+}
+aurora::gfx::PipelineRef lookup(const PipelineConfig& config) {
+  const auto last=sRegs.last;
+  if(last==sRegs.Found)return sRegs.id; // `last` stays: the config was not filled (below)
+  sRegs.last=sRegs.Nothing;
+  const auto id=lookup_config(config);
+  if(last==sRegs.New) {
+    sRegs.table.insert(sRegs.key,sRegs.hash,id);++sRegs.added;
+  } else if(last==sRegs.Check) {
+    ++sRegs.checked;
+    if(id!=sRegs.id) {
+      ++sRegs.mismatches;
+      twv::vita::telemetryEvent("fast_pipeline_regs_mismatch",sRegs.mismatches);
+      sRegs.table.clear();
+      if(sRegs.mode==1)sRegs.mode=0;
+    }
+  }
   return id;
 }
 }
@@ -248,4 +301,17 @@ extern "C" aurora::gfx::PipelineRef __wrap__ZN6aurora3gfx12pipeline_refINS_2gx14
 // the configs are).
 extern "C" int twv_vita_pipeline_ref_resolved(uint32_t pipeline,const void* config) noexcept {
   return sResolvedConfig==config && sResolvedId==pipeline;
+}
+// --vita-fast-pipeline-regs: the last lookup returned this pipeline for this config object without the
+// config being filled; the pipeline's own config is what it would hold.
+extern "C" int twv_vita_pipeline_config_unfilled(uint32_t pipeline,const void* config) noexcept {
+  return sRegs.last==sRegs.Found && sResolvedConfig==config && sResolvedId==pipeline;
+}
+// Mode, lookups by registers (all, checked against the config), sets seen, sets now in the table, draws
+// before every register was written, mismatches (runtime/fast_painter.cpp).
+extern "C" int twv_vita_pipeline_regs_stats(uint32_t* counts,unsigned n) noexcept {
+  const uint32_t values[6]={sRegs.found+(sRegs.mode==2?sRegs.checked:0),sRegs.checked,sRegs.added,
+                            sRegs.table.size(),sRegs.unwritten,sRegs.mismatches};
+  for(unsigned i=0;i<n && i<6;++i)counts[i]=values[i];
+  return sRegs.mode<0?0:sRegs.mode;
 }

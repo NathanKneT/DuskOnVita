@@ -410,6 +410,26 @@ PROGRAM_RETRY_RECEIPTS = ('  if(retry) twv::vita::telemetryEvent("gfx_pipeline_r
                           '  twv::vita::telemetryEvent("gfx_vertex_uniform_vectors",',
                           "  else { // the variant's receipts, at its first attempt only\n", '  }\n')
 
+# --vita-fast-pipeline-regs: the shader-info query for a pipeline found by its registers, whose config
+# was not filled (gfx_vgl/pipeline_fast.cpp). Outside the sampled-texture loop.
+PIPELINE_REGS = [
+    ('extern "C" int twv_vita_pipeline_ref_resolved(uint32_t pipeline,const void* config) noexcept __attribute__((weak));\n',
+     'extern "C" int twv_vita_pipeline_ref_resolved(uint32_t pipeline,const void* config) noexcept __attribute__((weak));\n'
+     '// The same, when that config was left unfilled (--vita-fast-pipeline-regs).\n'
+     'extern "C" int twv_vita_pipeline_config_unfilled(uint32_t pipeline,const void* config) noexcept __attribute__((weak));\n'),
+    (' auto& memo=sPipelineInfoReuse;\n'
+     ' if(memo.memoOn<0)',
+     ' auto& memo=sPipelineInfoReuse;\n'
+     ' // --vita-fast-pipeline-regs: the lookup found the pipeline by its registers and `expected` was not\n'
+     " // filled; the pipeline's own config is what it would hold.\n"
+     ' const bool unfilled=pipeline<twv::vgl::pipelines.size() && twv_vita_pipeline_config_unfilled &&\n'
+     '  twv_vita_pipeline_config_unfilled(pipeline,expected);\n'
+     ' if(unfilled)expected=&twv::vgl::pipelines[pipeline].config;\n'
+     ' if(memo.memoOn<0)'),
+    (' const bool trusted=resolved && memo.infoFast==1;\n',
+     ' const bool trusted=unfilled || (resolved && memo.infoFast==1);\n'),
+]
+
 def program_retry_receipts(expected):
     head, first, last, opening, closing = PROGRAM_RETRY_RECEIPTS
     if expected.count(head) != 1 or expected.count(first) != 1 or expected.count(last) != 1:
@@ -423,8 +443,8 @@ def program_retry_receipts(expected):
 
 def audited(original):
     """The baseline with the C03 replacement, the G2 insertions (each after its anchor line), the
-    off-screen edits, the pipeline memo, the g4 console fixes, the fast info check and the program
-    retry."""
+    off-screen edits, the pipeline memo, the g4 console fixes, the fast info check, the program
+    retry and the register lookup."""
     expected = original.replace(OLD, NEW, 1)
     for anchor, inserted in G2_INSERTIONS:
         if expected.count(anchor) != 1:
@@ -469,6 +489,10 @@ def audited(original):
     for old, new in PROGRAM_RETRY:
         if expected.count(old) != 1:
             raise SystemExit('Audited program-retry edit no longer matches the baseline: ' + old[:60])
+        expected = expected.replace(old, new, 1)
+    for old, new in PIPELINE_REGS:
+        if expected.count(old) != 1:
+            raise SystemExit('Audited pipeline-regs edit no longer matches the baseline: ' + old[:60])
         expected = expected.replace(old, new, 1)
     return program_retry_receipts(expected)
 
