@@ -28,7 +28,8 @@ void set_logical_scissor(const gfx::ClipRect&) noexcept {}
 void copy_tex(const void*, GXBool) noexcept {}
 }
 #define TWV_GX_DECODE_REF 0
-extern "C" int twv_vita_gx_fast_enabled(void) noexcept { return 1; }
+static int fastDecode = 1;
+extern "C" int twv_vita_gx_fast_enabled(void) noexcept { return fastDecode; }
 #include "gx_decode_regs.inc"
 
 using namespace aurora::gx;
@@ -277,8 +278,9 @@ static void unwritten() {
                 refused, changed);
 }
 
-// Draws as the command processor makes them, on the real pipeline_fast.cpp.
-static void draws(unsigned rounds) {
+// Draws as the command processor makes them, on the real pipeline_fast.cpp. From `slowFrom` on without the
+// fast register decode: every draw then reads the whole config (aurora 0004), so none may leave it as it was.
+static void draws(unsigned rounds, unsigned slowFrom) {
     static PipelineConfig config; // Aurora's draw cache keeps one
     std::map<std::vector<uint32_t>, uint32_t> seen;
     unsigned unfilled = 0;
@@ -300,6 +302,7 @@ static void draws(unsigned rounds) {
     }
     size_t material = 0;
     for (unsigned i = 0; i < rounds; ++i) {
+        fastDecode = i < slowFrom;
         if (v(3)) material = v(uint32_t(materials.size()));
         const Material& m = materials[material];
         for (size_t r = 0; r < regs.size(); ++r) write(regs[r], m.values[r]);
@@ -316,6 +319,7 @@ static void draws(unsigned rounds) {
         const PipelineConfig expected = config_now(p, f);
         assert(id < pipelines.size() && std::memcmp(&pipelines[id], &expected, sizeof expected) == 0);
         assert(config.shaderConfig.fogRangeEnabled == expected.shaderConfig.fogRangeEnabled);
+        assert(fastDecode || std::memcmp(&config, &expected, sizeof expected) == 0);
         if (twv_vita_pipeline_config_unfilled(id, &config)) ++unfilled;
         else assert(std::memcmp(&config, &expected, sizeof expected) == 0);
         assert(!twv_vita_pipeline_config_unfilled(id + 1, &config) && !twv_vita_pipeline_config_unfilled(id, &expected));
@@ -325,8 +329,8 @@ static void draws(unsigned rounds) {
     }
     uint32_t c[6] = {};
     const int mode = twv_vita_pipeline_regs_stats(c, 6);
-    assert(mode == regsMode && c[5] == 0 && mismatchEvents == 0);
-    if (mode == 0) assert(!unfilled && !c[0]);
+    assert(mode == (slowFrom < rounds ? 0 : regsMode) && c[5] == 0 && mismatchEvents == 0);
+    if (regsMode == 0 || slowFrom == 0) assert(!unfilled && !c[0]);
     if (mode == 1) assert(unfilled > rounds / 4 && c[0] > unfilled && c[0] - unfilled == c[1] && c[1] >= c[0] / 128);
     if (mode == 2) assert(!unfilled && c[0] == c[1] && c[1] > rounds / 4);
     if (mode) assert(c[2] >= seen.size() && c[3] <= twv::vgl::PipelineRegsTable::MaxEntries);
@@ -378,6 +382,12 @@ static void table() {
 
 int main(int argc, char** argv) {
     regsMode = argc > 1 ? std::atoi(argv[1]) : 1;
+    if (argc > 2 && std::strcmp(argv[2], "slow") == 0) {
+        const unsigned from = argc > 3 ? unsigned(std::atoi(argv[3])) : 0;
+        assert(twv_vita_pipeline_fast_select(1));
+        draws(12000, from);
+        return 0;
+    }
     assert(twv_vita_pipeline_fast_select(1));
     unwritten();
     if (argc > 2) {
@@ -389,5 +399,5 @@ int main(int argc, char** argv) {
         table();
         bits();
     }
-    draws(60000);
+    draws(60000, 60000);
 }

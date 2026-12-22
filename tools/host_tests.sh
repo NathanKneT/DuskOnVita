@@ -60,7 +60,7 @@ done
 ${CXX:-g++} -fsanitize=address,undefined "$out/gx-oracle/pipeline_fast.o" "$out/gx-oracle/pipeline_regs_test.o" \
   -o "$out/pipeline_regs_test"
 for mode in 0 1 2; do "$out/pipeline_regs_test" "$mode"; done
-for mode in 1 2; do "$out/pipeline_regs_test" "$mode" wrong; done
+for mode in 1 2; do "$out/pipeline_regs_test" "$mode" wrong; "$out/pipeline_regs_test" "$mode" slow; "$out/pipeline_regs_test" "$mode" slow 6000; done
 python3 "$repo/tools/pipeline_info_reuse_fixture.py" --output-dir "$out"
 for mode in off on ref; do
   compiled=1; reference=0

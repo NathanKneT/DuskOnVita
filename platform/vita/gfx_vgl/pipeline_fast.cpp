@@ -17,6 +17,7 @@
 // verify: every one does.
 // Runs on the FIFO's thread, like the functions it wraps.
 #include "decode_probe.hpp"
+#include "gx_fast_api.h"
 #include "gx/gx.hpp"
 #include "gx/pipeline.hpp"
 #include "internal.hpp"
@@ -177,6 +178,13 @@ extern "C" int twv_vita_pipeline_fast_select(int mode) {
 }
 
 namespace {
+bool by_regs() noexcept {
+  if(sRegs.mode<0)sRegs.mode=sMode==On && twv_vita_fast_painter_mode?twv_vita_fast_painter_mode(16):0;
+  // With the original register decode, also after the fast one gave up, the draw makes its shader
+  // info from this config (aurora 0004): it is filled at every draw.
+  if(sRegs.mode!=0 && !twv_vita_gx_fast_enabled()) {sRegs.mode=0;sRegs.last=sRegs.Nothing;}
+  return sRegs.mode!=0;
+}
 // True when the registers give a pipeline already seen: `config` is left as it was, but for the field
 // the draw reads from it (command_processor.cpp push_gx_draw).
 bool populate_by_regs(PipelineConfig& config,GXPrimitive primitive,GXVtxFmt fmt) noexcept {
@@ -199,8 +207,7 @@ void populate(PipelineConfig& config,GXPrimitive primitive,GXVtxFmt fmt) noexcep
     return;
   }
   ++sPending.populates;
-  if(sRegs.mode<0)sRegs.mode=sMode==On && twv_vita_fast_painter_mode?twv_vita_fast_painter_mode(16):0;
-  if(sRegs.mode!=0 && populate_by_regs(config,primitive,fmt))return;
+  if(by_regs() && populate_by_regs(config,primitive,fmt))return;
   aurora::gx::populate_in_place(config,primitive,fmt);
   if(sMode!=Verify)return;
   __real__ZN6aurora2gx24populate_pipeline_configERNS0_14PipelineConfigE11GXPrimitive8GXVtxFmt(sCheck,primitive,fmt);

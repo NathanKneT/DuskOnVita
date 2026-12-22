@@ -1397,7 +1397,7 @@ void* build_gpu_vertices(const Pipeline& pipeline,const aurora::gx::DrawData& da
     // The same two packers over 256 vertices at a time: each block is a draw of its own that
     // starts where the previous one ended in the packet and in the output. With a scratch, a block
     // is decoded there and copied: a packet's bytes never leave the first-level cache in between.
-    const auto packBlocks=[&](uint8_t* output,unsigned& slotsOut,uint8_t* scratch=nullptr) {
+    const auto packBlocks=[&](uint8_t* output,unsigned& slotsOut,bool useWords,uint8_t* scratch=nullptr) {
       aurora::gx::DrawData block=data;
       slotsOut=1;
       for(uint32_t first=0;first<data.vtxCount;first+=BlockVertices) {
@@ -1411,7 +1411,7 @@ void* build_gpu_vertices(const Pipeline& pipeline,const aurora::gx::DrawData& da
 #endif
         unsigned slots=1;
         uint8_t* final=output+size_t(first)*layout.stride;uint8_t* target=scratch?scratch:final;
-        if(!pack(blockStage,target,slots,words))return false;
+        if(!pack(blockStage,target,slots,useWords))return false;
         if(scratch)std::memcpy(final,scratch,size_t(block.vtxCount)*layout.stride);
         slotsOut=std::max(slotsOut,slots);
       }
@@ -1421,7 +1421,7 @@ void* build_gpu_vertices(const Pipeline& pipeline,const aurora::gx::DrawData& da
       // The staging buffer holds one block at a time, except when a cache keeps the packet: it would
       // read it back from the GPU's uncached memory.
       const bool copyBlocks=words && decoded!=out && !smallCacheable && !(cacheable && cached.mayStore);
-      if(!(copyBlocks?packBlocks(out,pnSlots,decoded):packBlocks(decoded,pnSlots)))
+      if(!(copyBlocks?packBlocks(out,pnSlots,words,decoded):packBlocks(decoded,pnSlots,words)))
         {count("invalid_position_matrix");return nullptr;}
       if(copyBlocks){decoded=out;++decodeWordCopies;}
       ++decodeBlockPackets;decodeBlockVertices+=data.vtxCount;
@@ -1432,7 +1432,7 @@ void* build_gpu_vertices(const Pipeline& pipeline,const aurora::gx::DrawData& da
         unsigned blockSlots=1;
         if(scratch) {
           std::memcpy(scratch.get(),decoded,outputBytes); // bytes neither packer writes stay equal
-          const bool packedBlocks=packBlocks(scratch.get(),blockSlots);
+          const bool packedBlocks=packBlocks(scratch.get(),blockSlots,words);
           ++decodeBlockPackets;decodeBlockVertices+=data.vtxCount;++decodeBlockVerified;
           if(!packedBlocks || blockSlots!=pnSlots || std::memcmp(scratch.get(),decoded,outputBytes)!=0) {
             ++decodeBlockMismatches;
@@ -1442,12 +1442,17 @@ void* build_gpu_vertices(const Pipeline& pipeline,const aurora::gx::DrawData& da
       }
     }
     if(words){++decodeWordPackets;decodeWordVertices+=data.vtxCount;}
-    if(decodeWordsMode==2) { // verify: into a scratch where every byte differs, then compared
-      std::unique_ptr<uint8_t[]> scratch(new(std::nothrow) uint8_t[outputBytes]);
+    if(decodeWordsMode==2) {
+      // verify: into a scratch where every byte differs, then compared. A packet that "on" makes block
+      // by block is made so here too, each block in the buffer after the packet's, then copied.
+      const size_t blockBytes=blocks && decodeBlocksMode==1?size_t(BlockVertices)*layout.stride:0;
+      std::unique_ptr<uint8_t[]> scratch(new(std::nothrow) uint8_t[outputBytes+blockBytes]);
       if(scratch) {
         for(size_t i=0;i<outputBytes;++i)scratch[i]=uint8_t(~decoded[i]);
         unsigned wordSlots=1;
-        const bool made=pack(stage,scratch.get(),wordSlots,true);
+        const bool made=blockBytes?packBlocks(scratch.get(),wordSlots,true,scratch.get()+outputBytes)
+                                  :pack(stage,scratch.get(),wordSlots,true);
+        decodeWordCopies+=blockBytes!=0;
         ++decodeWordPackets;decodeWordVertices+=data.vtxCount;++decodeWordVerified;
         if(!made || wordSlots!=pnSlots || std::memcmp(scratch.get(),decoded,outputBytes)!=0) {
           ++decodeWordMismatches;
