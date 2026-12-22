@@ -49,3 +49,27 @@ inline uint32x2_t vget_low_u32(uint32x4_t v) {return uint32x2_t{v[0], v[1]};}
 inline uint32x2_t vget_high_u32(uint32x4_t v) {return uint32x2_t{v[2], v[3]};}
 inline uint32x2_t vorr_u32(uint32x2_t a, uint32x2_t b) {return a | b;}
 inline std::uint32_t vget_lane_u32(uint32x2_t v, int lane) {return v[lane];}
+typedef std::uint16_t uint16x8_t __attribute__((vector_size(16)));
+typedef std::uint16_t uint16x4_t __attribute__((vector_size(8)));
+inline uint32x4_t vld1q_u32(const std::uint32_t* p) {uint32x4_t v; std::memcpy(&v, p, 16); return v;}
+inline uint32x4_t vcgtq_f32(float32x4_t a, float32x4_t b) {
+    uint32x4_t r;
+    for (int i = 0; i < 4; ++i) r[i] = a[i] > b[i] ? ~0u : 0u;
+    return r;
+}
+inline uint32x4_t vbicq_u32(uint32x4_t a, uint32x4_t b) {return a & ~b;}
+inline uint8x8_t vbic_u8(uint8x8_t a, uint8x8_t b) {return a & ~b;}
+inline uint8x8_t vcreate_u8(std::uint64_t x) {uint8x8_t v; std::memcpy(&v, &x, 8); return v;}
+inline uint16x4_t vmovn_u32(uint32x4_t v) {uint16x4_t r; for (int i = 0; i < 4; ++i) r[i] = std::uint16_t(v[i]); return r;}
+inline uint8x8_t vmovn_u16(uint16x8_t v) {uint8x8_t r; for (int i = 0; i < 8; ++i) r[i] = std::uint8_t(v[i]); return r;}
+inline uint16x8_t vcombine_u16(uint16x4_t low, uint16x4_t high) {
+    uint16x8_t r;
+    for (int i = 0; i < 4; ++i) r[i] = low[i], r[i + 4] = high[i];
+    return r;
+}
+inline uint8x8_t vpadd_u8(uint8x8_t a, uint8x8_t b) {
+    uint8x8_t r;
+    for (int i = 0; i < 4; ++i) r[i] = std::uint8_t(a[2 * i] + a[2 * i + 1]), r[i + 4] = std::uint8_t(b[2 * i] + b[2 * i + 1]);
+    return r;
+}
+inline void vst1_lane_u8(std::uint8_t* p, uint8x8_t v, int lane) {*p = v[lane];}

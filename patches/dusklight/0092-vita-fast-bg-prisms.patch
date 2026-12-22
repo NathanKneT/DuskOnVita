@@ -1,0 +1,323 @@
+Vita: --vita-fast-bg-prisms=off|on|verify (switch "bg-prisms" of platform/vita/runtime/fast_actors.hpp).
+A question to a room's ground (floor, ceiling, water, walls) reads each triangle of the cells it
+crosses, then the triangle's normal, then its code, from three tables far apart, and nine triangles in
+ten turn out to be no ceiling, or no water. What the question asks of a triangle before its geometry
+never changes: it is kept in one byte per triangle, made from the original conditions the first time
+the triangle is met, and the triangles that fail it are not read. The bytes are dropped when the ground
+is created again or released. Verify reads every triangle, makes its byte again, and counts the
+triangles that would have been left out and that the question keeps.
+
+--- a/src/d/d_bg_s.cpp
++++ b/src/d/d_bg_s.cpp
+@@ -504,10 +504,17 @@ bool cBgS::Regist(dBgW_Base* pbgw, fpc_ProcID actor_id, void* pactor) {
+     return true;
+ }
+ 
++#if TARGET_VITA
++void twv_bg_prisms_drop(const dBgW_Base* ground); // d_bg_w_kcol.cpp (patches/dusklight/0092)
++#endif
++
+ bool cBgS::Release(dBgW_Base* pbgw) {
+     if (pbgw == NULL) {
+         return 1;
+     }
++#if TARGET_VITA
++    twv_bg_prisms_drop(pbgw);
++#endif
+ 
+     int id = pbgw->GetId();
+     if (pbgw->ChkUsed() && id >= 0 && id < 0x100 && m_chk_element[id].ChkUsed()) {
+@@ -563,6 +570,7 @@ void cBgS::Ct() {
+     }
+ #if TARGET_VITA
+     bg_list_reset(this);
++    twv_bg_prisms_drop(NULL);
+ #endif
+ 
+     #if DEBUG
+--- a/src/d/d_bg_w_kcol.cpp
++++ b/src/d/d_bg_w_kcol.cpp
+@@ -14,6 +14,161 @@
+ #include "d/d_vita_shadow_fast.h"
+ #endif
+ 
++#if TARGET_VITA
++// Vita (patches/dusklight/0092): --vita-fast-bg-prisms=off|on|verify (platform/vita/runtime/
++// fast_actors.hpp). A query of a room's ground reads every triangle of the cells it crosses, then the
++// triangle's normal, and for water its code, each from a table of its own, only to learn that it is no
++// ceiling, no floor, no water: nine times in ten for the ceilings and the water. Those answers never
++// change, so they are kept, one byte per triangle, made from the original's own conditions the first
++// time a query meets the triangle; a query then reads only the triangles that its conditions let
++// through. The bytes go when the ground is created again or released (cBgS::Release).
++// verify: every triangle is read, its byte is made again and compared, and a triangle that would have
++// been left out must not be one that the query keeps.
++#include <stdlib.h>
++extern "C" int twv_vita_fast_actor_mode(int which);
++extern "C" void twv_vita_fast_actor_count(int which, int fast, int mismatch);
++
++namespace {
++enum { TWV_FAST_BG_PRISMS = 18 };
++enum {
++    PRISM_ROOF = 1,    // cBgW_CheckBRoof
++    PRISM_FLOOR = 2,   // what GroundCross can meet, with
++    PRISM_STEEP = 4,   // cBgW_CheckBWall: only when it asks for them
++    PRISM_UP = 8,      // what SplGrpChk can meet
++    PRISM_SIDE = 16,   // what WallCorrect can meet
++    PRISM_NORMAL = 32, // the group that dBgS_GrpPassChk lets through or not: one of these
++    PRISM_WATER = 64,
++    PRISM_KNOWN = 128,
++};
++
++struct PrismKinds {
++    const dBgW_Base* ground;
++    u8* kinds;
++    int count;
++};
++PrismKinds s_prismKinds[64];
++int s_prismKindsNum = 0;
++
++u8 prism_kind(const dBgWKCol* ground, int prism) {
++    const KC_PrismData* pd = ground->getPrismData(prism);
++    const Vec& nrm = ground->m_pkc_head->m_nrm_data[pd->fnrm_i];
++    u8 kind = PRISM_KNOWN;
++    if (cBgW_CheckBRoof(nrm.y)) {
++        kind |= PRISM_ROOF;
++    }
++    if (!(nrm.y < 0.014f) && !cM3d_IsZero(nrm.y)) {
++        kind |= PRISM_FLOOR;
++    }
++    if (cBgW_CheckBWall(nrm.y)) {
++        kind |= PRISM_STEEP;
++    }
++    if (!(nrm.y <= 0.0f) && !cM3d_IsZero(nrm.y)) {
++        kind |= PRISM_UP;
++    }
++    if (!cBgW_CheckBGround(nrm.y) && !cM3d_IsZero(JMAFastSqrt(nrm.x * nrm.x + nrm.z * nrm.z))) {
++        kind |= PRISM_SIDE;
++    }
++    if (pd->attribute < ground->m_code.m_base->m_num) {
++        dBgPc code;
++        ground->getPolyCode(prism, &code);
++        kind |= code.maskNrm() ? PRISM_WATER : PRISM_NORMAL;
++    } else {
++        kind |= PRISM_WATER | PRISM_NORMAL;
++    }
++    return kind;
++}
++
++const PrismKinds* prism_kinds(const dBgWKCol* ground) {
++    for (int i = 0; i < s_prismKindsNum; i++) {
++        if (s_prismKinds[i].ground == ground) {
++            return &s_prismKinds[i];
++        }
++    }
++    if (s_prismKindsNum == 64) {
++        return NULL;
++    }
++    const KC_Header* head = ground->m_pkc_head;
++    const uintptr_t first = (uintptr_t)(KC_PrismData*)head->m_prism_data;
++    const uintptr_t end = (uintptr_t)(BE(u32)*)head->m_block_data;
++    PrismKinds* table = &s_prismKinds[s_prismKindsNum++];
++    table->ground = ground;
++    table->count = end > first ? (end - first) / sizeof(KC_PrismData) : 0;
++    table->kinds = (u8*)calloc(table->count + 1, 1);
++    if (table->kinds == NULL) {
++        table->count = 0;
++    }
++    return table;
++}
++
++// The triangles that a query leaves unread: the ones without need, the ones with without, and the ones
++// of a group that its pass check does not let through (dBgWKCol::chkPolyThrough's first test).
++class PrismFilter {
++public:
++    PrismFilter(const dBgWKCol* ground, u8 need, u8 without, cBgS_GrpPassChk* pass)
++        : mGround(ground), mKinds(NULL), mNeed(need), mWithout(without),
++          mGroups(PRISM_NORMAL | PRISM_WATER) {
++        mMode = twv_vita_fast_actor_mode(TWV_FAST_BG_PRISMS);
++        if (mMode != 0) {
++            mKinds = prism_kinds(ground);
++        }
++        if (pass != NULL) {
++            dBgS_GrpPassChk* group = (dBgS_GrpPassChk*)pass;
++            mGroups = (group->MaskNormalGrp() ? PRISM_NORMAL : 0) | (group->MaskWaterGrp() ? PRISM_WATER : 0);
++        }
++    }
++    ~PrismFilter() {
++        if (mMode != 0) {
++            twv_vita_fast_actor_count(TWV_FAST_BG_PRISMS, mMode == 1 && mKinds != NULL, mMode == 2 ? mWrong : -1);
++        }
++    }
++    bool leaves_out(int prism) {
++        if (mKinds == NULL || prism >= mKinds->count) {
++            return false;
++        }
++        u8 kind = mKinds->kinds[prism];
++        if (kind == 0) {
++            kind = mKinds->kinds[prism] = prism_kind(mGround, prism);
++        }
++        const bool out = !(kind & mNeed) || (kind & mWithout) || !(kind & mGroups);
++        if (mMode == 1) {
++            return out;
++        }
++        mOut = out;
++        mWrong |= kind != prism_kind(mGround, prism);
++        return false;
++    }
++    // The query keeps the triangle that leaves_out() was last asked about.
++    void keeps() { mWrong |= mOut; }
++
++private:
++    const dBgWKCol* mGround;
++    const PrismKinds* mKinds;
++    int mMode;
++    u8 mNeed, mWithout, mGroups;
++    bool mOut = false, mWrong = false;
++};
++}  // namespace
++
++// This ground (NULL: every one) is no longer the one its bytes were made from.
++void twv_bg_prisms_drop(const dBgW_Base* ground) {
++    for (int i = 0; i < s_prismKindsNum;) {
++        if (ground == NULL || s_prismKinds[i].ground == ground) {
++            free(s_prismKinds[i].kinds);
++            s_prismKinds[i] = s_prismKinds[--s_prismKindsNum];
++        } else {
++            i++;
++        }
++    }
++}
++#define TWV_PRISMS(need, without, pass) PrismFilter twvPrisms(this, need, without, pass)
++#define TWV_SKIP_PRISM(prism) if (twvPrisms.leaves_out(prism)) continue
++#define TWV_KEEP_PRISM() twvPrisms.keeps()
++#else
++#define TWV_PRISMS(need, without, pass)
++#define TWV_SKIP_PRISM(prism)
++#define TWV_KEEP_PRISM()
++#endif
++
+ #define MAX_DRAW_BIT 0x200
+ 
+ dBgWKCol::dBgWKCol() {
+@@ -63,6 +218,9 @@ void dBgWKCol::create(void* pprism, void* plc) {
+     JUT_ASSERT(0x44, plc != NULL);
+ 
+     ClrDBgWBase();
++#if TARGET_VITA
++    twv_bg_prisms_drop(this);
++#endif
+     m_pkc_head = (KC_Header*)pprism;
+ 
+     u32 poly_num = ((uintptr_t)(u16*)m_pkc_head->m_block_data - (uintptr_t)(u16*)m_pkc_head->m_prism_data) / 0xC;
+@@ -577,6 +735,7 @@ bool dBgWKCol::GroundCross(cBgS_GndChk* i_chk) {
+ 
+     cXyz sp4C;
+     int sp2C = 0;
++    TWV_PRISMS(PRISM_FLOOR, i_chk->GetWallPrecheck() ? 0 : PRISM_STEEP, i_chk->GetGrpPassChk());
+     do {
+         uintptr_t block = (uintptr_t)(BE(u32)*)m_pkc_head->m_block_data;
+         u32 shift = m_pkc_head->m_block_width_shift;
+@@ -595,6 +754,7 @@ bool dBgWKCol::GroundCross(cBgS_GndChk* i_chk) {
+         BE(u16)* sp1C = (BE(u16)*)(block + (idx & 0x7FFFFFFF));
+ 
+         while (*++sp1C != 0) {
++            TWV_SKIP_PRISM(sp1C[0]);
+             KC_PrismData* sp18 = getPrismData(sp1C[0]);
+             Vec* sp14 = &m_pkc_head->m_nrm_data[sp18->fnrm_i];
+ 
+@@ -616,6 +776,7 @@ bool dBgWKCol::GroundCross(cBgS_GndChk* i_chk) {
+                         if (!chkPolyThrough(&sp64, i_chk->GetPolyPassChk(), i_chk->GetGrpPassChk(), sp40)) {
+                             f32 tmp_height_kcw = sp4C.y + sp10->y;
+                             if (i_chk->GetNowY() < tmp_height_kcw && point_p->y > tmp_height_kcw) {
++                                TWV_KEEP_PRISM();
+                                 i_chk->SetPolyIndex(sp1C[0]);
+                                 i_chk->SetNowY(tmp_height_kcw);
+                                 var_r24 = 1;
+@@ -1573,6 +1734,7 @@ bool dBgWKCol::WallCorrect(dBgS_Acch* pwi) {
+     BE(u16)* spE4 = NULL;
+     BE(u16)* spE0 = NULL;
+ 
++    TWV_PRISMS(PRISM_SIDE, 0, pwi->GetGrpPassChk());
+     Vec sp154;
+     sp154.y = 0.0f;
+ 
+@@ -1653,6 +1815,7 @@ bool dBgWKCol::WallCorrect(dBgS_Acch* pwi) {
+                 }
+ 
+                 while (*++p_prismlist != 0) {
++                    TWV_SKIP_PRISM(*p_prismlist);
+                     KC_PrismData* sp9C = (KC_PrismData*)getPrismData(*p_prismlist);
+                     Vec* sp98 = m_pkc_head->m_nrm_data + sp9C->fnrm_i;
+                     if (cBgW_CheckBGround(sp98->y)) {
+@@ -1806,6 +1969,7 @@ bool dBgWKCol::WallCorrect(dBgS_Acch* pwi) {
+                             JUT_ASSERT(0x98d, -INF < pwi->GetPos()->x && pwi->GetPos()->x < INF);
+                             JUT_ASSERT(0x98f, -INF < pwi->GetPos()->z && pwi->GetPos()->z < INF);
+                             pwi->CalcMovePosWork();
++                            TWV_KEEP_PRISM();
+                             pwi->SetWallCirHit(cir_index);
+                             pwi->SetWallPolyIndex(cir_index, *p_prismlist);
+                             s16 sp16 = cM_atan2s(sp98->x, sp98->z);
+@@ -1844,6 +2008,7 @@ bool dBgWKCol::WallCorrect(dBgS_Acch* pwi) {
+                                 JUT_ASSERT(0x9d7, -INF < pwi->GetPos()->z && pwi->GetPos()->z < INF);
+ 
+                                 pwi->CalcMovePosWork();
++                                TWV_KEEP_PRISM();
+                                 pwi->SetWallCirHit(cir_index);
+                                 pwi->SetWallPolyIndex(cir_index, *p_prismlist);
+                                 s16 sp14 = cM_atan2s(sp98->x, sp98->z);
+@@ -1870,6 +2035,7 @@ bool dBgWKCol::WallCorrect(dBgS_Acch* pwi) {
+                                 JUT_ASSERT(0xa0c, -INF < pwi->GetPos()->z && pwi->GetPos()->z < INF);
+ 
+                                 pwi->CalcMovePosWork();
++                                TWV_KEEP_PRISM();
+                                 pwi->SetWallCirHit(cir_index);
+                                 pwi->SetWallPolyIndex(cir_index, *p_prismlist);
+                                 s16 sp12 = cM_atan2s(sp98->x, sp98->z);
+@@ -1926,6 +2092,7 @@ bool dBgWKCol::RoofChk(dBgS_RoofChk* param_0) {
+     }
+ 
+     bool sp0A = false;
++    TWV_PRISMS(PRISM_ROOF, 0, param_0->GetGrpPassChk());
+     u32 sp30 = ~m_pkc_head->m_area_y_width_mask;
+     do {
+         uintptr_t block = (uintptr_t)(BE(s32)*)m_pkc_head->m_block_data;
+@@ -1950,6 +2117,7 @@ bool dBgWKCol::RoofChk(dBgS_RoofChk* param_0) {
+         int sp0C;
+ 
+         while (*++p_prismlist != 0) {
++            TWV_SKIP_PRISM(p_prismlist[0]);
+             sp1C = getPrismData(p_prismlist[0]);
+             sp18 = m_pkc_head->m_nrm_data + sp1C->fnrm_i;
+             if (cBgW_CheckBRoof(sp18->y)) {
+@@ -1988,6 +2156,7 @@ bool dBgWKCol::RoofChk(dBgS_RoofChk* param_0) {
+                 if (!chkPolyThrough(&adStack_4c, param_0->GetPolyPassChk(), param_0->GetGrpPassChk(), sp44)) {
+                     f32 tmp_height_kcw = sp5C.y + sp14->y;
+                     if (param_0->GetNowY() > tmp_height_kcw && sp40->y < tmp_height_kcw) {
++                        TWV_KEEP_PRISM();
+                         param_0->SetPolyIndex(p_prismlist[0]);
+                         param_0->SetNowY(tmp_height_kcw);
+                         sp0A = true;
+@@ -2052,6 +2221,7 @@ bool dBgWKCol::SplGrpChk(dBgS_SplGrpChk* param_0) {
+     }
+ 
+     bool sp09 = false;
++    TWV_PRISMS(PRISM_UP, 0, param_0->GetGrpPassChk());
+     do {
+         uintptr_t block = (uintptr_t)(BE(u32)*)m_pkc_head->m_block_data;
+         u32 shift = m_pkc_head->m_block_width_shift;
+@@ -2068,6 +2238,7 @@ bool dBgWKCol::SplGrpChk(dBgS_SplGrpChk* param_0) {
+ 
+         BE(u16)* p_prismlist = (BE(u16)*)(block + (idx & 0x7fffffff));
+         while (*++p_prismlist != 0) {
++            TWV_SKIP_PRISM(*p_prismlist);
+             KC_PrismData* sp18 = getPrismData(*p_prismlist);
+             Vec* sp14 = m_pkc_head->m_nrm_data + sp18->fnrm_i;
+             if (!(sp14->y <= 0.0f) && !cM3d_IsZero(sp14->y)) {
+@@ -2104,6 +2275,7 @@ bool dBgWKCol::SplGrpChk(dBgS_SplGrpChk* param_0) {
+                         param_0->GetRoof() > tmp_height_kcw)
+                     {
+                         param_0->SetHeight(tmp_height_kcw);
++                        TWV_KEEP_PRISM();
+                         param_0->SetPolyIndex(*p_prismlist);
+ 
+                         sp09 = true;

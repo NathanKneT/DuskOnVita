@@ -915,6 +915,50 @@ ${CXX:-g++} -std=gnu++20 -fpermissive -include dolphin/types.h -include global.h
   $leaves_flags -fsanitize=address -I "$out" "$repo/tests/fast_hidden_shadow_test.cpp" -no-pie -Wl,--gc-sections \
   -Wl,--unresolved-symbols=ignore-all -o "$out/fast_hidden_shadow_test"
 "$out/fast_hidden_shadow_test"
+# The boxes that a terrain query is compared with (runtime/fast_bg_boxes.hpp, --vita-fast-bg-boxes), as
+# the C++ form and as the NEON one.
+for form in "" "-D__ARM_NEON -I $repo/tests/fake_neon"; do
+  # shellcheck disable=SC2086 # separate words
+  ${CXX:-g++} -std=c++20 -O2 -Wall -Wextra -Werror -Wno-psabi -Wno-unused-parameter -ffp-contract=off \
+    -fsanitize=address,undefined $form -I "$repo/platform/vita" "$repo/tests/fast_bg_boxes_test.cpp" -o "$out/fast_bg_boxes_test"
+  "$out/fast_bg_boxes_test"
+done
+# The game's terrain queries with both switches (patches/dusklight/0091 and 0092, --vita-fast-bg-boxes and
+# --vita-fast-bg-prisms): its own collision files with every patch that touches them, on a made-up place.
+ground="$out/ground"
+mkdir -p "$ground/fake/dusk"
+printf '%s\n' '#pragma once' 'struct NoLog {template <class... A> void warn(A&&...) const {}};' \
+  'inline constexpr NoLog DuskLog;' '#define STUB_LOG()' '#define STUB_RET(...) return __VA_ARGS__;' > "$ground/fake/dusk/logging.h"
+for file in src/d/d_bg_{s,s_acch,w,w_base,w_kcol}.cpp include/d/d_bg_{s,s_acch,w,w_base,w_kcol}.h; do
+  mkdir -p "$ground/$(dirname "$file")"
+  cp "$game/$file" "$ground/$file"
+done
+(
+  cd "$ground"
+  export GIT_CEILING_DIRECTORIES="$out"
+  for patch in "$repo"/patches/dusklight/*.patch; do
+    for file in $({ find src include -type f; echo include/d/d_vita_shadow_fast.h; } | sort -u); do
+      git apply --include="$file" "$patch"
+    done
+  done
+)
+for file in d_bg_{w,w_base,s_acch,s_chk,s_gnd_chk,s_lin_chk,s_roof_chk,s_spl_grp_chk,s_sph_chk,s_wtr_chk,s_poly_pass_chk} \
+  d_bg_{s_grp_pass_chk,pc,plc}; do printf '#include "d/%s.cpp"\n' "$file"; done > "$ground/queries.cpp"
+echo '#include "helpers/offset_ptr.cpp"' >> "$ground/queries.cpp"
+for file in c_bg_{s_chk,s_gnd_chk,s_lin_chk,s_poly_info,w} c_m3d c_m3d_g_{aab,cir,cyl,lin,pla,sph,tri,vtx} c_m2d c_math c_xyz c_sxyz \
+  c_angle c_lib; do printf '#include "SSystem/SComponent/%s.cpp"\n' "$file"; done > "$ground/geometry.cpp"
+ground_flags="-I $ground/fake -I $ground/include -I $ground/src $leaves_flags -I $game/extern/borealis/include -fsanitize=address"
+for file in "$repo/tests/fast_bg_queries_test.cpp" "$ground/queries.cpp" "$ground/geometry.cpp"; do
+  # shellcheck disable=SC2086 # separate words
+  ${CXX:-g++} -std=gnu++20 -fpermissive -include dolphin/types.h -include global.h -include tracy/Tracy.hpp \
+    $ground_flags -c "$file" -o "$ground/$(basename "$file" .cpp).o" &
+done
+# shellcheck disable=SC2086
+${CC:-gcc} -Wno-implicit-function-declaration $ground_flags -c "$game/extern/aurora/lib/dolphin/mtx/vec.c" -o "$ground/vec.o" &
+for job in $(jobs -p); do wait "$job"; done
+${CXX:-g++} -fsanitize=address -no-pie -Wl,--gc-sections -Wl,--unresolved-symbols=ignore-all "$ground"/*.o "$leaves/mtx.o" \
+  "$leaves/mtxvec.o" "$leaves/m_Do_mtx.o" "$leaves/JMATrigonometric.o" -o "$out/fast_bg_queries_test"
+"$out/fast_bg_queries_test"
 # The GX functions' commands with one move of the FIFO's write position (patches/aurora/0032): the same
 # calls through Dusklight's sources and through the patched ones print the same bytes.
 for side in original patched; do
