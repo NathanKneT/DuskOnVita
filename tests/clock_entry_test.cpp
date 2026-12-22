@@ -74,6 +74,7 @@ struct EntryState {
     int compilerFail = -1;
     int compilerHeap = -1; // twv_gxm_shader_compiler_heap_select's argument, -1 when not called
     int compilerMemory = -1, shaderCache = -1; // the same for ..._memory_select and twv_gxm_shader_cache_select
+    int shaderWait = -1;                       // and for twv_gxm_shader_wait_select
     int discReads = -1;                        // and for twv_vita_disc_reads_select
     int osForget = -1;     // OSSetSyncForgetMode's argument, -1 when not called
     // settingsConfigure (ui/settings_screen.cpp): what the settings page is given.
@@ -338,6 +339,9 @@ extern "C" int twv_gxm_shader_compiler_heap_select(unsigned mib) {
 extern "C" int twv_gxm_shader_compiler_memory_select(int memory) {
     state.compilerMemory = memory; return memory >= 0 && memory <= 2;
 }
+extern "C" int twv_gxm_shader_wait_select(int mode) {
+    state.shaderWait = mode; return 1;
+}
 extern "C" int twv_gxm_shader_cache_select(int on) {
     state.shaderCache = on; return 1;
 }
@@ -583,6 +587,8 @@ int main() {
         checkRejected(run(bad));
         assert(state.compilerMemory == -1 && state.shaderCache == -1);
     }
+    // Which shaders the game waits for.
+    fixedTicks = -1;
     // The disc image through SDL unless asked otherwise.
     assert(run(nullptr) == 7 && state.discReads == 0 && !state.text.count("disc_reads_mode"));
     assert(run("--vita-disc-reads=direct") == 7 && state.discReads == 1 && state.text.at("disc_reads_mode") == "direct" &&
@@ -591,6 +597,17 @@ int main() {
     for (const char* bad : {"--vita-disc-reads", "--vita-disc-reads=", "--vita-disc-reads=on",
                             "--vita-disc-reads=direct --vita-disc-reads=direct"})
         checkRejected(run(bad));
+    assert(run("--vita-shader-wait=entry") == 7 && state.text.at("play_profile") == "on" && state.shaderWait == 1 &&
+           state.events.at("shader_wait_requested") == 1 && state.gpuFeatures == 79u + PlayGxmAdditions && fixedTicks == 2);
+    assert(run("--vita-shader-wait=never --vita-shader-cache=off") == 7 && state.shaderWait == 2 && state.shaderCache == 0);
+    assert(run("--vita-shader-wait=always") == 7 && state.shaderWait == 0);
+    assert(run(nullptr) == 7 && state.shaderWait == -1 && !state.events.count("shader_wait_requested"));
+    for (const char* bad : {"--vita-profile=off --vita-shader-wait=entry", "--vita-gpu=vgl --vita-shader-wait=never",
+                            "--vita-shader-wait=", "--vita-shader-wait=on",
+                            "--vita-shader-wait=entry --vita-shader-wait=entry"}) {
+        checkRejected(run(bad));
+        assert(state.shaderWait == -1);
+    }
     // --vita-os-forget keeps the play profile too, alone and beside another test switch; not typed,
     // Dusklight keeps its default (on) and no receipt is written.
     fixedTicks = -1;

@@ -232,7 +232,10 @@ switches below.
   stage is kept nowhere. A pipeline whose program failed in the compiler asks again 30 frames later,
   then twice as long each time up to 1920 frames (failures of one frame spread 3 frames apart), so
   its surfaces come back without a restart; one with a source error, or on the vitaGL backend, is
-  tried once, as before.
+  tried once, as before. The game stands still while a stage compiles. With `--vita-shader-wait=entry`
+  or `never` a thread of its own compiles the stages met in play, or all of them (`gxm_background.hpp`).
+  A draw without its program takes the same material's program for another number of lights when there
+  is one, and is left out when there is none (`program_retry.hpp`).
 - **Programs, textures, state:** the shader patcher builds a vertex program per vertex layout and a
   fragment program per blend state. Textures are RGBA8; a texture a frame in flight may read is never
   rewritten in place. Clears are drawn as rectangles that honour GX's colour mask.

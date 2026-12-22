@@ -160,6 +160,7 @@ namespace {
 // runtime/area_probe.cpp (game thread, during the game step) -> texture_memory_frame (the frame
 // end, once the GX worker has finished the frame): a new area started.
 std::atomic<uint32_t> areaChanges{0};
+std::atomic<uint32_t> areaOpen{0}; // the last of them whose place is there
 uint32_t areaSeen=0,settleFrames=0;
 // After a change, one more set of receipts once the new area has been drawn for a while.
 constexpr uint32_t SettleFrames=300;
@@ -277,6 +278,12 @@ void texture_memory_frame() noexcept {
 extern "C" void twv_vgl_area_changed(void) {
     twv::vgl::areaChanges.fetch_add(1,std::memory_order_release);
 }
+extern "C" uint32_t twv_vgl_area_changes(void) {return twv::vgl::areaChanges.load(std::memory_order_acquire);}
+// The same thread: that place is there, with nothing left to create.
+extern "C" void twv_vgl_area_opened(void) {
+    twv::vgl::areaOpen.store(twv_vgl_area_changes(),std::memory_order_release);
+}
+extern "C" uint32_t twv_vgl_area_open(void) {return twv::vgl::areaOpen.load(std::memory_order_acquire);}
 // patches/aurora/0029: Aurora keeps a texture without storage only until its retry frame (every
 // texture handle on this port is a twv::vgl::Texture).
 bool aurora::gx::texture::storage_missing(const aurora::gfx::TextureRef& ref) noexcept {

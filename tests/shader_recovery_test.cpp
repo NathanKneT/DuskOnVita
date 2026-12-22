@@ -293,12 +293,46 @@ static void program_retries() {
     assert((at==std::vector<uint32_t>{530,533,536,539}));
     uint16_t next=0;
     assert(program_retry_frame(next,501,true,burst)==531);
-    // Saturating count below Never, and wrap-safe against the frame counter.
+    // Saturating count below ProgramRetryNever, and wrap-safe against the frame counter.
     uint16_t many=ProgramRetryNever-1;
     assert(program_retry_frame(many,7,true,stagger)==7+1920 && many==ProgramRetryNever-1 && program_retry_due(many,1927,1927));
     uint16_t late=0;
     const uint32_t wrapped=program_retry_frame(late,UINT32_MAX-10,true,stagger);
     assert(wrapped==19 && !program_retry_due(late,wrapped,UINT32_MAX) && program_retry_due(late,wrapped,19));
+}
+
+// --vita-shader-wait: a ticket instead of the program, and the variant drawn meanwhile.
+static void program_tickets() {
+    ProgramRetryStagger stagger;
+    unsigned asked=0;bool there=false,waited=false;
+    const auto ready=[&](uint32_t ticket){assert(ticket==77);++asked;return there;};
+    uint16_t failures=0;uint32_t retryFrame=0;
+    assert(program_due(failures,retryFrame,5,waited,ready) && !waited && !asked);
+    program_waits(failures,retryFrame,77);
+    for(uint32_t frame=6;frame<9;++frame)assert(!program_due(failures,retryFrame,frame,waited,ready) && waited);
+    there=true;
+    assert(program_due(failures,retryFrame,9,waited,ready) && waited && asked==4 && !failures);
+    // It failed all the same: a failure like any other, counted, and asked for again at its frame.
+    retryFrame=program_retry_frame(failures,9,true,stagger);
+    assert(failures==1 && retryFrame==39 && !program_due(failures,retryFrame,38,waited,ready) && !waited && asked==4);
+    assert(program_due(failures,retryFrame,39,waited,ready));
+    // The next attempt gets a ticket too: the failure before it still counts, so the one after waits twice as long.
+    program_waits(failures,retryFrame,77);
+    assert(program_due(failures,retryFrame,40,waited,ready) && waited && failures==1);
+    retryFrame=program_retry_frame(failures,40,true,stagger);
+    assert(failures==2 && retryFrame==100);
+    // Not asked for again: no ticket changes that.
+    program_retry_frame(failures,100,false,stagger);
+    assert(!program_due(failures,retryFrame,4000,waited,ready) && !waited);
+    // The stand-in: the next one with more lights, else the nearest with fewer.
+    uint32_t programs[9]{};
+    for(unsigned v=0;v<9;++v)assert(program_stand_in(programs,v)==-1);
+    programs[2]=5;programs[6]=6;programs[8]=7;
+    constexpr int expected[9]={2,2,6,6,6,6,8,8,6};
+    for(unsigned v=0;v<9;++v)assert(program_stand_in(programs,v)==expected[v]);
+    // --vita-gxm-light-loop has two: none, or up to eight.
+    uint32_t loop[9]{};loop[0]=1;assert(program_stand_in(loop,8)==0);
+    loop[0]=0;loop[8]=1;assert(program_stand_in(loop,0)==8);
 }
 
 static void compiler_heap() {
@@ -373,9 +407,10 @@ int main() {
     real_failures();
     compiler_heap();
     program_retries();
+    program_tickets();
     std::puts("shader_recovery_test: compile verdicts, reload cap, forced and injected failures, real failures "
               "remembered without a reload and off at three in a row or after a failed semaphore probe, off for good, "
               "heap full reloads and their own cap, allocator NULLs on the private heap, compiler heap sizes, range, room and receipt, "
-              "program retry back-off, stagger and lasting failures passed");
+              "program retry back-off, stagger and lasting failures, tickets and stand-ins passed");
     return 0;
 }

@@ -185,6 +185,14 @@ uint32_t twv_gxm_texture_bytes(uint32_t texture); // pool bytes the texture hold
 // backend.cpp, after twv_vgl_program returned 0: 1 when the GXM backend may compile that program
 // later (its compiler failed and is reloaded), 0 otherwise and whenever GXM is not drawing.
 int twv_gxm_program_retryable(void);
+// backend.cpp, --vita-shader-wait. After twv_vgl_program returned 0: a ticket when the program's shaders are
+// being compiled while the game plays on, 0 when it failed. twv_gxm_program_ready: 1 once it can be asked for again.
+uint32_t twv_gxm_program_ticket(void);
+int twv_gxm_program_ready(uint32_t ticket);
+// backend.cpp: a draw's own program is not there. stood_in: drawn with another one (program_retry.hpp), or left out.
+void twv_gxm_program_missing(int stood_in);
+uint32_t twv_vgl_area_changes(void); // area changes so far (textures.cpp)
+uint32_t twv_vgl_area_open(void); // the last of them whose place is there
 // The C heap in use and the kernel's free user RAM and CDRAM, in bytes (gpu_common.cpp); 0 when unknown.
 void twv_vgl_memory_now(uint64_t* heap_used, uint64_t* user_free, uint64_t* cdram_free);
 }

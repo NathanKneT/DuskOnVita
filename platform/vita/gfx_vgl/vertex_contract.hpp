@@ -176,6 +176,17 @@ inline void pack_light_mask(float* dst,uint32_t mask) {
     for(unsigned i=0;i<8;++i) dst[i]=(mask&(1u<<i))?1.f:0.f;
 }
 
+// A program that stands in for the draw's own (program_retry.hpp) may have more lights in its text: `blocks` of them.
+// light_masks has no bit for those, so it passes over them. They are sent all the same, as lights that add nothing
+// and divide by nothing, instead of what the uniform buffer held.
+inline void pad_lights(TwvVitaDrawState& s,uint32_t blocks) noexcept {
+    for(;s.light_count<blocks;++s.light_count)for(unsigned k=0;k<4;++k) {
+        const uint32_t at=s.light_count*4+k;
+        s.light_pos[at]=s.light_dir[at]=s.light_color[at]=0.f;
+        s.light_cos[at]=s.light_dist[at]=k?0.f:1.f;
+    }
+}
+
 // --vita-gxm-light-loop: light_row[], the values of one light side by side, one light after the other:
 // position and cosAtt.x, direction and cosAtt.y, distAtt and cosAtt.z, colour. When a material has several
 // lit channels, a fifth row says which of them the light is for: colour 0, colour 1, alpha 0, alpha 1.

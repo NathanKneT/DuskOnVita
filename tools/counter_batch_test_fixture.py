@@ -21,7 +21,7 @@ def function(source, signature):
 
 def fallback_calls(source):
     start = source.index(' if(c.shaderConfig.numIndStages) count(')
-    return source[start:source.index('\n const auto lights=', start)]
+    return source[start:source.rindex('\n', start, source.index('auto lights=gpu_light_plan(p);', start))]
 
 
 def cull_call(source):

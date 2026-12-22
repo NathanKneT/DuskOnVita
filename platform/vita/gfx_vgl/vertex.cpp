@@ -1769,10 +1769,10 @@ LightPlan gpu_light_plan(const Pipeline& p) noexcept {
   return plan;
 }
 
-void gpu_vertex_uniforms(TwvVitaDrawState& out,const Pipeline& p,unsigned pnSlots,const LightPlan& lights) noexcept {
+void gpu_vertex_uniforms(TwvVitaDrawState& out,const Pipeline& p,unsigned pnSlots,const LightPlan& lights,unsigned variant) noexcept {
   static_assert(aurora::gx::MaxPnMtx==10);
   out.pn_vectors=pnSlots*3;
-  pack_matrix_palette(out.pn_pos,out.pn_nrm,g_gxState.pnMtx,pnSlots,p.info.lightingEnabled && lights.count);
+  pack_matrix_palette(out.pn_pos,out.pn_nrm,g_gxState.pnMtx,pnSlots,p.info.lightingEnabled && variant);
   out.light_count=lights.count;
   for(unsigned i=0;i<lights.count;++i) for(unsigned k=0;k<4;++k) {
     const auto& light=g_gxState.lights[lights.indices[i]];

@@ -88,6 +88,10 @@ ${CXX:-g++} -std=c++20 -O1 -g -Wall -Wextra -Werror -DFMT_HEADER_ONLY -fsanitize
 ${CXX:-g++} -std=c++20 -O1 -g -Wall -Wextra -Werror -fsanitize=address,undefined \
   -I "$repo/platform/vita" "$repo/tests/screen_copy_test.cpp" -o "$out/screen_copy_test"
 "$out/screen_copy_test" "$repo/patches/dusklight/0102-vita-kept-screen-copy.patch"
+# --vita-shader-wait: the shaders compiled while the game plays on, and the ones it waits for.
+${CXX:-g++} -std=c++20 -O1 -g -Wall -Wextra -Werror -fsanitize=address,undefined \
+  -I "$repo/platform/vita" "$repo/tests/background_compile_test.cpp" -o "$out/background_compile_test" -pthread
+"$out/background_compile_test"
 # --vita-gxm-light-loop: the same generator, its loop over the lights written out.
 ${CXX:-g++} -std=c++20 -O1 -g -Wall -Wextra -Werror -DFMT_HEADER_ONLY -fsanitize=address,undefined \
   -I "$repo/platform/vita" -I "$repo/external/dusklight/extern/aurora/include" \

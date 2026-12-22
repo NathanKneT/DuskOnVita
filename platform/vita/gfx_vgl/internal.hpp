@@ -89,7 +89,8 @@ void configure_gpu_cache_dependencies(Pipeline&) noexcept;
 void configure_packed_formats(Pipeline&) noexcept;
 const void* static_resident_indices(const uint8_t* data,size_t size) noexcept;
 LightPlan gpu_light_plan(const Pipeline&) noexcept;
-void gpu_vertex_uniforms(TwvVitaDrawState&,const Pipeline&,unsigned pnSlots,const LightPlan&) noexcept;
+// variant: of the program it is drawn with, 0 when its text has no light.
+void gpu_vertex_uniforms(TwvVitaDrawState&,const Pipeline&,unsigned pnSlots,const LightPlan&,unsigned variant) noexcept;
 std::string gpu_vertex_shader(const Pipeline&,unsigned lightCount);
 std::string vertex_shader(const Pipeline&,unsigned lightCount);
 std::string fragment_shader(const Pipeline&);

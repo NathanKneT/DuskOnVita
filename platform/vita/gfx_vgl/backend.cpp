@@ -85,6 +85,9 @@ extern "C" int twv_vita_pipeline_config_unfilled(uint32_t pipeline,const void* c
 extern "C" int twv_vita_fast_painter_mode(unsigned option) __attribute__((weak));
 // gfx_gxm/gxm_backend.cpp: whether the program that just failed may compile later (push_draw_command).
 extern "C" int twv_gxm_program_retryable(void) __attribute__((weak));
+extern "C" uint32_t twv_gxm_program_ticket(void) __attribute__((weak));
+extern "C" int twv_gxm_program_ready(uint32_t ticket) __attribute__((weak));
+extern "C" void twv_gxm_program_missing(int stood_in) __attribute__((weak));
 
 namespace aurora::gfx::detail {
 Resources& resources() noexcept {
@@ -656,7 +659,7 @@ template<> void push_draw_command<gx::DrawData>(gx::DrawData data) {
  if(c.shaderConfig.numIndStages) count(CounterId::FallbackIndirectDraw);
  if(c.shaderConfig.fogRangeEnabled) count(CounterId::FallbackFogRangeDraw);
  if(c.blendMode==GX_BM_LOGIC && c.blendOp!=GX_LO_COPY) count(CounterId::FallbackLogicBlendDraw);
- const auto lights=gpu_light_plan(p);
+ auto lights=gpu_light_plan(p);
  // G2 (GXM, --vita-gxm-compact): packed formats are fixed before the first decode and shader.
  if(!p.packedConfigured) configure_packed_formats(p);
  // --vita-gxm-light-loop: one program for any number of lights but none.
@@ -665,41 +668,55 @@ template<> void push_draw_command<gx::DrawData>(gx::DrawData data) {
  // A variant whose program failed in the GXM compiler is asked for again later (program_retry.hpp):
  // that backend keeps no such stage, so it comes back once the compiler works again. A source error,
  // or any failure on the vitaGL backend, is tried once, as before.
- if(!p.programs[variant] && program_retry_due(p.programFailures[variant],p.programRetryFrame[variant],frame_count)) {
-  ProfileScope timer(TWV_PROFILE_SHADER);
-  const bool retry=p.programFailures[variant]!=0;
-  if(retry) twv::vita::telemetryEvent("gfx_pipeline_retry",data.pipeline);
-  else { // the variant's receipts, at its first attempt only
-   twv::vita::telemetryEvent("gfx_pipeline_compile",data.pipeline);
-   twv::vita::telemetryEvent("gfx_vertex_stride",p.vertexLayout.stride);
-   twv::vita::telemetryEvent("gfx_gpu_texgen_enabled",p.gpuTexgen);
-   twv::vita::telemetryEvent("gfx_shader_light_count",variant);
-   twv::vita::telemetryEvent("gfx_cache_source_array_mask",p.sourceArrayMask);
-   twv::vita::telemetryEvent("gfx_cache_uses_current_pn",p.usesCurrentPn);
-   if(p.info.lightingEnabled && lights.count && light_sample_batches<6) {
-    ++light_sample_batches;
-    for(unsigned i=0;i<lights.count;++i) {
-     const auto source=lights.indices[i];const auto& light=aurora::gx::g_gxState.lights[source];
-     char sample[224];
-     std::snprintf(sample,sizeof sample,"pipeline=%lu source=%u rgba=%.6f,%.6f,%.6f,%.6f masks=%02lx,%02lx,%02lx,%02lx",
-       static_cast<unsigned long>(data.pipeline),source,double(light.color[0]),double(light.color[1]),double(light.color[2]),double(light.color[3]),
-       static_cast<unsigned long>(lights.masks[0]),static_cast<unsigned long>(lights.masks[1]),
-       static_cast<unsigned long>(lights.masks[2]),static_cast<unsigned long>(lights.masks[3]));
-     twv::vita::telemetryText("gfx_light_color_sample",sample);
+ // --vita-shader-wait: the same while its shaders are being compiled. Until it is there another one stands in.
+ unsigned drawn=variant;
+ if(!p.programs[variant]) {
+  auto& failures=p.programFailures[variant];auto& retryFrame=p.programRetryFrame[variant];
+  bool waited;
+  if(program_due(failures,retryFrame,frame_count,waited,twv_gxm_program_ready)) {
+   ProfileScope timer(TWV_PROFILE_SHADER);
+   const bool retry=failures!=0;
+   if(retry && !waited) twv::vita::telemetryEvent("gfx_pipeline_retry",data.pipeline);
+   else if(!waited) { // the variant's receipts, at its first attempt only
+    twv::vita::telemetryEvent("gfx_pipeline_compile",data.pipeline);
+    twv::vita::telemetryEvent("gfx_vertex_stride",p.vertexLayout.stride);
+    twv::vita::telemetryEvent("gfx_gpu_texgen_enabled",p.gpuTexgen);
+    twv::vita::telemetryEvent("gfx_shader_light_count",lights.count);
+    twv::vita::telemetryEvent("gfx_cache_source_array_mask",p.sourceArrayMask);
+    twv::vita::telemetryEvent("gfx_cache_uses_current_pn",p.usesCurrentPn);
+    if(p.info.lightingEnabled && lights.count && light_sample_batches<6) {
+     ++light_sample_batches;
+     for(unsigned i=0;i<lights.count;++i) {
+      const auto source=lights.indices[i];const auto& light=aurora::gx::g_gxState.lights[source];
+      char sample[224];
+      std::snprintf(sample,sizeof sample,"pipeline=%lu source=%u rgba=%.6f,%.6f,%.6f,%.6f masks=%02lx,%02lx,%02lx,%02lx",
+        static_cast<unsigned long>(data.pipeline),source,double(light.color[0]),double(light.color[1]),double(light.color[2]),double(light.color[3]),
+        static_cast<unsigned long>(lights.masks[0]),static_cast<unsigned long>(lights.masks[1]),
+        static_cast<unsigned long>(lights.masks[2]),static_cast<unsigned long>(lights.masks[3]));
+      twv::vita::telemetryText("gfx_light_color_sample",sample);
+     }
     }
+    twv::vita::telemetryEvent("gfx_vertex_uniform_vectors",twv::vgl::vertex_uniform_vectors(p.info.lightingEnabled,p.gpuTexgen?p.texgenVectors:0,lights.count));
    }
-   twv::vita::telemetryEvent("gfx_vertex_uniform_vectors",twv::vgl::vertex_uniform_vectors(p.info.lightingEnabled,p.gpuTexgen?p.texgenVectors:0,variant));
+   p.programs[variant]=twv_vgl_program(vertex_shader(p,variant).c_str(),fragment_shader(p).c_str());
+   if(p.programs[variant]) {
+    if(retry) twv::vita::telemetryEvent("gfx_pipeline_recovered",data.pipeline);
+   } else if(const uint32_t ticket=twv_gxm_program_ticket?twv_gxm_program_ticket():0) {
+    program_waits(failures,retryFrame,ticket);
+   } else {
+    static ProgramRetryStagger stagger; // the failures of one frame are retried in different frames
+    const bool retryable=twv_gxm_program_retryable && twv_gxm_program_retryable();
+    retryFrame=program_retry_frame(failures,frame_count,retryable,stagger);
+    twv::vita::telemetryEvent("gfx_pipeline_failure",data.pipeline);
+   }
   }
-  p.programs[variant]=twv_vgl_program(vertex_shader(p,variant).c_str(),fragment_shader(p).c_str());
   if(!p.programs[variant]) {
-   static ProgramRetryStagger stagger; // the failures of one frame are retried in different frames
-   const bool retryable=twv_gxm_program_retryable && twv_gxm_program_retryable();
-   p.programRetryFrame[variant]=program_retry_frame(p.programFailures[variant],frame_count,retryable,stagger);
-   twv::vita::telemetryEvent("gfx_pipeline_failure",data.pipeline);return;
+   const int other=program_stand_in(p.programs,variant);
+   if(twv_gxm_program_missing) twv_gxm_program_missing(other>=0);
+   if(other<0) return;
+   drawn=unsigned(other);lights.count=std::min(lights.count,drawn);
   }
-  if(retry) twv::vita::telemetryEvent("gfx_pipeline_recovered",data.pipeline);
  }
- if(!p.programs[variant]) return;
  if(data.indexCount && !data.idxRange.size) {count("missing_indices");return;}
  const auto& vp=viewport; const auto& r=scissor;
  const int x0=std::max({r.x,int(std::floor(vp.left)),0});
@@ -718,7 +735,7 @@ template<> void push_draw_command<gx::DrawData>(gx::DrawData data) {
  if(!vertices)return;
  if(trace) twv::vita::telemetryEvent("gfx_vertex_return",data.pipeline);
  DrawProfileScope<TWV_PROFILE_STATE> stateTimer;
- TwvVitaDrawState state{};state.program=p.programs[variant];
+ TwvVitaDrawState state{};state.program=p.programs[drawn];
  state.gpu_vertex=p.gpuVertex;
  state.vertex_layout=p.vertexLayout;
  // G2: native primitive (patches/aurora/0008, only when the GXM backend draws them) and packed formats.
@@ -727,7 +744,10 @@ template<> void push_draw_command<gx::DrawData>(gx::DrawData data) {
  std::memcpy(state.vertex_formats,p.packed.format.data(),TwvVertexAttributeCount);
  std::memcpy(state.vertex_counts,p.packed.count.data(),TwvVertexAttributeCount);
  std::memcpy(state.vertex_fracs,p.packed.frac.data(),TwvVertexAttributeCount);
- if(p.gpuVertex)gpu_vertex_uniforms(state,p,pnSlots,lights);
+ if(p.gpuVertex) {
+  gpu_vertex_uniforms(state,p,pnSlots,lights,drawn);
+  if(!sLightLoop)pad_lights(state,drawn); // only a stand-in has more lights than the draw
+ }
  state.viewport[0]=GameLeft+int(vp.left);state.viewport[1]=544-int(vp.top+vp.height);
  state.viewport[2]=int(vp.width);state.viewport[3]=int(vp.height);
  state.scissor[0]=GameLeft+x0;state.scissor[1]=544-y1;state.scissor[2]=x1-x0;state.scissor[3]=y1-y0;

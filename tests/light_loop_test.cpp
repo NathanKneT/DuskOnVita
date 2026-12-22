@@ -6,6 +6,8 @@
 //   2. With one lit channel the loop does not ask whether a light is for it: the plan keeps no other light.
 //   3. The text of "on" does not depend on the number of lights, that of "off" does.
 //   4. With no option at all, the texts are those of the public 0.9.2.
+//   5. The lights added for a program with more of them than the draw (--vita-shader-wait) are for no channel, and
+//      add nothing and divide by nothing whatever their channel.
 // No Cg is compiled here; the emulator runs compile both and compare the pictures.
 #include "vertex_text_rig.hpp"
 #include <algorithm>
@@ -120,8 +122,33 @@ void texts_of_0_9_2() {
  assert(hash==pinned);
  rng.seed(20261222);
 }
+void lights_of_a_stand_in() {
+ for(unsigned round=0;round<2000;++round) {
+  uint32_t masks[4];for(auto& m:masks)m=pick(256);
+  const auto plan=twv::vgl::compact_light_plan(masks,pick(16));
+  TwvVitaDrawState s{};s.light_count=plan.count;
+  const auto fill=[&](float (&values)[32]) {for(unsigned i=0;i<plan.count*4;++i)values[i]=float(int(pick(2001))-1000)/7.f;};
+  fill(s.light_pos);fill(s.light_dir);fill(s.light_color);fill(s.light_cos);fill(s.light_dist);
+  for(unsigned ch=0;ch<4;++ch)twv::vgl::pack_light_mask(s.light_masks+ch*8,plan.masks[ch]);
+  const auto before=s;
+  const unsigned blocks=pick(9);
+  twv::vgl::pad_lights(s,blocks);
+  assert(s.light_count==std::max(plan.count,blocks));
+  for(unsigned i=plan.count;i<blocks;++i) {
+   const auto row=[&](const float* values) {return std::array<float,4>{values[i*4],values[i*4+1],values[i*4+2],values[i*4+3]};};
+   const std::array<float,4> none{},one{1.f,0.f,0.f,0.f};
+   assert(row(s.light_color)==none && row(s.light_pos)==none && row(s.light_dir)==none);
+   assert(row(s.light_cos)==one && row(s.light_dist)==one); // attenuation 1/1
+   for(unsigned ch=0;ch<4;++ch)assert(s.light_masks[ch*8+i]==0.f);
+   for(auto* values:{s.light_cos,s.light_dist})values[i*4]=0.f; // back to what it was
+  }
+  s.light_count=before.light_count;
+  assert(!std::memcmp(&s,&before,sizeof s));
+ }
+}
 int main() {
  texts_of_0_9_2();
+ lights_of_a_stand_in();
  plans();
  constexpr uint32_t on=TwvGpuFeatureLightLoop;
  std::set<std::string> offTexts,onTexts;

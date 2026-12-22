@@ -477,6 +477,78 @@ LIGHT_LOOP = [
 ]
 
 # --vita-shader-wait: while a variant's shaders are being compiled another one stands in, or nothing is drawn
+# (program_retry.hpp). The first attempt's receipts are the same, one level in, with the draw's own light count.
+SHADER_WAIT = [
+    ('extern "C" int twv_gxm_program_retryable(void) __attribute__((weak));\n',
+     'extern "C" int twv_gxm_program_retryable(void) __attribute__((weak));\n'
+     'extern "C" uint32_t twv_gxm_program_ticket(void) __attribute__((weak));\n'
+     'extern "C" int twv_gxm_program_ready(uint32_t ticket) __attribute__((weak));\n'
+     'extern "C" void twv_gxm_program_missing(int stood_in) __attribute__((weak));\n'),
+    (' const auto lights=gpu_light_plan(p);\n', ' auto lights=gpu_light_plan(p);\n'),
+    ('"gfx_shader_light_count",variant);\n', '"gfx_shader_light_count",lights.count);\n'),
+    ('p.gpuTexgen?p.texgenVectors:0,variant));\n', 'p.gpuTexgen?p.texgenVectors:0,lights.count));\n'),
+    (' TwvVitaDrawState state{};state.program=p.programs[variant];\n',
+     ' TwvVitaDrawState state{};state.program=p.programs[drawn];\n'),
+    (' if(p.gpuVertex)gpu_vertex_uniforms(state,p,pnSlots,lights);\n',
+     ' if(p.gpuVertex) {\n  gpu_vertex_uniforms(state,p,pnSlots,lights,drawn);\n'
+     '  if(!sLightLoop)pad_lights(state,drawn); // only a stand-in has more lights than the draw\n }\n'),
+]
+SHADER_WAIT_BLOCK = (
+    ' if(!p.programs[variant] && program_retry_due(p.programFailures[variant],p.programRetryFrame[variant],frame_count)) {\n'
+    '  ProfileScope timer(TWV_PROFILE_SHADER);\n'
+    '  const bool retry=p.programFailures[variant]!=0;\n'
+    '  if(retry) twv::vita::telemetryEvent("gfx_pipeline_retry",data.pipeline);\n'
+    "  else { // the variant's receipts, at its first attempt only\n",
+    ' // --vita-shader-wait: the same while its shaders are being compiled. Until it is there another one stands in.\n'
+    ' unsigned drawn=variant;\n'
+    ' if(!p.programs[variant]) {\n'
+    '  auto& failures=p.programFailures[variant];auto& retryFrame=p.programRetryFrame[variant];\n'
+    '  bool waited;\n'
+    '  if(program_due(failures,retryFrame,frame_count,waited,twv_gxm_program_ready)) {\n'
+    '   ProfileScope timer(TWV_PROFILE_SHADER);\n'
+    '   const bool retry=failures!=0;\n'
+    '   if(retry && !waited) twv::vita::telemetryEvent("gfx_pipeline_retry",data.pipeline);\n'
+    "   else if(!waited) { // the variant's receipts, at its first attempt only\n",
+    '  }\n'
+    '  p.programs[variant]=twv_vgl_program(vertex_shader(p,variant).c_str(),fragment_shader(p).c_str());\n'
+    '  if(!p.programs[variant]) {\n'
+    '   static ProgramRetryStagger stagger; // the failures of one frame are retried in different frames\n'
+    '   const bool retryable=twv_gxm_program_retryable && twv_gxm_program_retryable();\n'
+    '   p.programRetryFrame[variant]=program_retry_frame(p.programFailures[variant],frame_count,retryable,stagger);\n'
+    '   twv::vita::telemetryEvent("gfx_pipeline_failure",data.pipeline);return;\n'
+    '  }\n'
+    '  if(retry) twv::vita::telemetryEvent("gfx_pipeline_recovered",data.pipeline);\n'
+    ' }\n'
+    ' if(!p.programs[variant]) return;\n',
+    '   }\n'
+    '   p.programs[variant]=twv_vgl_program(vertex_shader(p,variant).c_str(),fragment_shader(p).c_str());\n'
+    '   if(p.programs[variant]) {\n'
+    '    if(retry) twv::vita::telemetryEvent("gfx_pipeline_recovered",data.pipeline);\n'
+    '   } else if(const uint32_t ticket=twv_gxm_program_ticket?twv_gxm_program_ticket():0) {\n'
+    '    program_waits(failures,retryFrame,ticket);\n'
+    '   } else {\n'
+    '    static ProgramRetryStagger stagger; // the failures of one frame are retried in different frames\n'
+    '    const bool retryable=twv_gxm_program_retryable && twv_gxm_program_retryable();\n'
+    '    retryFrame=program_retry_frame(failures,frame_count,retryable,stagger);\n'
+    '    twv::vita::telemetryEvent("gfx_pipeline_failure",data.pipeline);\n'
+    '   }\n'
+    '  }\n'
+    '  if(!p.programs[variant]) {\n'
+    '   const int other=program_stand_in(p.programs,variant);\n'
+    '   if(twv_gxm_program_missing) twv_gxm_program_missing(other>=0);\n'
+    '   if(other<0) return;\n'
+    '   drawn=unsigned(other);lights.count=std::min(lights.count,drawn);\n'
+    '  }\n'
+    ' }\n')
+
+def shader_wait(expected):
+    opening, new_opening, closing, new_closing = SHADER_WAIT_BLOCK
+    if expected.count(opening) != 1 or expected.count(closing) != 1:
+        raise SystemExit('Audited shader-wait block no longer matches the baseline')
+    head, rest = expected.split(opening)
+    receipts, tail = rest.split(closing)
+    return head + new_opening + ''.join(' ' + line for line in receipts.splitlines(True)) + new_closing + tail
+
 def audited(original):
     """The baseline with the C03 replacement, the G2 insertions (each after its anchor line), the
     off-screen edits, the pipeline memo, the g4 console fixes, the fast info check, the program
@@ -538,7 +610,12 @@ def audited(original):
         if expected.count(old) != 1:
             raise SystemExit('Audited light-loop edit no longer matches the baseline: ' + old[:60])
         expected = expected.replace(old, new, 1)
-    return program_retry_receipts(expected)
+    expected = program_retry_receipts(expected)
+    for old, new in SHADER_WAIT:
+        if expected.count(old) != 1:
+            raise SystemExit('Audited shader-wait edit no longer matches the baseline: ' + old[:60])
+        expected = expected.replace(old, new, 1)
+    return shader_wait(expected)
 
 def sha(data):
     return hashlib.sha256(data).hexdigest()

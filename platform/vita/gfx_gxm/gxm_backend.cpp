@@ -19,6 +19,7 @@
 #include "gfx_vgl/texture_upload.hpp"
 #include "gfx_vgl/texture_upload_api.h"
 #include "gfx_vgl/vertex_contract.hpp"
+#include "gxm_background.hpp"
 #include "gxm_compiler_heap.hpp"
 #include "gxm_compiler_policy.hpp"
 #include "gxm_compiler_pool.hpp"
@@ -702,6 +703,16 @@ void make_dirs(uint32_t stage,uint64_t key) {
     std::snprintf(path,sizeof path,"%s/%s/%02x",GxpRoot,stage==StageVertex?"v":"f",unsigned(key>>56));mkdir(path,0777);
 }
 
+void write_stage_file(uint32_t stage,uint64_t key,uint64_t sourceHash,const std::vector<unsigned char>& gxp) {
+    char path[192];cache_path(path,sizeof path,GxpRoot,stage,key);
+    make_dirs(stage,key);
+    if(FILE* file=std::fopen(path,"wb")) {
+        const auto header=make_header(stage,key,sourceHash,uint32_t(gxp.size()));
+        const bool written=std::fwrite(&header,sizeof header,1,file)==1 && std::fwrite(gxp.data(),1,gxp.size(),file)==gxp.size();
+        if(std::fclose(file)!=0 || !written){std::remove(path);twv::vita::telemetryText("gxm_cache_write_failure",path);}
+    }
+}
+
 struct Stage {
     uint32_t stage=0;
     std::vector<unsigned char> gxp;
@@ -734,20 +745,105 @@ void note_long_wait() {
     twv::ui::draw_wait_note({static_cast<uint32_t*>(displayMemory[frontBuffer].base),int(renderWidth),
                              int(renderHeight),int(renderStride)},compileFrameStages);
 }
+// --- shaders compiled while the game plays on (--vita-shader-wait, gxm_background.hpp) ---
+// One thread of the lowest user priority, on whichever core has room. It compiles with the pool, which goes to
+// newlib's malloc, whose lock the game's own threads take, for its chunks and the large blocks only.
+// compileMutex still allows one compile at a time.
+ShaderWait shaderWait;
+StageJobs stageJobs;
+SceUID backgroundThread=-1,backgroundSema=-1;
+std::atomic<bool> backgroundStop{false};
+bool stageWaits=false;uint64_t stageWaitKey=0; // acquire_stage: null because the stage is being compiled
+uint64_t backgroundAsked=0,backgroundTaken=0,backgroundDropped=0,backgroundLongestUs=0;
+uint64_t leftOutDraws=0,stoodInDraws=0; // twv_gxm_program_missing
+int background_main(SceSize,void*) {
+    while(sceKernelWaitSema(backgroundSema,1,nullptr)>=0 && !backgroundStop.load(std::memory_order_acquire)) {
+        while(StageJob* job=stageJobs.begin()) {
+            job->gxp=compile_gxp(job->stage,job->source.c_str(),job->remember);
+            if(!job->gxp.empty() && stageCache)write_stage_file(job->stage,job->key,source_hash(job->source.c_str()),job->gxp);
+            stageJobs.finish(job);
+            if(backgroundStop.load(std::memory_order_acquire))break;
+        }
+    }
+    return 0;
+}
+// At the first stage left to it. False: no thread, and the game waits as before.
+bool background_ready() {
+    if(backgroundThread>=0)return true;
+    if(backgroundSema==-1) { // one attempt
+        backgroundSema=sceKernelCreateSema("twv_shader_jobs",0,0,1,nullptr);
+        if(backgroundSema>=0) {
+            const SceUID thread=sceKernelCreateThread("twv_shader_compile",background_main,191,CompileStackBytes,0,
+                                                      0x70000 /* SCE_KERNEL_CPU_MASK_USER_0 to 2 */,nullptr);
+            if(thread>=0 && sceKernelStartThread(thread,0,nullptr)>=0)backgroundThread=thread;
+            twv::vita::telemetryEvent("gxm_background_thread",backgroundThread>=0?1:thread);
+        } else twv::vita::telemetryEvent("gxm_background_thread",backgroundSema);
+        if(backgroundThread<0)shaderWait.mode=ShaderWait::Mode::Always;
+    }
+    return backgroundThread>=0;
+}
+void background_wake() {sceKernelSignalSema(backgroundSema,1);} // already signalled is fine
+// Every frame's begin: an area change drops what the place left behind had asked for. With entry it makes the game
+// wait again, and holds the thread meanwhile, so that the stages the game waits for do not stand behind the others.
+void background_frame() {
+    if(shaderWait.mode==ShaderWait::Mode::Always)return;
+    const bool waited=shaderWait.must();
+    const bool change=shaderWait.frame(twv_vgl_area_changes(),twv_vgl_area_open());
+    if(backgroundThread<0)return;
+    if(change)backgroundDropped+=stageJobs.withdraw_all();
+    if(shaderWait.must()==waited)return;
+    stageJobs.hold(shaderWait.must());
+    if(!shaderWait.must())background_wake();
+}
+void background_stop() {
+    if(backgroundThread<0)return;
+    backgroundStop.store(true,std::memory_order_release);background_wake();
+    sceKernelWaitThreadEnd(backgroundThread,nullptr,nullptr); // at most the compile it is in
+    backgroundThread=-1;
+}
+void background_report() {
+    // Also with --vita-shader-wait=always: draws whose own program could not be made.
+    if(leftOutDraws || stoodInDraws) {
+        twv::vita::telemetryEvent("gxm_draws_left_out",leftOutDraws);
+        twv::vita::telemetryEvent("gxm_draws_stood_in",stoodInDraws);
+    }
+    if(!backgroundAsked)return;
+    const auto left=stageJobs.left();
+    twv::vita::telemetryEvent("gxm_background_asked",backgroundAsked);
+    twv::vita::telemetryEvent("gxm_background_taken",backgroundTaken);
+    twv::vita::telemetryEvent("gxm_background_dropped",backgroundDropped);
+    twv::vita::telemetryEvent("gxm_background_waiting",left.waiting);
+    twv::vita::telemetryEvent("gxm_background_untaken",left.untaken);
+    twv::vita::telemetryEvent("gxm_background_longest_ms",backgroundLongestUs/1000);
+}
+
 Stage* acquire_stage(uint32_t stage,const char* source) {
-    stageRetryable=false;
+    stageRetryable=false;stageWaits=false;
     // Loaded once is enough: memory and disk hits need only the fingerprint, compile_gxp checks the
     // compiler itself (it may be reloading, or off).
     if(!compilerPath || !source)return nullptr;
     const uint64_t key=cache_key(stage,compilerFingerprint,source);
     if(auto found=stages.find(key);found!=stages.end()){++stageMemoryHits;return found->second.get();}
     if(failedStages.count(key)){++stageFailuresSkipped;return nullptr;}
-    twv::vgl::capture_shader_source(stage,source);
+    std::unique_ptr<StageJob> job; // what the background thread made of this stage
+    if(backgroundThread>=0) {
+        auto state=stageJobs.state(key);
+        if((state==StageJobs::State::Queued || state==StageJobs::State::Running) && !shaderWait.must()) {
+            stageWaits=true;stageWaitKey=key;return nullptr;
+        }
+        if(state==StageJobs::State::Queued) {
+            if(stageJobs.withdraw(key))++backgroundDropped; // compiled here instead
+            else state=stageJobs.state(key); // it has just begun
+        }
+        while(state==StageJobs::State::Running){sceKernelDelayThread(500);state=stageJobs.state(key);shaderWait.waited();}
+        if(state==StageJobs::State::Done)job=stageJobs.take(key);
+    }
+    if(!job)twv::vgl::capture_shader_source(stage,source);
     const uint64_t start=twv::vita::processTimeUs();
     const uint64_t sourceHash=source_hash(source);
     char path[192];cache_path(path,sizeof path,GxpRoot,stage,key);
     auto entry=std::make_unique<Stage>();entry->stage=stage;
-    if(FILE* file=stageCache?std::fopen(path,"rb"):nullptr) {
+    if(FILE* file=stageCache && !job?std::fopen(path,"rb"):nullptr) {
         std::vector<unsigned char> bytes;unsigned char chunk[8192];size_t n;
         while((n=std::fread(chunk,1,sizeof chunk,file))>0 && bytes.size()<(1u<<20))bytes.insert(bytes.end(),chunk,chunk+n);
         std::fclose(file);
@@ -760,10 +856,20 @@ Stage* acquire_stage(uint32_t stage,const char* source) {
     }
     if(entry->gxp.empty()) {
         bool remember=false;
-        note_long_wait();
-        const uint64_t compileStart=twv::vita::processTimeUs();
-        entry->gxp=compile_gxp(stage,source,remember);
-        compileFrameUs+=twv::vita::processTimeUs()-compileStart;++compileFrameStages;
+        if(job) {
+            entry->gxp=std::move(job->gxp);remember=job->remember;
+            ++backgroundTaken;backgroundLongestUs=std::max(backgroundLongestUs,twv::vita::processTimeUs()-job->asked);
+        } else if(!shaderWait.must() && background_ready()) {
+            stageJobs.ask(key,stage,source,twv::vita::processTimeUs());background_wake();
+            ++backgroundAsked;stageWaits=true;stageWaitKey=key;return nullptr;
+        } else {
+            note_long_wait();
+            const uint64_t compileStart=twv::vita::processTimeUs();
+            entry->gxp=compile_gxp(stage,source,remember);
+            compileFrameUs+=twv::vita::processTimeUs()-compileStart;++compileFrameStages;
+            shaderWait.waited();
+            if(stageCache && !entry->gxp.empty())write_stage_file(stage,key,sourceHash,entry->gxp);
+        }
         if(entry->gxp.empty()) { // compile_gxp returns only programs sceGxmProgramCheck accepted
             ++stageFailures;twv::vita::telemetryText("gxm_stage_failure",stage==StageVertex?"vertex":"fragment");
             if(remember)failedStages.insert(key);
@@ -771,13 +877,6 @@ Stage* acquire_stage(uint32_t stage,const char* source) {
             return nullptr;
         }
         ++stageCompiles;
-        if(stageCache)make_dirs(stage,key);
-        if(FILE* file=stageCache?std::fopen(path,"wb"):nullptr) {
-            const auto header=make_header(stage,key,sourceHash,uint32_t(entry->gxp.size()));
-            const bool written=std::fwrite(&header,sizeof header,1,file)==1 &&
-                std::fwrite(entry->gxp.data(),1,entry->gxp.size(),file)==entry->gxp.size();
-            if(std::fclose(file)!=0 || !written){std::remove(path);twv::vita::telemetryText("gxm_cache_write_failure",path);}
-        }
     }
     if(!ok(sceGxmShaderPatcherRegisterProgram(patcher,entry->program(),&entry->id),"RegisterProgram"))return nullptr;
     twv::vgl::observe_shader_compile(twv::vita::processTimeUs()-start);
@@ -1282,6 +1381,8 @@ void timing_finalize() {
 int gxm_init() {
     if(ready)return 1;
     initializing=true;
+    if(shaderWait.mode!=ShaderWait::Mode::Always && compilerMemory==CompilerMemory::Newlib && !compilerHeapBytes)
+        compilerMemory=CompilerMemory::Pool; // background_main
     if(!load_compiler()) {
         twv::vita::telemetryText("gfx_init_failure","GXM backend needs ur0:data/libshacccg.suprx (extracted from your own console)");
         twv::vita::startupNoteProblem(twv::vita::StartupProblem::ShaderCompiler,nullptr,0,0);
@@ -1501,11 +1602,13 @@ void gxm_shutdown() {
         SceUInt timeout=200000;sceKernelWaitThreadEnd(timingThread,nullptr,&timeout);
         timingOn=false;
     }
+    background_stop();
     ready=false; // process-lifetime pools end with the app, as for vitaGL
 }
 void gxm_begin() {
     if(!ready || inScene)return;
     const uint64_t frame=++frameSerial;
+    background_frame();
     const uint64_t waitedBefore=frameWaitUs;
     wait_frame(frame>FrameRing::Slots?frame-FrameRing::Slots:0,frameWaits);
     if(timingOn) {
@@ -1559,6 +1662,38 @@ int gxm_end(const char* capture) {
         timing_finalize();
     }
     return 1;
+}
+// The compiler's own counters. The thread of --vita-shader-wait writes them while it compiles: a window that ends in one
+// of its compiles goes without them.
+void compiler_report() {
+    const std::unique_lock<std::mutex> lock(compileMutex,std::try_to_lock);
+    if(!lock.owns_lock())return;
+    twv::vita::telemetryEvent("gxm_compiler_live_bytes",compilerLiveBytes);
+    twv::vita::telemetryEvent("gxm_compiler_peak_bytes",compilerPeakBytes);
+    twv::vita::telemetryEvent("gxm_compiler_released_bytes",compilerReleasedBytes);
+    // Compiler recovery (compile_gxp): reload attempts, retries after one, allocator NULLs, what the
+    // reloads left unreturned (newlib's malloc only), whether the compiler is in use, and stages
+    // failed without compiling; the private heaps' peak in use, frees of pointers it never gave.
+    twv::vita::telemetryEvent("gxm_compiler_reloads",compilerReloads.done);
+    twv::vita::telemetryEvent("gxm_compiler_real_failures",compilerReloads.realFailures);
+    twv::vita::telemetryEvent("gxm_compiler_retry_successes",compilerRetrySuccesses);
+    twv::vita::telemetryEvent("gxm_compiler_retry_failures",compilerRetryFailures);
+    twv::vita::telemetryEvent("gxm_compiler_alloc_failures",compilerAllocFailures);
+    twv::vita::telemetryEvent("gxm_compiler_unaligned_allocs",compilerUnalignedAllocs);
+    twv::vita::telemetryEvent("gxm_compiler_abandoned_bytes",compilerAbandonedBytes);
+    twv::vita::telemetryEvent("gxm_compiler_heap_reloads",compilerReloads.heapReloads);
+    twv::vita::telemetryEvent("gxm_compiler_heap_peak_bytes",compilerHeapPeakBytes);
+    twv::vita::telemetryEvent("gxm_compiler_foreign_frees",compilerForeignFrees);
+    if(compilerMemory!=CompilerMemory::Newlib) {
+        twv::vita::telemetryEvent("gxm_compiler_pool_bytes",compilerPool.chunk_bytes());
+        twv::vita::telemetryEvent("gxm_compiler_other_threads",compilerOtherThreads);
+    }
+    if(compilerMemory==CompilerMemory::Verify) {
+        twv::vita::telemetryEvent("gxm_compiler_compared",compilerCompared);
+        twv::vita::telemetryEvent("gxm_compiler_different",compilerDifferent);
+    }
+    twv::vita::telemetryEvent("gxm_compiler_ready",compilerReady);
+    if(compilerReloads.failEvery)twv::vita::telemetryEvent("gxm_compiler_injected_failures",compilerReloads.injected);
 }
 void gxm_pacing_report() {
     twv::vita::telemetryEvent("gfx_program_cache_hits",programCacheHits);
@@ -1614,34 +1749,10 @@ void gxm_report() {
     twv::vita::telemetryEvent("gxm_stage_failures",stageFailures);
     twv::vita::telemetryEvent("gxm_stages_resident",stages.size());
     twv::vita::telemetryEvent("gxm_stage_gxp_bytes",stageGxpBytes);
-    twv::vita::telemetryEvent("gxm_compiler_live_bytes",compilerLiveBytes);
-    twv::vita::telemetryEvent("gxm_compiler_peak_bytes",compilerPeakBytes);
-    twv::vita::telemetryEvent("gxm_compiler_released_bytes",compilerReleasedBytes);
-    // Compiler recovery (compile_gxp): reload attempts, retries after one, allocator NULLs, what the
-    // reloads left unreturned (newlib's malloc only), whether the compiler is in use, and stages
-    // failed without compiling; the private heaps' peak in use, frees of pointers it never gave.
-    twv::vita::telemetryEvent("gxm_compiler_reloads",compilerReloads.done);
-    twv::vita::telemetryEvent("gxm_compiler_real_failures",compilerReloads.realFailures);
-    twv::vita::telemetryEvent("gxm_compiler_retry_successes",compilerRetrySuccesses);
-    twv::vita::telemetryEvent("gxm_compiler_retry_failures",compilerRetryFailures);
-    twv::vita::telemetryEvent("gxm_compiler_alloc_failures",compilerAllocFailures);
-    twv::vita::telemetryEvent("gxm_compiler_unaligned_allocs",compilerUnalignedAllocs);
-    twv::vita::telemetryEvent("gxm_compiler_abandoned_bytes",compilerAbandonedBytes);
-    twv::vita::telemetryEvent("gxm_compiler_heap_reloads",compilerReloads.heapReloads);
-    twv::vita::telemetryEvent("gxm_compiler_heap_peak_bytes",compilerHeapPeakBytes);
-    twv::vita::telemetryEvent("gxm_compiler_foreign_frees",compilerForeignFrees);
-    if(compilerMemory!=CompilerMemory::Newlib) {
-        twv::vita::telemetryEvent("gxm_compiler_pool_bytes",compilerPool.chunk_bytes());
-        twv::vita::telemetryEvent("gxm_compiler_other_threads",compilerOtherThreads);
-    }
-    if(compilerMemory==CompilerMemory::Verify) {
-        twv::vita::telemetryEvent("gxm_compiler_compared",compilerCompared);
-        twv::vita::telemetryEvent("gxm_compiler_different",compilerDifferent);
-    }
+    compiler_report();
     if(waitNotes)twv::vita::telemetryEvent("gxm_shader_wait_notes",waitNotes);
-    twv::vita::telemetryEvent("gxm_compiler_ready",compilerReady);
+    background_report();
     twv::vita::telemetryEvent("gxm_stage_failures_skipped",stageFailuresSkipped);
-    if(compilerReloads.failEvery)twv::vita::telemetryEvent("gxm_compiler_injected_failures",compilerReloads.injected);
     twv::vita::telemetryEvent("gxm_vertex_programs",vertexVariants);
     twv::vita::telemetryEvent("gxm_fragment_programs",fragmentVariants);
     twv::vita::telemetryEvent("gxm_generic_attribute_programs",genericAttributeVariants);
@@ -1721,8 +1832,12 @@ uint32_t gxm_vertex_write_class(const void* address,size_t bytes) {
     return uint32_t(twv::vgl::VertexWriteClass::Unknown);
 }
 void gxm_vertex_write_class_report() {}
+// --vita-shader-wait: programs whose stages are being compiled, by ticket (0: none).
+struct WaitingProgram {bool waits[2];uint64_t keys[2];};
+std::unordered_map<uint32_t,WaitingProgram> waitingPrograms;
+uint32_t lastTicket=0,programTicket=0;
 uint32_t gxm_program(const char* vertex,const char* fragment) {
-    programRetryable=false;
+    programRetryable=false;programTicket=0;
     if(!ready || !vertex || !fragment)return 0;
     std::pair<std::string,std::string> key{vertex,fragment};
     if(auto found=programCache.find(key);found!=programCache.end()) {
@@ -1731,8 +1846,16 @@ uint32_t gxm_program(const char* vertex,const char* fragment) {
     Program p;p.key=key;
     // programRetryable (twv_gxm_program_retryable): every stage that failed failed in the compiler
     // and may compile later; false as well when the stages are there but the program cannot be built.
+    WaitingProgram waiting{};
     p.vs=acquire_stage(StageVertex,vertex);const bool vsRetryable=p.vs || stageRetryable;
+    waiting.waits[0]=stageWaits;waiting.keys[0]=stageWaitKey;
     p.fs=acquire_stage(StageFragment,fragment);const bool fsRetryable=p.fs || stageRetryable;
+    waiting.waits[1]=stageWaits;waiting.keys[1]=stageWaitKey;
+    if(waiting.waits[0] || waiting.waits[1]) {
+        if(!++lastTicket)++lastTicket;
+        programTicket=lastTicket;waitingPrograms[programTicket]=waiting;
+        return 0;
+    }
     programRetryable=(!p.vs || !p.fs) && vsRetryable && fsRetryable;
     if(!p.vs || !p.fs || !describe_program(p))return 0;
     p.references=1;
@@ -2195,6 +2318,25 @@ extern "C" void twv_gxm_semaphore_probe_failed(int error) {
 // failed stage either (shader_stage_pool.hpp), and asking it again would recompile a bad source for
 // hundreds of ms each time, so its pipelines are tried once, as before.
 extern "C" int twv_gxm_program_retryable(void) {return ready && programRetryable;}
+extern "C" uint32_t twv_gxm_program_ticket(void) {return ready?programTicket:0;}
+extern "C" void twv_gxm_program_missing(int stood_in) {++(stood_in?stoodInDraws:leftOutDraws);}
+// The stages it waits for are done or were dropped, or the game waits for them from now on (gxm_program).
+extern "C" int twv_gxm_program_ready(uint32_t ticket) {
+    const auto found=waitingPrograms.find(ticket);
+    if(found==waitingPrograms.end())return 1;
+    if(!shaderWait.must())for(unsigned i=0;i<2;++i)if(found->second.waits[i]) {
+        const auto state=stageJobs.state(found->second.keys[i]);
+        if(state==StageJobs::State::Queued || state==StageJobs::State::Running)return 0;
+    }
+    waitingPrograms.erase(found);
+    return 1;
+}
+// --vita-shader-wait=always|entry|never (main_vita.cpp), before init: 0, 1 or 2.
+extern "C" int twv_gxm_shader_wait_select(int mode) {
+    if(ready || mode<0 || mode>2)return 0;
+    shaderWait.mode=ShaderWait::Mode(mode);
+    return 1;
+}
 // Texture writes given up so far because the pool had no room for the new storage (gxm_texture_write).
 extern "C" uint32_t twv_gxm_texture_writes_lost(void) {return textureWritesLost;}
 extern "C" uint32_t twv_gxm_texture_bytes(uint32_t id) {

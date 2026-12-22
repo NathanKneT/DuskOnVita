@@ -60,6 +60,7 @@ extern "C" int twv_vita_pipeline_fast_select(int mode) __attribute__((weak));
 extern "C" int twv_gxm_texture_pool_select(unsigned mib) __attribute__((weak));
 extern "C" int twv_gxm_shader_compiler_reload_select(unsigned every, int fail) __attribute__((weak));
 extern "C" int twv_gxm_shader_compiler_heap_select(unsigned mib) __attribute__((weak));
+extern "C" int twv_gxm_shader_wait_select(int mode) __attribute__((weak));
 extern "C" int twv_gxm_shader_compiler_memory_select(int memory) __attribute__((weak));
 extern "C" int twv_gxm_shader_cache_select(int on) __attribute__((weak));
 // --vita-os-forget (patches/dusklight/0079, src/dusk/stubs.cpp): 0 on, 1 count, 2 off; 1 when taken.
@@ -705,6 +706,9 @@ int main(int, char**) {
     // --vita-disc-reads=stdio|direct (disc/disc_file.hpp): the game's reads of the disc image through SDL and the
     // C library, 1 KiB at a time, or each one read of the file.
     int discReadsChoice = -1;
+    // --vita-shader-wait=always|entry|never (gfx_gxm/gxm_backend.cpp): whether the game stands still while
+    // it compiles a shader met for the first time. Not a renderer option: the play profile stays. -1 when not typed.
+    int shaderWait = -1;
     // --vita-os-forget=on|count|off (test only, patches/dusklight/0079): how Dusklight's OS side
     // tables release the entries of dead guest objects. on (the default) erases them; count finds and
     // counts them but erases nothing (the tables grow as before 0079); off does nothing. Settles on
@@ -856,6 +860,17 @@ int main(int, char**) {
                     argsExit();
                 }
                 compilerMemory = memory;
+                continue;
+            }
+            if (std::strncmp(token, "--vita-shader-wait=", 19) == 0) {
+                const char* value = token + 19;
+                const int mode = std::strcmp(value, "always") == 0 ? 0 : std::strcmp(value, "entry") == 0 ? 1 :
+                                 std::strcmp(value, "never") == 0 ? 2 : -1;
+                if (shaderWait >= 0 || mode < 0) {
+                    argsError("--vita-shader-wait needs always, entry or never, once");
+                    argsExit();
+                }
+                shaderWait = mode;
                 continue;
             }
             if (std::strncmp(token, "--vita-shader-cache=", 20) == 0) {
@@ -1318,6 +1333,13 @@ int main(int, char**) {
             argsExit();
         }
         twv::vita::telemetryEvent("shader_cache_requested", shaderCache);
+    }
+    if (shaderWait >= 0) {
+        if (gpuOptions.backend != 1 || !twv_gxm_shader_wait_select || !twv_gxm_shader_wait_select(shaderWait)) {
+            argsError("--vita-shader-wait needs the GXM backend (--vita-gpu=gxm, the play profile's)");
+            argsExit();
+        }
+        twv::vita::telemetryEvent("shader_wait_requested", shaderWait);
     }
     if (osForgetMode >= 0) { // any renderer: the side tables are the game's
         if (!OSSetSyncForgetMode || !OSSetSyncForgetMode(osForgetMode)) {
