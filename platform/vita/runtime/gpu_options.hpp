@@ -55,6 +55,8 @@
 //   --vita-gxm-screen-copy=off|on           the screen as it was stays behind the item wheel, the menus
 //                                           and an area change, at half size as on the GameCube, instead
 //                                           of black; one copy per opening, none in the other frames
+//   --vita-gxm-light-loop=off|on            the vertex shader goes through the lights in a loop: one shader
+//                                           for any number of lights instead of one per number
 #include <cstdint>
 #include <cstdlib>
 #include <cstring>
@@ -71,7 +73,8 @@ struct GpuOptions {
     bool primitivesSelected=false,compactSelected=false,residentSelected=false,timingSelected=false;
     bool splitSelected=false,scaleSelected=false,uniformReuseSelected=false,pipelineMemoSelected=false;
     bool uniformSplitSelected=false,fragmentSplitSelected=false,uniformDirectSelected=false,drawSplitSelected=false,
-         submitThreadSelected=false,drawMergeSelected=false,sharedScalesSelected=false,screenCopySelected=false;
+         submitThreadSelected=false,drawMergeSelected=false,sharedScalesSelected=false,screenCopySelected=false,
+         lightLoopSelected=false;
     uint32_t features=0; // TwvGpuFeature* bits (gfx_vgl/gpu_api.h)
     uint32_t splitScenes=0; // --vita-gxm-gpu-split
     static constexpr uint32_t FeaturePrimitives=1u,FeatureCompact=2u,FeatureCompactColors=4u,FeatureResident=8u,
@@ -81,7 +84,7 @@ struct GpuOptions {
         FeatureUniformDirectVerify=65536u,FeatureDrawSplit=131072u, // FeatureDrawSplit: diagnostic
         FeatureSubmitThread=262144u,FeatureSubmitVerify=524288u,
         FeatureDrawMerge=1048576u,FeatureDrawMergeVerify=2097152u,FeatureSharedScales=4194304u,
-        FeatureScreenCopy=8388608u;
+        FeatureScreenCopy=8388608u,FeatureLightLoop=16777216u;
     // 0 not a GPU option, -1 invalid or repeated, 1 accepted.
     int consume(const char* token) noexcept {
         if(!token)return -1;
@@ -101,6 +104,7 @@ struct GpuOptions {
             return split(v,drawMergeSelected,FeatureDrawMerge,FeatureDrawMergeVerify);
         if(const char* v=value(token,"--vita-gxm-shared-scales"))return toggle(v,sharedScalesSelected,FeatureSharedScales);
         if(const char* v=value(token,"--vita-gxm-screen-copy"))return toggle(v,screenCopySelected,FeatureScreenCopy);
+        if(const char* v=value(token,"--vita-gxm-light-loop"))return toggle(v,lightLoopSelected,FeatureLightLoop);
         if(const char* v=value(token,"--vita-gxm-gpu-split")) {
             uint32_t n=0;const char* rest=nullptr;
             if(splitSelected || !number(v,n,rest) || *rest || n<2 || n>8)return -1;
@@ -166,7 +170,8 @@ struct GpuOptions {
                primitivesSelected || compactSelected || residentSelected || timingSelected || splitSelected ||
                scaleSelected || uniformReuseSelected || pipelineMemoSelected || uniformSplitSelected ||
                fragmentSplitSelected || uniformDirectSelected || drawSplitSelected || submitThreadSelected ||
-               drawMergeSelected || sharedScalesSelected || screenCopySelected;
+               drawMergeSelected || sharedScalesSelected || screenCopySelected ||
+               lightLoopSelected;
     }
     // A backend or drawing-feature choice (main_vita.cpp's play profile then stays off). The
     // digest, captures and GPU diagnostics do not count.

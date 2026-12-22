@@ -1755,12 +1755,8 @@ void geometry_cache_report() noexcept {
 
 LightPlan gpu_light_plan(const Pipeline& p) noexcept {
   if(!p.gpuVertex || !p.info.lightingEnabled)return {};
-  uint32_t masks[4]{};unsigned enabled=0;
-  for(unsigned ch=0;ch<4;++ch) {
-    masks[ch]=uint32_t(g_gxState.colorChannelState[ch].lightMask.to_ulong());
-    if(p.info.sampledColorChannels.test(ch%2) && p.config.shaderConfig.colorChannels[ch].lightingEnabled)
-      enabled|=1u<<ch;
-  }
+  uint32_t masks[4]{};const unsigned enabled=lit_channels(p);
+  for(unsigned ch=0;ch<4;++ch)masks[ch]=uint32_t(g_gxState.colorChannelState[ch].lightMask.to_ulong());
 #if TWV_VITA_COMPACT_LIGHTS && TWV_VITA_ZERO_COLOR_LIGHTS
   remove_zero_color_lights(masks,g_gxState.lights);
 #endif

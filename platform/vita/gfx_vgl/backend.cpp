@@ -75,6 +75,7 @@ struct DrawSplit {
  uint64_t smallMatrixOnly=0,smallMatrixColour=0,smallOther=0,matrixRuns=0;
  bool previousMatrix=false;
 } sDrawSplit;
+int sLightLoop=-1; // --vita-gxm-light-loop, read at the first draw
 }
 // gfx_vgl/pipeline_fast.cpp: whether the last pipeline_ref call returned `pipeline` for `config`.
 extern "C" int twv_vita_pipeline_ref_resolved(uint32_t pipeline,const void* config) noexcept __attribute__((weak));
@@ -658,7 +659,9 @@ template<> void push_draw_command<gx::DrawData>(gx::DrawData data) {
  const auto lights=gpu_light_plan(p);
  // G2 (GXM, --vita-gxm-compact): packed formats are fixed before the first decode and shader.
  if(!p.packedConfigured) configure_packed_formats(p);
- const unsigned variant=lights.count;
+ // --vita-gxm-light-loop: one program for any number of lights but none.
+ if(sLightLoop<0)sLightLoop=(twv_gpu_features()&TwvGpuFeatureLightLoop)!=0;
+ const unsigned variant=sLightLoop && lights.count?8u:lights.count;
  // A variant whose program failed in the GXM compiler is asked for again later (program_retry.hpp):
  // that backend keeps no such stage, so it comes back once the compiler works again. A source error,
  // or any failure on the vitaGL backend, is tried once, as before.

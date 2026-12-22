@@ -8,7 +8,8 @@
 namespace twv::vgl {
 constexpr unsigned VertexUniformVectors = 4+30+30+8*5+4+4+8;
 static_assert(VertexUniformVectors==120 && VertexUniformVectors<=128);
-// attr_scale (--vita-gxm-shared-scales, GXM only) comes on top and is not counted here.
+// attr_scale (--vita-gxm-shared-scales, GXM only) comes on top and is not counted here; the uniforms of
+// --vita-gxm-light-loop take fewer vectors than the eight lights counted here.
 constexpr unsigned vertex_uniform_vectors(bool lighting,unsigned texgenRows,unsigned lights=8) {
     return (lighting ? (lights ? 4+30+30+5*lights+4+4+8 : 4+30+4+4) : 4+30+4)+texgenRows;
 }
@@ -173,5 +174,24 @@ void pack_matrix_palette(float* pos,float* nrm,const Palette& matrices,unsigned 
 
 inline void pack_light_mask(float* dst,uint32_t mask) {
     for(unsigned i=0;i<8;++i) dst[i]=(mask&(1u<<i))?1.f:0.f;
+}
+
+// --vita-gxm-light-loop: light_row[], the values of one light side by side, one light after the other:
+// position and cosAtt.x, direction and cosAtt.y, distAtt and cosAtt.z, colour. When a material has several
+// lit channels, a fifth row says which of them the light is for: colour 0, colour 1, alpha 0, alpha 1.
+constexpr unsigned LightRowsOne=4,LightRowsSeveral=5;
+constexpr unsigned light_rows(unsigned litChannels) {
+#if defined(TWV_VITA_COMPACT_LIGHTS) && !TWV_VITA_COMPACT_LIGHTS
+    return LightRowsSeveral; // the list then holds lights that are for no channel
+#endif
+    return (litChannels&(litChannels-1))?LightRowsSeveral:LightRowsOne;
+}
+inline void pack_light_rows(float* out,const TwvVitaDrawState& s,unsigned rows) noexcept {
+    for(uint32_t i=0;i<s.light_count;++i,out+=rows*4) {
+        const float *pos=s.light_pos+i*4,*dir=s.light_dir+i*4,*dist=s.light_dist+i*4,*color=s.light_color+i*4,*cos=s.light_cos+i*4;
+        for(unsigned k=0;k<3;++k){out[k]=pos[k];out[4+k]=dir[k];out[8+k]=dist[k];out[3+k*4]=cos[k];}
+        for(unsigned k=0;k<4;++k)out[12+k]=color[k];
+        if(rows==LightRowsSeveral)for(unsigned ch=0;ch<4;++ch)out[16+ch]=s.light_masks[ch*8+i];
+    }
 }
 }

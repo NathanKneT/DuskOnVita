@@ -163,6 +163,7 @@ constexpr uint32_t TwvGpuFeatureDrawMerge=1048576u; // neighbouring quad/list dr
 constexpr uint32_t TwvGpuFeatureDrawMergeVerify=2097152u; // with it: decided and counted, every draw still sent on its own
 constexpr uint32_t TwvGpuFeatureSharedScales=4194304u; // attribute scales in a uniform, not in the vertex shader's text
 constexpr uint32_t TwvGpuFeatureScreenCopy=8388608u; // the screen copies the game keeps behind a menu or an area change are made
+constexpr uint32_t TwvGpuFeatureLightLoop=16777216u; // the vertex shader's lights in a loop: one text for any number of them
 uint32_t twv_gpu_features(void);
 uint32_t twv_gpu_split_scenes(void);              // 0 without the split
 // GPU memory for cached geometry that the backend retires only after the GPU is done with it

@@ -467,6 +467,16 @@ def program_retry_receipts(expected):
     block = ''.join(' ' + line for line in expected[start:end].splitlines(True))
     return expected[:start] + opening + block + closing + expected[end:]
 
+# --vita-gxm-light-loop: one program for any number of lights but none.
+LIGHT_LOOP = [
+    ('} sDrawSplit;\n', '} sDrawSplit;\nint sLightLoop=-1; // --vita-gxm-light-loop, read at the first draw\n'),
+    (' const unsigned variant=lights.count;\n',
+     ' // --vita-gxm-light-loop: one program for any number of lights but none.\n'
+     ' if(sLightLoop<0)sLightLoop=(twv_gpu_features()&TwvGpuFeatureLightLoop)!=0;\n'
+     ' const unsigned variant=sLightLoop && lights.count?8u:lights.count;\n'),
+]
+
+# --vita-shader-wait: while a variant's shaders are being compiled another one stands in, or nothing is drawn
 def audited(original):
     """The baseline with the C03 replacement, the G2 insertions (each after its anchor line), the
     off-screen edits, the pipeline memo, the g4 console fixes, the fast info check, the program
@@ -523,6 +533,10 @@ def audited(original):
     for old, new in PIPELINE_REGS:
         if expected.count(old) != 1:
             raise SystemExit('Audited pipeline-regs edit no longer matches the baseline: ' + old[:60])
+        expected = expected.replace(old, new, 1)
+    for old, new in LIGHT_LOOP:
+        if expected.count(old) != 1:
+            raise SystemExit('Audited light-loop edit no longer matches the baseline: ' + old[:60])
         expected = expected.replace(old, new, 1)
     return program_retry_receipts(expected)
 

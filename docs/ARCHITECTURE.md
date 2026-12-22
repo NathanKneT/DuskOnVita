@@ -247,7 +247,9 @@ switches below.
 - **G2 switches:** resident geometry (`--vita-gxm-resident`) keeps certified geometry and static-list
   indices in a GPU arena; packed formats (`--vita-gxm-compact`) keep 8- and 16-bit integer attributes,
   scaled exactly in the vertex shader (by constants in its text, or with `--vita-gxm-shared-scales` by a
-  uniform, so that materials which differ only by a scale share a shader); native primitives (`--vita-gxm-primitives`, patch
+  uniform, so that materials which differ only by a scale share a shader); with `--vita-gxm-light-loop` the
+  lights are rows of one table that the vertex shader goes through in a loop, so that one shader serves any
+  number of them; native primitives (`--vita-gxm-primitives`, patch
   `aurora/0008`) draw quads, strips and fans without index lists.
 - **Checks:** in the emulator, GXM and vitaGL runs of the house, Ordon and the Faron fight give equal
   draw digests frame by frame and identical pixels on the compared captures. If the backend cannot

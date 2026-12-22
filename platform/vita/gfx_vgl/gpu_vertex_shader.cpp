@@ -13,21 +13,33 @@ std::string mask(unsigned channel,unsigned light) {
     return fmt::format("light_masks[{}].{}",channel*2+light/4,component[light%4]);
 }
 
-std::string factor(const ColorChannelConfig& cc,unsigned light) {
+// Where one light's values are, and which channels it is for: arrays of their own at the light's number, or
+// with --vita-gxm-light-loop r0 to r4, its rows of light_row (vertex_contract.hpp, pack_light_rows).
+struct Light {std::string pos,dir,dist,color,cos[3],lit[4];};
+Light numbered(unsigned i) {
+    const auto at=[&](const char* name) {return fmt::format("light_{}[{}]",name,i);};
+    const auto cos=at("cos");
+    return {at("pos"),at("dir"),at("dist"),at("color"),{cos+".x",cos+".y",cos+".z"},{mask(0,i),mask(1,i),mask(2,i),mask(3,i)}};
+}
+Light looped() {
+    return {"r0","r1","r2","r3",{"r0.w","r1.w","r2.w"},{"r4.x","r4.y","r4.z","r4.w"}};
+}
+
+std::string factor(const ColorChannelConfig& cc,const Light& l) {
     std::string s=fmt::format(
-        "float3 delta=light_pos[{}].xyz-mv; float d2=dot(delta,delta); float dist=sqrt(d2); "
-        "float3 ld=dist>0.0 ? delta/dist : delta; float attenuation=1.0;\n",light);
+        "float3 delta={}.xyz-mv; float d2=dot(delta,delta); float dist=sqrt(d2); "
+        "float3 ld=dist>0.0 ? delta/dist : delta; float attenuation=1.0;\n",l.pos);
     if(cc.attnFn==GX_AF_SPOT) {
         s+=fmt::format(
-            "float c=max(0.0,dot(ld,light_dir[{0}].xyz)); "
-            "float num=light_cos[{0}].x+light_cos[{0}].y*c+light_cos[{0}].z*c*c; "
-            "float den=light_dist[{0}].x+light_dist[{0}].y*dist+light_dist[{0}].z*d2; "
-            "attenuation=max(0.0,num/den);\n",light);
+            "float c=max(0.0,dot(ld,{0}.xyz)); "
+            "float num={1}+{2}*c+{3}*c*c; "
+            "float den={4}.x+{4}.y*dist+{4}.z*d2; "
+            "attenuation=max(0.0,num/den);\n",l.dir,l.cos[0],l.cos[1],l.cos[2],l.dist);
     } else if(cc.attnFn==GX_AF_SPEC) {
         s+=fmt::format(
-            "float a=dot(nn,ld)>=0.0 ? max(0.0,dot(nn,light_dir[{0}].xyz)) : 0.0; "
-            "float num=light_cos[{0}].x+light_cos[{0}].y*a+light_cos[{0}].z*a*a; "
-            "float3 k=light_dist[{0}].xyz;\n",light);
+            "float a=dot(nn,ld)>=0.0 ? max(0.0,dot(nn,{0}.xyz)) : 0.0; "
+            "float num={1}+{2}*a+{3}*a*a; "
+            "float3 k={4}.xyz;\n",l.dir,l.cos[0],l.cos[1],l.cos[2],l.dist);
         if(cc.diffFn!=GX_DF_NONE) s+="k=norm3(k);\n";
         s+="float den=max(0.0,k.x+k.y*a+k.z*a*a); attenuation=max(0.0,num/den);\n";
     }
@@ -37,7 +49,8 @@ std::string factor(const ColorChannelConfig& cc,unsigned light) {
     return s;
 }
 
-std::string channel(const Pipeline& p,unsigned ch,unsigned lightCount) {
+// rows: of light_row for one light, 0 without --vita-gxm-light-loop.
+std::string channel(const Pipeline& p,unsigned ch,unsigned lightCount,unsigned rows) {
     const auto& rgb=p.config.shaderConfig.colorChannels[ch];
     const auto& alpha=p.config.shaderConfig.colorChannels[ch+2];
     const auto source=[&](GXColorSrc src,unsigned state,const char* kind,const char* swizzle) {
@@ -51,19 +64,27 @@ std::string channel(const Pipeline& p,unsigned ch,unsigned lightCount) {
     if(alpha.lightingEnabled)s+=fmt::format("float aa={};\n",source(alpha.ambSrc,ch+2,"amb","a"));
     const bool shared=rgb.lightingEnabled && alpha.lightingEnabled &&
         rgb.diffFn==alpha.diffFn && rgb.attnFn==alpha.attnFn;
-    for(unsigned i=0;i<lightCount;++i) {
-        const auto r=mask(ch,i),a=mask(ch+2,i);
+    // What a light adds to this channel. Every light of the list is for the only lit channel, if there is only one.
+    const auto add=[&](const Light& l) {
+        const auto& r=l.lit[ch];const auto& a=l.lit[ch+2];
+        const auto when=[&](const std::string& lit) {return rows==LightRowsOne?std::string("{\n"):fmt::format("if({}>0.0) {{\n",lit);};
         if(shared) {
-            s+=fmt::format("if({}>0.0 || {}>0.0) {{\n",r,a)+factor(rgb,i);
-            s+=fmt::format("if({}>0.0) ar+=f*light_color[{}].rgb; "
-                "if({}>0.0) aa+=f*light_color[{}].a; }}\n",r,i,a,i);
+            s+=fmt::format("if({}>0.0 || {}>0.0) {{\n",r,a)+factor(rgb,l);
+            s+=fmt::format("if({}>0.0) ar+=f*{}.rgb; "
+                "if({}>0.0) aa+=f*{}.a; }}\n",r,l.color,a,l.color);
         } else {
-            if(rgb.lightingEnabled) s+=fmt::format("if({}>0.0) {{\n",r)+factor(rgb,i)+
-                fmt::format("ar+=f*light_color[{}].rgb; }}\n",i);
-            if(alpha.lightingEnabled) s+=fmt::format("if({}>0.0) {{\n",a)+factor(alpha,i)+
-                fmt::format("aa+=f*light_color[{}].a; }}\n",i);
+            if(rgb.lightingEnabled) s+=when(r)+factor(rgb,l)+fmt::format("ar+=f*{}.rgb; }}\n",l.color);
+            if(alpha.lightingEnabled) s+=when(a)+factor(alpha,l)+fmt::format("aa+=f*{}.a; }}\n",l.color);
         }
-    }
+    };
+    if(rows && lightCount && (rgb.lightingEnabled || alpha.lightingEnabled)) {
+        // The rows are read together first: five instructions less for each light than where they are used.
+        s+=fmt::format("for(short l=0;l<rows;l+={}) {{\nfloat4 r0=light_row[l]",rows);
+        for(unsigned k=1;k<rows;++k)s+=fmt::format(",r{0}=light_row[l+{0}]",k);
+        s+=";\n";
+        add(looped());
+        s+="}\n";
+    } else for(unsigned i=0;i<lightCount;++i)add(numbered(i));
     s+=fmt::format("o.color{}=float4({},{});\n}}\n",ch,
         rgb.lightingEnabled ? "mr*clamp(ar,0.0,1.0)" : "mr",
         alpha.lightingEnabled ? "ma*clamp(aa,0.0,1.0)" : "ma");
@@ -108,7 +129,12 @@ std::string gpu_vertex_shader(const Pipeline& p,unsigned lightCount) {
     const std::string b1=(twv_gpu_features()&TwvGpuFeatureUniformSplit) ? "/*G3{*/ : BUFFER[1]/*}G3*/" : "";
     s+=",uniform float4 proj_rows[4],uniform float4 pn_pos[30],uniform float4 channel_mat[4]"+b1;
     if(p.info.lightingEnabled)s+=",uniform float4 channel_amb[4]"+b1;
-    if(p.info.lightingEnabled && lightCount)s+=fmt::format(
+    // --vita-gxm-light-loop (GXM): the lights in a loop over light_row, light_total.x rows of it, so the
+    // text does not say how many there are.
+    const bool loop=(twv_gpu_features()&TwvGpuFeatureLightLoop)!=0 && p.info.lightingEnabled && lightCount;
+    const unsigned rows=loop?light_rows(lit_channels(p)):0;
+    if(loop)s+=fmt::format(",uniform float4 pn_nrm[30],uniform float4 light_total,uniform float4 light_row[{}]",8*rows);
+    else if(p.info.lightingEnabled && lightCount)s+=fmt::format(
        ",uniform float4 pn_nrm[30],uniform float4 light_pos[{0}]{1},uniform float4 light_dir[{0}]{1},"
        "uniform float4 light_color[{0}]{1},uniform float4 light_cos[{0}]{1},uniform float4 light_dist[{0}]{1},"
        "uniform float4 light_masks[8]{1}",lightCount,b1);
@@ -141,11 +167,14 @@ std::string gpu_vertex_shader(const Pipeline& p,unsigned lightCount) {
        "float4 view=float4(mv,1.0);"
        "o.pos=float4(dot(proj_rows[0],view),dot(proj_rows[1],view),"
        "dot(proj_rows[2],view),dot(proj_rows[3],view));\n";
+    // Not int: that takes ten more instructions before the draw, and in half of the texts they move the numbers of
+    // the registers read after them (SMBO), which Vita3K does not follow in a multiplication: wrong texture scales.
+    if(loop)s+="short rows=short(light_total.x);\n";
     if(p.info.lightingEnabled && lightCount) s+="float3 nn=norm3(float3(dot(pn_nrm[m].xyz,normal),"
         "dot(pn_nrm[m+1].xyz,normal),dot(pn_nrm[m+2].xyz,normal)));\n";
     else s+="float3 nn=float3(0.0,0.0,0.0);\n";
     for(unsigned ch=0;ch<2;++ch) {
-        if(p.info.sampledColorChannels.test(ch)) s+=channel(p,ch,lightCount);
+        if(p.info.sampledColorChannels.test(ch)) s+=channel(p,ch,lightCount,rows);
         else s+=fmt::format("o.color{}=float4(0.0,0.0,0.0,0.0);\n",ch);
     }
     for(unsigned tc=0;tc<8;++tc) if(p.info.sampledTexCoords.test(tc))

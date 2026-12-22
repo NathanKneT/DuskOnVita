@@ -21,6 +21,15 @@ void remove_zero_color_lights(uint32_t* masks,const Lights& lights) {
         if(!alpha){masks[2]&=~(1u<<i);masks[3]&=~(1u<<i);}
     }
 }
+// The channels a pipeline lights and reads: bits 0 and 1 the colours, 2 and 3 the alphas.
+template<class Pipeline>
+unsigned lit_channels(const Pipeline& p) {
+    unsigned lit=0;
+    for(unsigned ch=0;ch<4;++ch)
+        if(p.info.sampledColorChannels.test(ch%2) && p.config.shaderConfig.colorChannels[ch].lightingEnabled)lit|=1u<<ch;
+    return lit;
+}
+// Every slot of the plan is lit in a channel of enabledChannels: in the only one, when there is one.
 inline LightPlan compact_light_plan(const uint32_t* masks,unsigned enabledChannels) {
     LightPlan plan;
     uint32_t used=0;
