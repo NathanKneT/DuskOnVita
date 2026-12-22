@@ -9,8 +9,10 @@ the player present, --settle seconds after the player first appeared, and no sha
 in the window (compiles are counted apart). Bench v2 runs stand still, then follow a scripted walk:
 "idle" is [settle, walk start), "walk" is [walk start, end). The walk starts at the input script's
 first step-1 receipt (input_script_step = 1); without one, --walk-start seconds after the player.
-A script that goes on to other places ("warp") gives one idle and one walk row per place: there the
-walk starts at the first step after Link has appeared.
+A script that goes on to other places ("warp") gives one idle and one walk row per place, named by
+what the script asked for: there the walk starts at the first step after Link has appeared. A place
+ends at the next warp, or when Link's walk takes him to another one through a loading zone; a place
+without a row is named under the table, with the reason.
 
 Verdict per phase, from per-frame means (ms):
 - main thread = game execute + painter, minus the wait for the GX worker when the frame overlap is on
@@ -324,7 +326,7 @@ def painter_markdown(rows, top=10):
         p = r.get('painter')
         if not p:
             continue
-        out.append(f"### {r['label']} {r['phase']}: painter {fmt(p['painter_ms'])} ms per sampled frame "
+        out.append(f"### {run_name(r)} {r['phase']}: painter {fmt(p['painter_ms'])} ms per sampled frame "
                    f"({p['sampled_frames']} of {p['frames']} frames, {p['windows']} windows)")
         out.append('| Group | ms |')
         out.append('|---|---:|')
@@ -378,57 +380,119 @@ def walk_start_s(boot, player_first_ms, default, place=0):
 
 
 def split_tour(boot):
-    """The run as one per place: a "warp" of the input script loads another, which begins at the first
-    probe without the player after it. Each has the receipts from before the first player (label,
-    switches), then its own."""
-    records, cuts, warped = boot['records'], [], False
-    head = next((i for i, (_, r) in enumerate(records) if r.get('event') == 'player_exists' and r.get('value')),
-                len(records))
+    """(places, never reached) of a run whose input script goes on to other places ("warp"); without a
+    warp the run is one place, as it is. A place begins at the first probe that shows Link on the stage
+    and in the room asked for. It ends at the next warp that was reached, or at the first probe that
+    shows him elsewhere (a walk through a loading zone). Each is a boot with the receipts from before
+    the first player (label, switches), then its own, and: "asked" (the warp's text, or "start"),
+    "left_for" (where he walked to, if he did) and "before" (the shader counters at its beginning)."""
+    records = boot['records']
+    warps = [(i, r['text']) for i, (_, r) in enumerate(records) if r.get('event') == 'input_script_warp']
+    if not warps:
+        return [boot], []
+    probes, start, stage, room = [], 0, '', None  # (first receipt, (stage, room), Link is there)
     for i, (_, r) in enumerate(records):
-        if r.get('event') == 'input_script_warp' and i > head:
-            warped = True
-        elif warped and r.get('event') == 'player_exists' and not r.get('value'):
-            cuts.append(i - 1 if records[i - 1][1].get('event') == 'stage_name' else i)
-            warped = False
-    if not cuts:
-        return [boot]
-    ends = cuts[1:] + [len(records)]
-    return [{**boot, 'records': records[:cuts[0]]}] + [
-        {**boot, 'records': records[:head] + records[a:b]} for a, b in zip(cuts, ends)]
+        event = r.get('event')
+        if event == 'stage_name':
+            start, stage, room = i, r['text'], None
+        elif event == 'stage_room':
+            room = r.get('value')
+        elif event == 'player_exists':
+            probes.append((start, (stage, room), bool(r.get('value'))))
+
+    def begins(after, until, wanted):
+        """The first probe of the place asked for at `after`. The same place again begins after its load,
+        when a probe saw the load."""
+        there = [p for p in probes if after <= p[0] < until]
+        load = next((n for n, p in enumerate(there) if not p[2]), 0)
+        for part in (there[load:], there):
+            for p in part:
+                if p[2] and (wanted is None or p[1][0] == wanted[0] and p[1][1] in (None, wanted[1])):
+                    return p
+        return None
+
+    asked, missed = [], []
+    for n, (i, text) in enumerate(warps):
+        until = warps[n + 1][0] if n + 1 < len(warps) else len(records)
+        name, number = text.split(',')[:2]
+        first = begins(i, until, (name, int(number)))
+        if first:
+            asked.append((i, text, first))
+        else:
+            missed.append((records[i][1].get('ms', 0), text))
+    first = begins(0, asked[0][0] if asked else len(records), None)
+    if first:
+        asked.insert(0, (0, 'start', first))
+    head = next((p[0] for p in probes if p[2]), len(records))
+    places = []
+    for n, (_, text, (begin, where, _)) in enumerate(asked):
+        end = asked[n + 1][0] if n + 1 < len(asked) else len(records)
+        away = next((p for p in probes if begin < p[0] < end and p[2] and p[1] != where), None)
+        before = {}
+        for _, r in records[:begin]:
+            if r.get('event') in ('gfx_shader_play_slow_compiles', 'gfx_shader_play_compile_max_us'):
+                before[r['event']] = r.get('value')
+        places.append({**boot, 'records': records[:head] + records[begin:away[0] if away else end], 'asked': text,
+                       'left_for': f'{away[1][0]},{away[1][1]}' if away else None, 'before': before})
+    return places, missed
 
 
-def bench(lines, settle, walk_start):
+def bench(lines, settle, walk_start, notes=None):
+    """One row per phase; notes: a list that gets a line for each place of a tour that has none, or that
+    Link left by himself."""
+    rows, notes = [], [] if notes is None else notes
+    for run in rr.split_boots(lines):
+        places, missed = split_tour(run)
+        for place in places:
+            rows += place_rows(place, settle, walk_start, notes)
+        for ms, text in missed:
+            notes.append(f'{text}: asked at {ms / 1000:.0f} s, never reached')
+    return rows
+
+
+def place_rows(boot, settle, walk_start, notes):
     rows = []
-    for place, boot in ((i, part) for run in rr.split_boots(lines) for i, part in enumerate(split_tour(run))):
-        whole = rr.summarize(boot, settle)[0]
-        walk = walk_start_s(boot, whole.get('player_first_ms'), walk_start, place)
-        for name, (lo, hi) in (('idle', (settle, walk)), ('walk', (walk, None))):
-            run, first = phase(boot, lo, lo, hi)
-            if run is None:
-                continue
-            costs = run.get('costs_ms', {})
-            overlap = overlap_on((whole.get('switches') or {}).get('frame_overlap'))
-            limit, busiest, frame = verdict(costs, run.get('fps'), overlap)
-            t0 = first + lo * 1000
-            t1 = first + hi * 1000 if hi is not None else float('inf')
-            rows.append({
-                'label': whole.get('label') or '-', 'scene': run.get('scene', ''), 'phase': name,
-                'fps': run.get('fps'), 'p95_ms': run.get('frame_ms_p95_bin'), 'ticks_per_s': run.get('ticks_per_s'),
-                'draws': run.get('draws_per_frame'), 'windows': run.get('windows'),
-                'overlap': overlap, 'main_ms': round(main_work(costs, overlap), 2),
-                'worker_ms': costs.get('fifo_ms'), 'gpu_ms': costs.get('gpu_busy_ms'),
-                'wait_ms': costs.get('gx_wait_ms'), 'frame_ms': round(frame, 2), 'limit': limit,
-                # Every frame: the painter, the frame limiter's sleep inside it, and the rest (its work).
-                'painter_ms': costs.get('painter_ms'), 'painter_sleep_ms': costs.get('painter_sleep_ms'),
-                'painter_work_ms': (round(costs['painter_ms'] - costs.get('painter_sleep_ms', 0.0), 2)
-                                    if costs.get('painter_ms') is not None else None),
-                'tick': tick_parts(boot, t0, t1),
-                'worker_parts': {k: v['ms'] for k, v in run.get('decode', {}).get('classes', {}).items()},
-                'compiles': whole.get('shader_play_slow_compiles'),
-                'compile_max_ms': round((whole.get('shader_play_compile_max_us') or 0) / 1000.0, 1),
-                'actors': actor_profile(boot, t0, t1),
-                'painter': painter_profile(boot, t0, t1),
-            })
+    asked, before = boot.get('asked'), boot.get('before', {})
+    whole = rr.summarize(boot, settle)[0]
+    # A later place counts its own compiles, and its worst one only when it is the worst so far.
+    compiles, worst = whole.get('shader_play_slow_compiles'), whole.get('shader_play_compile_max_us') or 0
+    if compiles is not None:
+        compiles = max(0, compiles - (before.get('gfx_shader_play_slow_compiles') or 0))
+    if worst <= (before.get('gfx_shader_play_compile_max_us') or 0):
+        worst = 0
+    walk = walk_start_s(boot, whole.get('player_first_ms'), walk_start, asked not in (None, 'start'))
+    for name, (lo, hi) in (('idle', (settle, walk)), ('walk', (max(settle, walk), None))):
+        run, first = phase(boot, lo, lo, hi)
+        if run is None:
+            continue
+        costs = run.get('costs_ms', {})
+        overlap = overlap_on((whole.get('switches') or {}).get('frame_overlap'))
+        limit, busiest, frame = verdict(costs, run.get('fps'), overlap)
+        t0 = first + lo * 1000
+        t1 = first + hi * 1000 if hi is not None else float('inf')
+        rows.append({
+            'label': whole.get('label') or '-', 'place': asked, 'scene': run.get('scene', ''), 'phase': name,
+            'fps': run.get('fps'), 'p95_ms': run.get('frame_ms_p95_bin'), 'ticks_per_s': run.get('ticks_per_s'),
+            'draws': run.get('draws_per_frame'), 'windows': run.get('windows'),
+            'overlap': overlap, 'main_ms': round(main_work(costs, overlap), 2),
+            'worker_ms': costs.get('fifo_ms'), 'gpu_ms': costs.get('gpu_busy_ms'),
+            'wait_ms': costs.get('gx_wait_ms'), 'frame_ms': round(frame, 2), 'limit': limit,
+            # Every frame: the painter, the frame limiter's sleep inside it, and the rest (its work).
+            'painter_ms': costs.get('painter_ms'), 'painter_sleep_ms': costs.get('painter_sleep_ms'),
+            'painter_work_ms': (round(costs['painter_ms'] - costs.get('painter_sleep_ms', 0.0), 2)
+                                if costs.get('painter_ms') is not None else None),
+            'tick': tick_parts(boot, t0, t1),
+            'worker_parts': {k: v['ms'] for k, v in run.get('decode', {}).get('classes', {}).items()},
+            'compiles': compiles, 'compile_max_ms': round(worst / 1000.0, 1),
+            'actors': actor_profile(boot, t0, t1),
+            'painter': painter_profile(boot, t0, t1),
+        })
+    if asked:
+        name = f"{whole.get('label') or '-'} {asked}"
+        if not rows:
+            notes.append(f'{name}: reached, but no steady window')
+        if boot['left_for']:
+            notes.append(f"{name}: Link walked to {boot['left_for']}; what follows is not counted")
     return rows
 
 
@@ -439,7 +503,7 @@ def actor_markdown(rows, top=10):
         a = r.get('actors')
         if not a:
             continue
-        out.append(f"### {r['label']} {r['phase']} ({a['actor_frames']} actor frames, {a['j3d_frames']} J3D frames, "
+        out.append(f"### {run_name(r)} {r['phase']} ({a['actor_frames']} actor frames, {a['j3d_frames']} J3D frames, "
                    f"{a['windows']} windows)")
         out.append(f"- ticks per frame (0/1/2+): {a['frames_by_ticks']}; per tick ms: final exec "
                    f"{fmt(a['tick_final_exec_ms'])} draw {fmt(a['tick_final_draw_ms'])}, earlier tick exec "
@@ -479,21 +543,26 @@ def fmt(v):
     return '-' if v is None else (f'{v:.1f}' if isinstance(v, float) else str(v))
 
 
-def markdown(rows):
+def run_name(row):
+    return row['label'] + (f" {row['place']}" if row['place'] else '')
+
+
+def markdown(rows, notes=()):
     out = ['| Run | Scene | Phase | FPS | p95 ms | ticks/s | draws | main ms | GX worker ms | GPU ms | wait ms | Limit |',
            '|---|---|---|---:|---:|---:|---:|---:|---:|---:|---:|---|']
     for r in rows:
-        out.append('| ' + ' | '.join(fmt(r[k]) for k in ('label', 'scene', 'phase', 'fps', 'p95_ms', 'ticks_per_s',
-                                                        'draws', 'main_ms', 'worker_ms', 'gpu_ms', 'wait_ms', 'limit'))
-                   + ' |')
+        out.append(f'| {run_name(r)} | ' + ' | '.join(fmt(r[k]) for k in (
+            'scene', 'phase', 'fps', 'p95_ms', 'ticks_per_s', 'draws', 'main_ms', 'worker_ms', 'gpu_ms', 'wait_ms',
+            'limit')) + ' |')
     out.append('')
+    out += [f'- {note}' for note in notes]
     for r in rows:
         top = sorted(r['worker_parts'].items(), key=lambda kv: -kv[1])[:3]
         tick = ', '.join(f'{k} {v}' for k, v in sorted(r['tick'].items(), key=lambda kv: -kv[1])[:3])
-        out.append(f"- {r['label']} {r['phase']}: GX worker top "
+        out.append(f"- {run_name(r)} {r['phase']}: GX worker top "
                    + (', '.join(f'{k} {v}' for k, v in top) or '-')
                    + f"; update parts {tick or '-'}; shader compiles in play {fmt(r['compiles'])}"
-                   + (f" (worst {r['compile_max_ms']} ms)" if r['compiles'] else ''))
+                   + (f" (worst {r['compile_max_ms']} ms)" if r['compiles'] and r['compile_max_ms'] else ''))
     return '\n'.join(out) + '\n'
 
 
@@ -507,8 +576,9 @@ def main():
     ap.add_argument('--painter', action='store_true', help='add the painter profile per run and phase')
     ap.add_argument('--json', type=Path, help='write the rows (with the actor and painter profiles) as JSON')
     a = ap.parse_args()
-    rows = bench(a.receipt.read_bytes().decode('utf-8', 'replace').splitlines(), a.settle, a.walk_start)
-    text = markdown(rows)
+    notes = []
+    rows = bench(a.receipt.read_bytes().decode('utf-8', 'replace').splitlines(), a.settle, a.walk_start, notes)
+    text = markdown(rows, notes)
     if a.actors:
         text += '\n' + actor_markdown(rows)
     if a.painter:
