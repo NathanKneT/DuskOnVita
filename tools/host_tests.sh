@@ -27,6 +27,19 @@ for compiled in 0 1; do
     "$repo/tests/gx_decode_verify_test.cpp" -o "$out/gx_decode_verify_$compiled"
   "$out/gx_decode_verify_$compiled"
 done
+# --vita-fast-lazy-regs: on random commands, every draw has the state the original decoder gives it.
+for neon in "" "-D__ARM_NEON=1 -I $repo/tests/fake_neon"; do
+  # shellcheck disable=SC2086
+  ${CXX:-g++} -std=c++20 -O1 -g -Wall -Wextra -Werror -Wno-deprecated-copy -Wno-parentheses -Wno-address \
+    -ffp-contract=off -fsanitize=address,undefined -fno-sanitize-recover=undefined -DTARGET_PC=1 \
+    -DTWV_VITA_GX_FAST_DECODE=1 $neon -I "$out/gx-oracle" -I "$out/gx-oracle/include" -I "$repo/platform/vita" \
+    "$repo/tests/gx_lazy_regs_test.cpp" -o "$out/gx_lazy_regs_test"
+  for mode in "0" "1" "2" "1 alone" "2 wrong"; do
+    # shellcheck disable=SC2086
+    "$out/gx_lazy_regs_test" $mode &
+  done
+  for job in $(jobs -p); do wait "$job"; done
+done
 # --vita-fast-pipeline-regs: through Aurora's register handlers and the real pipeline_fast.cpp, a pipeline found by
 # the registers is the one its config gives, and every register bit that changes the config changes the key.
 python3 "$repo/tools/pipeline_regs_fixture.py" --output-dir "$out/gx-oracle"

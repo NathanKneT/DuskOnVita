@@ -39,6 +39,10 @@ extern "C" void twv_gx_pn_mtx_checks(uint32_t* counts) noexcept __attribute__((w
 // was written, checks that gave another pipeline).
 extern "C" int twv_vita_pipeline_regs_stats(uint32_t* counts, unsigned n) noexcept __attribute__((weak));
 
+// patches/aurora/0037 (regs.cpp): the lazy-regs switch's mode and counts (registers that waited, registers
+// decoded, times they were, registers decoded once more by verify, mismatches).
+extern "C" int twv_gx_fast_lazy_regs_stats(uint32_t* counts, unsigned n) noexcept __attribute__((weak));
+
 // gfx_vgl/backend.cpp: 1 while the backend drops every draw into an offscreen framebuffer.
 extern "C" int twv_vita_offscreen_draws_dropped(void) __attribute__((weak));
 
@@ -53,7 +57,7 @@ int sModes[twv::vita::FastPainterOptionCount] = {};
 constexpr unsigned ReceiptFrames = 300;
 unsigned sFrames = 0;
 uint32_t sLostReported = 0, sMismatchReported = 0, sGenModeReported = 0, sRegRepeatsReported = 0,
-         sDrawRunsReported = 0;
+         sDrawRunsReported = 0, sLazyRegsReported = 0;
 
 // The minimap's passes on the game thread since the last receipts: how many, their time and the longest.
 uint64_t sMinimapStart = 0, sMinimapUs = 0;
@@ -128,6 +132,16 @@ void receipts() {
         twv::vita::telemetryEvent("fast_pipeline_regs_held", p[3]);
         twv::vita::telemetryEvent("fast_pipeline_regs_unwritten", p[4]);
         twv::vita::telemetryEvent("fast_pipeline_regs_mismatches", p[5]);
+    }
+    if (twv_gx_fast_lazy_regs_stats && sModes[twv::vita::FastLazyRegs] != twv::vita::FastOff) {
+        uint32_t z[5] = {};
+        twv::vita::telemetryEvent("fast_lazy_regs_mode", twv_gx_fast_lazy_regs_stats(z, 5));
+        twv::vita::telemetryEvent("fast_lazy_regs_waited", z[0]);
+        twv::vita::telemetryEvent("fast_lazy_regs_decoded", z[1]);
+        twv::vita::telemetryEvent("fast_lazy_regs_flushes", z[2]);
+        twv::vita::telemetryEvent("fast_lazy_regs_verified", z[3]);
+        twv::vita::telemetryEvent("fast_lazy_regs_mismatches", z[4]);
+        sLazyRegsReported = z[4];
     }
     if (sModes[twv::vita::FastLeaves] != twv::vita::FastOff) {
         twv::vita::telemetryEvent("fast_leaves_mode", sModes[twv::vita::FastLeaves]);
@@ -245,6 +259,7 @@ extern "C" int twv_gx_fast_static_dl_mode(void) noexcept {return sModes[twv::vit
 extern "C" int twv_gx_fast_gen_mode(void) noexcept {return sModes[twv::vita::FastGenMode];}
 extern "C" int twv_gx_fast_reg_repeats(void) noexcept {return sModes[twv::vita::FastRegRepeats];}
 extern "C" int twv_gx_fast_draw_runs(void) noexcept {return sModes[twv::vita::FastDrawRuns];}
+extern "C" int twv_gx_fast_lazy_regs(void) noexcept {return sModes[twv::vita::FastLazyRegs];}
 // patches/dusklight/0066: the shadow-lists switch and its counts.
 extern "C" int twv_vita_fast_shadow_lists(void) {return sModes[twv::vita::FastShadowLists];}
 extern "C" void twv_vita_shadow_list_note(int what) {
@@ -354,6 +369,11 @@ extern "C" void twv_vita_fast_painter_frame(void) {
         uint32_t r[4] = {};
         twv_gx_fast_reg_repeats_stats(r, 4);
         now = r[2] + r[3] != sRegRepeatsReported;
+    }
+    if (!now && twv_gx_fast_lazy_regs_stats && sModes[twv::vita::FastLazyRegs] == twv::vita::FastVerify) {
+        uint32_t z[5] = {};
+        twv_gx_fast_lazy_regs_stats(z, 5);
+        now = z[4] != sLazyRegsReported;
     }
     if (!now && sModes[twv::vita::FastMapCache] == twv::vita::FastVerify) now = map_differs() != sMapDiffersReported;
     if (!now && sModes[twv::vita::FastShapeMtx] == twv::vita::FastVerify) now = shape_mtx_differ() != sShapeMtxReported;

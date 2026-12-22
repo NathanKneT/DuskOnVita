@@ -1,0 +1,20 @@
+Vita: a number of colour channels that changes marks the pipeline changed. The genMode write that follows
+it does that, except with --vita-fast-gen-mode=on (0023) when genMode held the new number already. Found by
+tests/gx_lazy_regs_test.cpp, never seen in the game: its writes come with one that changes genMode.
+
+--- a/lib/gx/regs.cpp
++++ b/lib/gx/regs.cpp
+@@ -787,6 +787,13 @@ constexpr auto kCpRegs = [] {
+ 
+ // numChans (0x09)
+ void xf_num_chans(u8, u32 value) noexcept {
++#if defined(__vita__)
++  // patches/aurora/0036: the genMode write that follows marks the pipeline changed, but not with
++  // --vita-fast-gen-mode=on when genMode held the new number already.
++  if (g_gxState.numChans != static_cast<u8>(value)) {
++    g_gxState.dirty |= DirtyPipeline;
++  }
++#endif
+   g_gxState.numChans = value;
+   g_gxState.bpRegValid.reset(0x00);
+ }

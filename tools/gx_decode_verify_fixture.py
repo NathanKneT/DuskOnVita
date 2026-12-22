@@ -150,6 +150,14 @@ def main():
         end = cp.index('[[noreturn]] static void handle_draw_overrun', start)
         family = cp[start:end]
         pristine = function(original['lib/gx/command_processor.cpp'],'ProcessResult process(')
+        # tests/gx_lazy_regs_test.cpp: the same with the Vita's own commands, in the source's order.
+        if not args.pristine_self_test:
+            vita = cp[cp.index('static void handle_draw(u8 cmd, ByteReader& reader) noexcept;'):end]
+            names = re.findall(r'^#define GX_AURORA_\w+ +0x\w+$', (temp/'include/dolphin/gx/GXAurora.h').read_text(), re.M)
+            names = [name for name in names if name not in (out/'include/dolphin/gx/GXAurora.h').read_text()]
+            flag = re.search(r'\bDirtyRevalidated = [^,\n]+', (temp/'lib/gx/gx.hpp').read_text()).group()
+            (out/'gx_decode_vita_names.inc').write_text('\n'.join(names)+'\nnamespace aurora::gx {\nenum : u8 { '+flag+' };\n}\n')
+            (out/'gx_decode_process_vita.inc').write_text('namespace aurora::gx::fifo {\n'+constants+'\n'+vita+'\n'+aurora+'\n}\n')
         (out/'gx_decode_process.inc').write_text('namespace aurora::gx::fifo {\n'+constants+'\n'+aurora+'\n'+family+'\n}\n')
         (out/'gx_decode_process_pristine.inc').write_text('namespace aurora::gx::fifo {\n'+constants+'\n'+function(original['lib/gx/command_processor.cpp'],'void handle_aurora(ByteReader& reader) noexcept {')+'\n'+pristine+'\n}\n')
         visitors = []

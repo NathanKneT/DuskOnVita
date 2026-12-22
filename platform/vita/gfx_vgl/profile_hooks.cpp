@@ -138,6 +138,8 @@ extern "C" void twv_decode_probe_mark(unsigned kind) noexcept {
     decode_mark(static_cast<twv::vgl::DecodeClass>(kind));
 }
 extern "C" bool twv_decode_probe_timing() noexcept {return sDecode.timing();}
+// patches/aurora/0037: on a counted frame the GX worker calls the handlers wrapped above for every write.
+extern "C" bool twv_decode_probe_census() noexcept {return sCensusFrame;}
 // Game thread, after the FIFO drain (aurora_vita.cpp end_frame).
 extern "C" void twv_decode_probe_frame_end() noexcept {
     sDecode.frame_end();

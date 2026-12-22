@@ -72,6 +72,10 @@
 //     description is made of, about 25 words, before the ~700 bytes of that description are filled
 //     and hashed. One found pipeline in 128 is looked up by its description too; another answer turns
 //     the switch off. verify: every one is, and the description's answer is used.
+//   lazy-regs (patches/aurora/0037): the GX worker notes the raw value of a register and decodes it when
+//     a draw needs it, instead of at each write; two thirds of the writes it decodes are replaced
+//     before that. verify: after every draw's registers they are all decoded once more, which must
+//     change nothing, and the raw values are compared with the original arithmetic's.
 // Painter work on the game thread, the same bytes for the GX worker:
 //   leaves (patches/dusklight/0082, runtime/fast_leaves.hpp): the grass and the flowers write each
 //     blade's vertices into the FIFO as one block instead of four GX calls per vertex, and sort a
@@ -95,7 +99,7 @@ constexpr const char* FastModeNames[] = {"off", "on", "verify"};
 enum FastPainterOption : unsigned {
     FastGxWake, FastStaticDl, FastGenMode, FastPipelineInfo, FastUnseenMap, FastWideCache,
     FastDecodeBlocks, FastPatientCache, FastRegRepeats, FastDrawRuns, FastShadowLists, FastLeaves,
-    FastHud, FastMapCache, FastShapeMtx, FastDecodeWords, FastPipelineRegs,
+    FastHud, FastMapCache, FastShapeMtx, FastDecodeWords, FastPipelineRegs, FastLazyRegs,
     FastPainterOptionCount
 };
 constexpr const char* FastPainterOptionNames[FastPainterOptionCount] = {"gx-wake", "static-dl", "gen-mode",
@@ -104,7 +108,8 @@ constexpr const char* FastPainterOptionNames[FastPainterOptionCount] = {"gx-wake
                                                                         "patient-cache", "reg-repeats",
                                                                         "draw-runs", "shadow-lists", "leaves",
                                                                         "hud", "map-cache", "shape-mtx",
-                                                                        "decode-words", "pipeline-regs"};
+                                                                        "decode-words", "pipeline-regs",
+                                                                        "lazy-regs"};
 // Play-profile defaults: the first five on since the console session of 10 Nov
 // (docs/benchmarks.csv). Vita3K verify in the six bench-v2 places found no lost wakeup, no
 // different list id, no different pipeline and no differing draw digest; on the console the GX
@@ -121,13 +126,13 @@ constexpr const char* FastPainterOptionNames[FastPainterOptionCount] = {"gx-wake
 // 27,186 volumes joined, 0 mismatches.
 // reg-repeats: on since 13 Nov as well: no mismatch of BP writes or light loads in any console run
 // since 12 Nov.
-// leaves, hud, shape-mtx, decode-words, pipeline-regs: off until a console session.
+// leaves, hud, shape-mtx, decode-words, pipeline-regs, lazy-regs: off until a console session.
 // map-cache: on, but it only acts on map pictures: the minimap, which the settings page leaves off,
 // and the colours of the map screens. Checked on the host only so far (tests/map_key_test.cpp,
 // tests/map_cache_test.cpp).
 constexpr int FastPainterPlay[FastPainterOptionCount] = {FastOn, FastOn, FastOn, FastOn, FastOn, FastOn,
                                                          FastOn, FastOn, FastOn, FastOn, FastOn, FastOff,
-                                                         FastOff, FastOn, FastOff, FastOff, FastOff};
+                                                         FastOff, FastOn, FastOff, FastOff, FastOff, FastOff};
 
 // "--vita-fast-<name>=off|on|verify" for a name above: 1 (choices[option] set), -1 for another
 // value or a second time, 0 for any other token.
@@ -179,6 +184,8 @@ int twv_gx_fast_gen_mode(void) noexcept;
 int twv_gx_fast_reg_repeats(void) noexcept;
 // patches/aurora/0026: read at the GX worker's first draw.
 int twv_gx_fast_draw_runs(void) noexcept;
+// patches/aurora/0037: read at the GX worker's first commands.
+int twv_gx_fast_lazy_regs(void) noexcept;
 // patches/dusklight/0066 (d_drawlist.cpp): the shadow-lists mode, and a count per shadow volume
 // drawn: 0 joined list drawn, 1 the game's list drawn because no joined list could be made,
 // 2 verify found a joined list of an unexpected size.

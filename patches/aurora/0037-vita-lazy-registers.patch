@@ -1,0 +1,745 @@
+Vita: --vita-fast-lazy-regs (platform/vita/runtime/fast_painter.hpp): register commands are read in one
+loop that keeps the raw values, and a register is decoded when a draw needs it. Two thirds of the BP
+writes decoded today are replaced or put back before that. See regs.hpp.
+
+--- a/lib/gx/command_processor.cpp
++++ b/lib/gx/command_processor.cpp
+@@ -530,12 +530,120 @@ static ProcessResult process_fast(const u8* data, u32 size) noexcept {
+   }
+   return {size, false};
+ }
++
++#if defined(__vita__)
++// Exactly the LOAD_TEXOBJ branch of handle_aurora; valid complete commands only.
++static void load_tex_obj(u32 texMapId, const u8* p) noexcept {
++  auto& slot = g_gxState.loadedTextures[texMapId];
++  const auto newData = reinterpret_cast<const void*>(read_bits<u64>(p));
++  const u32 newWidth = read_bits<u32>(p + 8);
++  const u32 newHeight = read_bits<u32>(p + 12);
++  const u32 newFormat = read_bits<u32>(p + 16);
++  const auto newTlut = static_cast<GXTlut>(read_bits<u32>(p + 20));
++  const u8 newFlags = (slot.flags & ~0x81u) | static_cast<u8>(p[24] != 0);
++  const u32 newTexObjId = read_bits<u32>(p + 25);
++  const u32 newTexDataVersion = read_bits<u32>(p + 29);
++  if (slot.data != newData || slot.mWidth != newWidth || slot.mHeight != newHeight || slot.mFormat != newFormat ||
++      slot.tlut != newTlut || slot.flags != newFlags || slot.texObjId != newTexObjId ||
++      slot.texDataVersion != newTexDataVersion) {
++    slot.data = newData;
++    slot.mWidth = newWidth;
++    slot.mHeight = newHeight;
++    slot.mFormat = newFormat;
++    slot.tlut = newTlut;
++    slot.flags = newFlags;
++    slot.texObjId = newTexObjId;
++    slot.texDataVersion = newTexDataVersion;
++    g_gxState.dirty |= DirtyTextures;
++  }
++}
++
++// patches/aurora/0037 (regs.hpp), --vita-fast-lazy-regs: lazy_regs reads the register commands, a draw has the
++// registers that wait decoded. The other commands with a path here neither read nor write the fields of those
++// registers. Any other command goes to the original switch, after a flush. A static list's last registers wait for
++// the draw that follows the list.
++static ProcessResult process_lazy(const u8* data, u32 size) noexcept {
++  const u8* const end = data + size;
++  const u8* p = data;
++  for (;;) {
++    bool drawDone = false;
++    p = lazy_regs(p, end, drawDone);
++    if (p == end || drawDone) {
++      return {static_cast<u32>(p - data), drawDone};
++    }
++    const u32 avail = static_cast<u32>(end - p);
++    if (p[0] >> 3 == GX_AURORA >> 3 && avail >= 16) {
++      const u32 subCmd = read_bits<u16>(p + 1);
++      if (subCmd - GX_AURORA_LOAD_ARRAYBASE < 0x10) {
++        load_array_base(subCmd - GX_AURORA_LOAD_ARRAYBASE + GX_VA_POS, read_bits<u64>(p + 3), read_bits<u32>(p + 11),
++                        p[15] == 1);
++        p += 16;
++        continue;
++      }
++      if (subCmd == GX_AURORA_LOAD_TEXOBJ && avail >= 37 && p[3] < MaxTextures) {
++        load_tex_obj(p[3], p + 4);
++        p += 37;
++        continue;
++      }
++      if (subCmd == GX_AURORA_LOAD_PN_MTX) {
++        const u32 slots = read_bits<u16>(p + 4);
++        const u32 bytes = 6 + twv::vita::shape_mtx::slotCount(slots) * twv::vita::shape_mtx::EntryBytes;
++        if (bytes <= avail) LIKELY {
++          load_pn_mtx(p[3], slots, p + 6);
++          p += bytes;
++          continue;
++        }
++      }
++      if (subCmd == GX_AURORA_CALL_DL_STATIC && avail >= 23) {
++        // As in handle_aurora.
++        const auto* const list = reinterpret_cast<const u8*>(static_cast<uintptr_t>(read_bits<u64>(p + 3)));
++        const u32 listSize = read_bits<u32>(p + 11);
++        const u32 hash = read_bits<u32>(p + 19);
++        if (hash != 0 && twv_gfx_static_dl_mismatch && (XXH32(list, listSize, 0) | 1) != hash) {
++          twv_gfx_static_dl_mismatch();
++        }
++        if (twv_gfx_static_dl) {
++          twv_gfx_static_dl(list, listSize, read_bits<u32>(p + 15));
++        }
++        if (twv_gx_overlap_read) {
++          twv_gx_overlap_read(2, list, listSize);
++        }
++        process_lazy(list, listSize);
++        if (twv_gfx_static_dl) {
++          twv_gfx_static_dl(nullptr, 0, 0);
++        }
++        p += 23;
++        continue;
++      }
++    }
++    lazy_regs_flush();
++    ByteReader reader{{data, size}};
++    reader.skip(static_cast<size_t>(p - data));
++    if (p[0] >= 0x80) LIKELY {
++      handle_draw(reader.read<u8>(), reader);
++    } else {
++      drawDone = process_command(reader, data, size);
++    }
++    p = data + reader.offset();
++    if (drawDone) {
++      return {static_cast<u32>(p - data), true};
++    }
++  }
++}
++#endif
+ #endif
+ 
+ ProcessResult process(const u8* data, u32 size) noexcept {
+   ZoneScoped;
+ #if TWV_VITA_GX_FAST_DECODE && !TWV_GX_DECODE_REF
+   if (gx_fast_decode_enabled()) {
++#if defined(__vita__)
++    if (lazy_regs_begin()) {
++      const ProcessResult result = process_lazy(data, size);
++      lazy_regs_flush();
++      return result;
++    }
++#endif
+     return process_fast(data, size);
+   }
+ #endif
+--- a/lib/gx/regs.cpp
++++ b/lib/gx/regs.cpp
+@@ -8,6 +8,9 @@
+ 
+ #include <bit>
+ #include <cmath>
++#if defined(__vita__) && defined(__ARM_NEON)
++#include <arm_neon.h>
++#endif
+ 
+ #if defined(__vita__)
+ // patches/aurora/0023 (--vita-fast-gen-mode): the start-up choice, read once on the FIFO's thread.
+@@ -1700,4 +1703,574 @@ void handle_xf(u16 addr, std::span<const u8> data) noexcept {
+   }
+ }
+ 
++#if defined(__vita__) && TWV_VITA_GX_FAST_DECODE && !TWV_GX_DECODE_REF
++// Vita (patches/aurora/0037, regs.hpp): --vita-fast-lazy-regs.
++extern "C" int twv_gx_fast_lazy_regs(void) noexcept __attribute__((weak));
++// platform/vita/gfx_vgl/profile_hooks.cpp, absent without the decode probe: a kind of work starts (1 BP, 2 XF);
++// whether this frame is timed; whether this frame's handler calls are counted.
++extern "C" void twv_decode_probe_mark(unsigned kind) noexcept __attribute__((weak));
++extern "C" bool twv_decode_probe_timing(void) noexcept __attribute__((weak));
++extern "C" bool twv_decode_probe_census(void) noexcept __attribute__((weak));
++
++namespace {
++enum LazyKind : u8 {
++  LazyAtDraw, // its raw value is noted, the next flush decodes it
++  LazyTev,    // the same for 0xE0-0xE7, which hold a TEV colour or a konst colour (bit 23 says which)
++  LazyMask,   // 0xFE: the mask of the next write
++  LazyNow,    // its handler runs now, unless the value is unchanged
++  LazyAlways, // its handler runs now
++};
++// Handled now: the registers whose fields another command writes too (genMode with XF 0x1009 and 0x103F, the
++// textures with GX_AURORA_LOAD_TEXOBJ), those that act outside the state (scissor, EFB copy, TLUT load, DRAWDONE)
++// and the clear values, which a render pass reads without a draw.
++constexpr auto kLazyBp = [] {
++  std::array<u8, 0x100> kinds{};
++  kinds[0x00] = kinds[0x20] = kinds[0x21] = LazyNow;
++  kinds[0x4F] = kinds[0x50] = kinds[0x51] = LazyNow;
++  for (u32 r = 0x80; r < 0xC0; ++r) {
++    kinds[r] = LazyNow;
++  }
++  for (u32 r = 0xE0; r < 0xE8; ++r) {
++    kinds[r] = LazyTev;
++  }
++  kinds[0xFE] = LazyMask;
++  kinds[GX_BP_REG_DRAWDONE] = kinds[0x52] = kinds[0x65] = LazyAlways;
++  return kinds;
++}();
++static_assert([] {
++  for (u32 r = 0; r < 0x100; ++r) {
++    if (kBpRegs[r].alwaysHandle && kLazyBp[r] != LazyAlways) {
++      return false;
++    }
++  }
++  return true;
++}());
++// XF: the colours, the channel controls and the texture coordinate generation wait for the draw. numChans and
++// numTexGens (0x09, 0x3F) share fields with genMode, 0x18 with CP 0x30, and 0x1A-0x26 are decoded as blocks.
++constexpr auto kLazyXf = [] {
++  std::array<u8, XfRegCount> kinds{};
++  kinds[0x09] = kinds[0x3F] = LazyNow;
++  for (u32 r = 0x18; r <= 0x26; ++r) {
++    kinds[r] = LazyNow;
++  }
++  return kinds;
++}();
++constexpr bool lazy_xf_waits(u32 reg) noexcept { return reg < XfRegCount && kLazyXf[reg] == LazyAtDraw; }
++// xf_texgen leaves the type or the source of the value before when it is given a type above 3 or a row above 12
++// (the game sends neither), so that value has to be decoded too.
++constexpr bool lazy_texgen_partial(u32 reg, u32 value) noexcept {
++  return reg - 0x40 < 8 && ((value & 0x40) != 0 || ((value & 0x20) == 0 && (value >> 7 & 31) > 12));
++}
++
++constexpr u32 LazyQueue = 256;
++struct LazyRegs {
++  int mode = -1;       // -1 not read yet, 0 off, 1 on, 2 verify
++  bool current = false; // `bp`, `tev`, `xf` match the state: the last FIFO range was read by lazy_regs
++  bool mtxIndexSeen = false; // XF 0x1018 has been decoded
++  bool timing = false; // this frame is timed by the decode probe
++  // Registers that were given another value since the last flush; one can be there several times.
++  u32 bpQueued = 0, xfQueued = 0, tevSlots = 0;
++  u8 bpQueue[LazyQueue], xfQueue[LazyQueue];
++  u32 bp[0x100] = {};     // value the state's fields hold (0: none, a written one has its register in the top byte)
++  u32 tev[16] = {};       // last value written: TEV colours, then konst colours (held: gRegRepeats.tev)
++  u32 xf[XfRegCount] = {}; // value the state's fields hold
++  u8 xfHeld[XfRegCount] = {}; // whether they hold one
++  u32 counts[5] = {};     // values queued, registers decoded, flushes, registers verified, mismatches
++} sLazy;
++
++// What handle_bp's own arithmetic gives for every register, and the state's fields at the last flush (verify).
++struct LazyCheck {
++  std::array<u32, 0x100> bp;
++  u32 tev[16];
++  bool wrong = false; // a matrix the original loader stores otherwise
++  alignas(8) u8 last[4096], now[4096];
++  u32 bytes = 0; // of `last`, 0 before the first flush
++} sLazyCheck;
++
++// The fields the waiting registers decode to, with the dirty flag a change of them needs.
++template <typename F>
++void lazy_fields(F&& f) noexcept {
++  auto& s = g_gxState;
++  const auto field = [&f](u8 flag, auto& member) { f(flag, reinterpret_cast<u8*>(&member), sizeof(member)); };
++  field(DirtyPipeline, s.tevStages);
++  field(DirtyPipeline, s.colorChannelConfig);
++  field(DirtyPipeline, s.tcgs);
++  field(DirtyPipeline, s.tevSwapTable);
++  field(DirtyPipeline, s.indStages);
++  field(DirtyPipeline, s.alphaCompare);
++  field(DirtyPipeline, s.blendMode);
++  field(DirtyPipeline, s.blendFacSrc);
++  field(DirtyPipeline, s.blendFacDst);
++  field(DirtyPipeline, s.blendOp);
++  field(DirtyPipeline, s.depthFunc);
++  field(DirtyPipeline, s.depthCompare);
++  field(DirtyPipeline, s.depthUpdate);
++  field(DirtyPipeline, s.colorUpdate);
++  field(DirtyPipeline, s.alphaUpdate);
++  field(DirtyPipeline, s.pixelFmt);
++  field(DirtyPipeline, s.zFmt);
++  field(DirtyPipeline, s.zCompLocBeforeTex);
++  field(DirtyPipeline, s.dstAlpha);
++  field(DirtyPipeline, s.fog.type);
++  field(DirtyPipeline, s.fog.rangeEnabled);
++  field(DirtyUniform, s.fog.a);
++  field(DirtyUniform, s.fog.b);
++  field(DirtyUniform, s.fog.c);
++  field(DirtyUniform, s.fog.color);
++  field(DirtyUniform, s.fog.rangeK);
++  field(DirtyUniform, s.fog.rangeCenter);
++  field(DirtyUniform, s.colorRegs);
++  field(DirtyUniform, s.kcolors);
++  field(DirtyUniform, s.colorChannelState);
++  field(DirtyUniform, s.texCoordScales);
++  field(DirtyUniform, s.indTexMtxs);
++  field(DirtyUniform, s.lineWidth);
++  field(DirtyUniform, s.pointSize);
++  field(DirtyUniform, s.lineTexOffset);
++  field(DirtyUniform, s.pointTexOffset);
++  field(DirtyUniform, s.lineHalfAspect);
++  field(DirtyImmediates, s.currentPnMtx);
++}
++
++u32 lazy_fields_copy(u8 (&to)[4096]) noexcept {
++  u32 bytes = 0;
++  lazy_fields([&](u8, const u8* data, u32 size) {
++    CHECK(bytes + size <= sizeof(to), "lazy-regs: {} bytes of fields", bytes + size);
++    std::memcpy(to + bytes, data, size);
++    bytes += size;
++  });
++  return bytes;
++}
++
++// verify, at every flush: decoding every register once more must change nothing, the raw values must be those
++// handle_bp's arithmetic gives, and a field that differs from the last flush must have set its dirty flag.
++void lazy_verify() noexcept {
++  auto& state = g_gxState;
++  auto& lazy = sLazy;
++  auto& check = sLazyCheck;
++  bool wrong = check.wrong || check.bp != state.bpRegCache || std::memcmp(check.tev, lazy.tev, sizeof(check.tev)) != 0 ||
++               std::memcmp(check.tev, gRegRepeats.tev, sizeof(check.tev)) != 0;
++  const u32 bytes = lazy_fields_copy(check.now);
++  u32 at = 0;
++  lazy_fields([&](u8 flag, const u8*, u32 size) {
++    if (check.bytes != 0 && std::memcmp(check.last + at, check.now + at, size) != 0 && (state.dirty & flag) == 0) {
++      wrong = true;
++    }
++    at += size;
++  });
++  const u8 dirty = state.dirty;
++  u32 verified = 0;
++  for (u32 r = 0; r < 0x100; ++r) {
++    if (kLazyBp[r] == LazyAtDraw && state.bpRegCache[r] != 0 && kBpRegs[r].decode != nullptr &&
++        kBpRegs[r].decode != bp_unhandled) {
++      kBpRegs[r].decode(static_cast<u8>(r), state.bpRegCache[r]);
++      ++verified;
++    }
++  }
++  for (u32 slot = 0; slot < 16; ++slot) {
++    if (lazy.tev[slot] != 0) {
++      bp_tev_reg_fast(static_cast<u8>(0xE0 + (slot & 7)), lazy.tev[slot]);
++      ++verified;
++    }
++  }
++  for (u32 r = 0; r < XfRegCount; ++r) {
++    if ((lazy_xf_waits(r) || r == 0x18 || r == 0x19) && state.xfRegValid[r] && kXfRegs[r].decode != nullptr &&
++        kXfRegs[r].decode != xf_unhandled) {
++      kXfRegs[r].decode(static_cast<u8>(r), state.xfRegCache[r]);
++      ++verified;
++    }
++  }
++  state.dirty = dirty;
++  std::memcpy(check.last, check.now, bytes);
++  check.bytes = bytes;
++  lazy_fields_copy(check.now);
++  if (std::memcmp(check.last, check.now, bytes) != 0) {
++    wrong = true;
++    std::memcpy(check.last, check.now, bytes);
++  }
++  if (wrong) {
++    ++lazy.counts[4];
++    check.wrong = false;
++    check.bp = state.bpRegCache;
++    std::memcpy(check.tev, lazy.tev, sizeof(check.tev));
++  }
++  lazy.counts[3] += verified;
++}
++
++// handle_bp's arithmetic on its own copy of the registers (verify).
++void lazy_check_write(u32 value) noexcept {
++  auto& cache = sLazyCheck.bp;
++  const u32 regId = value >> 24;
++  if (regId == 0xFE) {
++    cache[regId] = value & 0x00FFFFFF;
++    return;
++  }
++  const u32 ssMask = cache[0xFE];
++  cache[0xFE] = 0x00FFFFFF;
++  value = (regId << 24) | (((cache[regId] & ~ssMask) | (value & ssMask)) & 0x00FFFFFF);
++  cache[regId] = value;
++  if (regId >= 0xE0 && regId < 0xE8) {
++    sLazyCheck.tev[(value & 1u << 23 ? 8 : 0) + regId - 0xE0] = value;
++  }
++}
++
++// The original loader gives a matrix or light just stored no other value (verify).
++void lazy_check_memory(u32 addr, const u8* words, u32 count) noexcept {
++  auto& state = g_gxState;
++  const u8 dirty = state.dirty;
++  state.dirty = 0;
++  copy_xf_data_impl<std::endian::big != std::endian::native>(addr, words, count);
++  sLazyCheck.wrong |= state.dirty != 0;
++  state.dirty = dirty;
++}
++
++// The matrix an XF memory load fills as a whole; null for any other load.
++ALWAYS_INLINE f32* lazy_matrix(u32 addr, u32 count) noexcept {
++  auto& state = g_gxState;
++  if (addr < 0x78) {
++    return count == 12 && addr % 12 == 0 ? reinterpret_cast<f32*>(&state.pnMtx[addr / 12].pos) : nullptr;
++  }
++  if (addr < 0xF0) {
++    const u32 at = addr - 0x78;
++    return (count == 12 || count == 8) && at % 12 == 0 ? reinterpret_cast<f32*>(&state.texMtxs[at / 12]) : nullptr;
++  }
++  if (addr >= 0x500 && addr < 0x5F0) {
++    const u32 at = addr - 0x500;
++    return count == 12 && at % 12 == 0 ? reinterpret_cast<f32*>(&state.ptTexMtxs[at / 12]) : nullptr;
++  }
++  return nullptr;
++}
++
++// Matrix memory and lights. The uniform flag is set without comparing: the Vita backend writes its uniforms for
++// every draw anyway.
++void lazy_xf_memory(u32 addr, const u8* words, u32 count) noexcept {
++  constexpr bool Swap = std::endian::big != std::endian::native;
++  auto& state = g_gxState;
++  if (f32* const matrix = lazy_matrix(addr, count)) {
++    for (u32 i = 0; i < count; i += 4) {
++#if defined(__ARM_NEON)
++      const uint8x16_t row = vld1q_u8(words + i * 4);
++      vst1q_u8(reinterpret_cast<u8*>(matrix + i), Swap ? vrev32q_u8(row) : row);
++#else
++      for (u32 j = i; j < i + 4; ++j) {
++        const u32 word = xf_word<Swap>(words + j * 4);
++        std::memcpy(matrix + j, &word, sizeof(word));
++      }
++#endif
++    }
++    state.dirty |= DirtyUniform;
++    return;
++  }
++  if (addr - 0x400 < 0x5A && count == 9 && (addr - 0x400) % 9 == 0) {
++    f32* row = reinterpret_cast<f32*>(&state.pnMtx[(addr - 0x400) / 9].nrm);
++    for (u32 i = 0; i < 3; ++i, row += 4, words += 12) {
++      const u32 word[3] = {xf_word<Swap>(words), xf_word<Swap>(words + 4), xf_word<Swap>(words + 8)};
++      std::memcpy(row, word, sizeof(word));
++    }
++    state.dirty |= DirtyUniform;
++    return;
++  }
++  if (reg_repeats_on() && xf_light_repeat(addr, words, count)) {
++    xf_light_repeat_done(static_cast<u16>(addr), {words, count * sizeof(u32)});
++    return;
++  }
++  handle_xf_fast(static_cast<u16>(addr), {words, count * sizeof(u32)});
++}
++
++// XF registers from `reg` on.
++void lazy_xf_registers(u32 reg, const u8* words, u32 count) noexcept {
++  auto& state = g_gxState;
++  auto& lazy = sLazy;
++  while (count != 0) {
++    if (lazy_xf_waits(reg)) {
++      const u32 value = read_bits<u32>(words);
++      if (lazy_texgen_partial(reg, value)) UNLIKELY {
++        lazy_regs_flush();
++      }
++      const bool other = (state.xfRegCache[reg] != value) | (lazy.xfHeld[reg] == 0);
++      state.xfRegCache[reg] = value;
++      lazy.xfQueue[lazy.xfQueued] = static_cast<u8>(reg);
++      lazy.xfQueued += other;
++      if (lazy.xfQueued == LazyQueue) UNLIKELY {
++        lazy_regs_flush();
++      }
++      ++reg;
++      words += 4;
++      --count;
++      continue;
++    }
++    u32 n = 1;
++    if (reg < XfRegCount && reg - 0x1A > 0x26 - 0x1A) {
++      const u32 value = read_bits<u32>(words);
++      if (reg == 0x18 && lazy.mtxIndexSeen && state.xfRegCache[0x18] == value) {
++        // CP 0x30 replaced the matrix index. The texture matrices' indices are written by this register alone.
++        if (!state.xfRegValid[0x18]) {
++          state.xfRegValid[0x18] = true;
++          state.cpRegValid[0x30] = false;
++          state.currentPnMtx = reg_get(value, 6, 0) / 3;
++          state.dirty |= DirtyImmediates;
++        }
++      } else if (!xf_write_unchanged(0x1000 + reg, value)) {
++        handle_xf_fast(static_cast<u16>(0x1000 + reg), {words, sizeof(u32)});
++        lazy.mtxIndexSeen |= reg == 0x18;
++      }
++    } else {
++      // The viewport and projection registers are decoded together, the addresses past the last one ignored.
++      while (n < count && !lazy_xf_waits(reg + n)) {
++        ++n;
++      }
++      handle_xf_fast(static_cast<u16>(0x1000 + reg), {words, n * sizeof(u32)});
++    }
++    reg += n;
++    words += n * 4;
++    count -= n;
++  }
++}
++
++constexpr u32 OpNop = GX_NOP >> 3, OpBp = GX_LOAD_BP_REG >> 3, OpCp = GX_LOAD_CP_REG >> 3, OpXf = GX_LOAD_XF_REG >> 3;
++
++template <bool Verify>
++const u8* lazy_regs_read(const u8* p, const u8* const end, bool& drawDone) noexcept {
++  auto& state = g_gxState;
++  auto& lazy = sLazy;
++  unsigned marked = 0;
++  // A frame the decode probe times: 1 registers, 2 matrices and lights.
++  const auto mark = [&](unsigned kind) {
++    if (lazy.timing && marked != kind) UNLIKELY {
++      marked = kind;
++      twv_decode_probe_mark(kind);
++    }
++  };
++  while (end - p >= 5) {
++    const u32 op = *p >> 3;
++    if (op == OpBp) {
++      mark(1);
++      u32* const cache = state.bpRegCache.data();
++      const u8* const last = end - 5;
++      u32 mask = cache[0xFE] | 0xFF000000; // the bits the next write replaces
++      u32 queued = lazy.bpQueued;
++      u32 slots = lazy.tevSlots;
++      do {
++        __builtin_prefetch(p + 96);
++        const u32 value = read_bits<u32>(p + 1);
++        const u32 reg = value >> 24;
++        const u32 kind = kLazyBp[reg];
++        p += 5;
++        if (kind <= LazyTev) LIKELY {
++          const u32 old = cache[reg];
++          const u32 changed = (old ^ value) & mask;
++          const u32 merged = old ^ changed;
++          mask = 0xFFFFFFFF;
++          cache[reg] = merged;
++          if constexpr (Verify) {
++            lazy_check_write(value);
++          }
++          if (kind == LazyAtDraw) LIKELY {
++            lazy.bpQueue[queued] = static_cast<u8>(reg);
++            queued += changed != 0;
++            if (queued == LazyQueue) UNLIKELY {
++              cache[0xFE] = 0x00FFFFFF;
++              lazy.bpQueued = queued;
++              lazy.tevSlots = slots;
++              lazy_regs_flush();
++              queued = slots = 0;
++            }
++          } else {
++            const u32 slot = (merged >> 20 & 8) | (reg & 7);
++            slots |= static_cast<u32>(lazy.tev[slot] != merged) << slot;
++            lazy.tev[slot] = merged;
++          }
++        } else if (kind == LazyMask) {
++          mask = value | 0xFF000000;
++          if constexpr (Verify) {
++            lazy_check_write(value);
++          }
++        } else if (kind == LazyAlways || mask != 0xFFFFFFFF || cache[reg] != value || !state.bpRegValid[reg]) {
++          cache[0xFE] = mask & 0x00FFFFFF;
++          mask = 0xFFFFFFFF;
++          if (reg == 0x52) {
++            // An EFB copy that clears reads the write masks and the pixel format.
++            lazy.bpQueued = queued;
++            lazy.tevSlots = slots;
++            lazy_regs_flush();
++            queued = slots = 0;
++          }
++          handle_bp(value);
++          if constexpr (Verify) {
++            lazy_check_write(value);
++          }
++          if (reg == GX_BP_REG_DRAWDONE) {
++            drawDone = true;
++            break;
++          }
++        }
++      } while (p <= last && *p >> 3 == OpBp);
++      cache[0xFE] = mask & 0x00FFFFFF;
++      lazy.bpQueued = queued;
++      lazy.tevSlots = slots;
++      if (drawDone) {
++        return p;
++      }
++    } else if (op == OpNop) {
++      // Display lists are padded to 32 bytes.
++      ++p;
++      while (end - p >= 4 && unaligned_load<u32>(p) == 0) {
++        p += 4;
++      }
++    } else if (op == OpCp) {
++      if (end - p < 6) {
++        break;
++      }
++      const u8 addr = p[1];
++      const u32 value = read_bits<u32>(p + 2);
++      p += 6;
++      if (!cp_write_unchanged(addr, value)) {
++        mark(1);
++        handle_cp(addr, value);
++      }
++    } else if (op == OpXf) {
++      const u32 header = read_bits<u32>(p + 1);
++      const u32 count = (header >> 16) + 1;
++      const u32 addr = header & 0xFFFF;
++      const u8* const words = p + 5;
++      if (count > static_cast<size_t>(end - words) / sizeof(u32)) {
++        break;
++      }
++      p = words + count * sizeof(u32);
++      if (addr >= 0x1000) {
++        mark(1);
++        lazy_xf_registers(addr - 0x1000, words, count);
++      } else {
++        mark(2);
++        lazy_xf_memory(addr, words, count);
++        if constexpr (Verify) {
++          lazy_check_memory(addr, words, count);
++        }
++      }
++    } else {
++      return p;
++    }
++  }
++  while (p != end && *p >> 3 == OpNop) {
++    ++p;
++  }
++  return p;
++}
++} // namespace
++
++bool lazy_regs_begin() noexcept {
++  auto& state = g_gxState;
++  auto& lazy = sLazy;
++  if (lazy.mode < 0) {
++    lazy.mode = twv_gx_fast_lazy_regs ? twv_gx_fast_lazy_regs() : 0;
++  }
++  if (lazy.mode == 0) {
++    return false;
++  }
++  if (twv_decode_probe_census && twv_decode_probe_census()) {
++    lazy.current = false;
++    return false;
++  }
++  if (!lazy.current) {
++    // The handlers decode what they are given, so the state holds every register's value.
++    lazy.current = true;
++    std::memcpy(lazy.bp, state.bpRegCache.data(), sizeof(lazy.bp));
++    std::memcpy(lazy.tev, gRegRepeats.tev, sizeof(lazy.tev));
++    for (u32 r = 0; r < XfRegCount; ++r) {
++      lazy.xf[r] = state.xfRegCache[r];
++      lazy.xfHeld[r] = state.xfRegValid[r];
++    }
++    sLazyCheck.bp = state.bpRegCache;
++    std::memcpy(sLazyCheck.tev, lazy.tev, sizeof(lazy.tev));
++    sLazyCheck.wrong = false;
++    sLazyCheck.bytes = 0;
++  }
++  lazy.timing = twv_decode_probe_mark && twv_decode_probe_timing && twv_decode_probe_timing();
++  return true;
++}
++
++const u8* lazy_regs(const u8* p, const u8* end, bool& drawDone) noexcept {
++  return sLazy.mode == 2 ? lazy_regs_read<true>(p, end, drawDone) : lazy_regs_read<false>(p, end, drawDone);
++}
++
++void lazy_regs_flush() noexcept {
++  auto& state = g_gxState;
++  auto& lazy = sLazy;
++  if ((lazy.bpQueued | lazy.xfQueued | lazy.tevSlots) == 0) {
++    if (lazy.mode == 2) UNLIKELY {
++      lazy_verify();
++    }
++    return;
++  }
++  if (lazy.timing) UNLIKELY {
++    twv_decode_probe_mark(1);
++  }
++  u8 dirty = 0;
++  u32 queued = lazy.bpQueued + lazy.xfQueued;
++  u32 decoded = 0;
++  for (u32 i = 0; i < lazy.bpQueued; ++i) {
++    const u32 reg = lazy.bpQueue[i];
++    const u32 value = state.bpRegCache[reg];
++    if (lazy.bp[reg] == value) {
++      continue; // put back, or decoded for an earlier entry
++    }
++    lazy.bp[reg] = value;
++    state.bpRegValid[reg] = true;
++    const RegHandler& info = kBpRegs[reg];
++    dirty |= info.dirty;
++    ++decoded;
++    if (info.decode != nullptr) {
++      info.decode(static_cast<u8>(reg), value);
++    }
++  }
++  for (u32 slots = lazy.tevSlots; slots != 0; slots &= slots - 1) {
++    const u32 slot = static_cast<u32>(std::countr_zero(slots));
++    const u32 value = lazy.tev[slot];
++    const u32 reg = 0xE0 + (slot & 7);
++    u32& held = gRegRepeats.tev[slot >> 3][slot & 7];
++    ++queued;
++    if (held == value) {
++      continue;
++    }
++    held = value;
++    gRegRepeats.tevValid[slot >> 3] |= static_cast<u8>(1u << (slot & 7));
++    state.bpRegValid[reg] = true;
++    dirty |= DirtyUniform;
++    ++decoded;
++    bp_tev_reg_fast(static_cast<u8>(reg), value);
++  }
++  for (u32 i = 0; i < lazy.xfQueued; ++i) {
++    const u32 reg = lazy.xfQueue[i];
++    const u32 value = state.xfRegCache[reg];
++    if (lazy.xf[reg] == value && lazy.xfHeld[reg] != 0) {
++      continue;
++    }
++    lazy.xf[reg] = value;
++    lazy.xfHeld[reg] = 1;
++    state.xfRegValid[reg] = true;
++    const RegHandler& info = kXfRegs[reg];
++    dirty |= info.dirty;
++    ++decoded;
++    if (info.decode != nullptr) {
++      info.decode(static_cast<u8>(reg), value);
++    }
++  }
++  state.dirty |= dirty;
++  lazy.counts[0] += queued;
++  lazy.counts[1] += decoded;
++  ++lazy.counts[2];
++  lazy.bpQueued = lazy.xfQueued = lazy.tevSlots = 0;
++  if (lazy.mode == 2) UNLIKELY {
++    lazy_verify();
++  }
++}
++
++extern "C" int twv_gx_fast_lazy_regs_stats(uint32_t* counts, unsigned n) noexcept {
++  for (unsigned i = 0; i < n && i < 5; ++i) {
++    counts[i] = sLazy.counts[i];
++  }
++  return sLazy.mode < 0 ? 0 : sLazy.mode;
++}
++#endif
++
+ } // namespace aurora::gx::fifo
+--- a/lib/gx/regs.hpp
++++ b/lib/gx/regs.hpp
+@@ -130,6 +130,28 @@ ALWAYS_INLINE bool xf_light_repeat(u32 addr, const u8* words, u32 count) noexcep
+   }
+   return true;
+ }
++
++// Vita (patches/aurora/0037): --vita-fast-lazy-regs=off|on|verify (platform/vita/runtime/fast_painter.hpp).
++// Two thirds of the BP writes the handlers decode are replaced or put back before a draw reads them (register
++// census: 4,900 decoded per frame in Ordon, 1,600 of them seen by a draw), and each command goes through a
++// dispatch, three tests and a call.
++// On: runs of register commands are read by one loop that stores the raw value and notes the register when the
++// value is another one. lazy_regs_flush, before each draw, decodes the registers whose value is not the one the
++// state's fields hold; only those set their dirty flag. The order of the writes does not matter to the fields:
++// a register that waits is the only one to write its fields, or (fog, pixel format) every register that shares a
++// field computes it again from all the raw values. The other registers are handled at once, in stream order. An
++// EFB copy, any command without a fast path and the end of the range flush first.
++// Verify: after every flush the registers are decoded once more by the same decoders, which must change nothing,
++// the raw values are compared with what handle_bp's arithmetic gives, and a field that changed since the last
++// flush must have its dirty flag set.
++// On the frames the register census counts (one in thirty), the handlers above run as without the switch.
++// True when this range of commands is read this way.
++bool lazy_regs_begin() noexcept;
++// Reads BP, XF and CP commands and NOPs from p on. Returns where the first other command starts, or an
++// incomplete one, or `end`; after DRAWDONE it returns at once with drawDone set.
++const u8* lazy_regs(const u8* p, const u8* end, bool& drawDone) noexcept;
++// Decodes the registers that wait.
++void lazy_regs_flush() noexcept;
+ #endif
+ 
+ #endif
