@@ -24,6 +24,15 @@ void runControlExitAfter(unsigned seconds, bool next) {
 }
 bool runControlPlayerSeen() { return gPlayerSeen.load(std::memory_order_relaxed) != 0; }
 
+int runControlStart(const char* executable) {
+    telemetryFlush();
+    telemetrySync();
+    const int result = sceAppMgrLoadExec(executable, nullptr, nullptr);
+    // Accepted: the system ends this process shortly. Still here after five seconds: it did not.
+    for (int pass = 0; result >= 0 && pass < 300; ++pass) sceKernelDelayThread(16000);
+    return result;
+}
+
 void runControlFrame() {
     if (!gExitAfterS) return;
     const std::uint64_t now = processTimeUs();
@@ -40,10 +49,7 @@ void runControlFrame() {
     telemetryEvent("run_exit_next", gNext);
     telemetrySync();
     if (gNext) {
-        // As the settings page's restart: accepted, the system ends this process shortly.
-        const int result = sceAppMgrLoadExec("app0:eboot.bin", nullptr, nullptr);
-        for (int pass = 0; result >= 0 && pass < 300; ++pass) sceKernelDelayThread(16000);
-        telemetryEvent("run_next_failed", result);
+        telemetryEvent("run_next_failed", runControlStart("app0:eboot.bin"));
         telemetrySync();
     }
     sceKernelExitProcess(0);

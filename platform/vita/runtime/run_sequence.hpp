@@ -5,7 +5,11 @@
 // line, "label: args" or just "args"; blank lines and '#' comments are skipped.
 // After the last run, launches fall back to args.txt. A line that says only
 // "chain" makes every run that ends itself (--vita-exit-after) start the next
-// one, so one launch goes through the whole list. SDK-free.
+// one, so one launch goes through the whole list.
+// A test package can hold a second build of the game, NAME.bin beside eboot.bin
+// (built with -DTWV_BUILD_NAME=NAME). "--vita-build=NAME" in a run asks for it:
+// eboot.bin starts that build (main_vita.cpp), which reads the same line again.
+// SDK-free.
 #include <cstddef>
 #include <cstdio>
 #include <cstring>
@@ -55,6 +59,39 @@ inline bool select_sequence_run(char* text, unsigned index, SequenceRun& out) no
         }
     }
     return found;
+}
+
+// Takes "--vita-build=NAME" out of a run's options, blanks in its place: 1 and the name, 0 without
+// the option, -1 for a second one or a name that is not 1 to 15 lower-case letters, digits or '-'.
+constexpr std::size_t BuildNameSize = 16;
+inline int take_build_name(char* args, char (&name)[BuildNameSize]) noexcept {
+    constexpr const char option[] = "--vita-build=";
+    constexpr std::size_t length = sizeof option - 1;
+    int found = 0;
+    for (char* p = args; *p;) {
+        const std::size_t word = std::strcspn(p, " \t");
+        if (std::strncmp(p, option, length) == 0) {
+            const std::size_t n = word - length;
+            if (found || n == 0 || n >= BuildNameSize ||
+                std::strspn(p + length, "abcdefghijklmnopqrstuvwxyz0123456789-") < n) return -1;
+            std::memcpy(name, p + length, n);
+            name[n] = 0;
+            std::memset(p, ' ', word);
+            found = 1;
+        }
+        p += word;
+        while (*p == ' ' || *p == '\t') ++p;
+    }
+    return found;
+}
+
+// sequence_state.txt holds "INDEX NAME" while that run's build is being started. True for this name:
+// the build that reads it was started for the run, so it does not start another.
+inline bool sequence_build_started(const char* state, const char* name) noexcept {
+    const char* p = state + std::strspn(state, "0123456789");
+    if (p == state || *p++ != ' ') return false;
+    const std::size_t n = std::strlen(name);
+    return std::strncmp(p, name, n) == 0 && (p[n] == 0 || p[n] == '\n' || p[n] == '\r');
 }
 
 // Decimal index from sequence_state.txt; missing or malformed means 0.

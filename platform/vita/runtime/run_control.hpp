@@ -8,6 +8,9 @@ namespace twv::vita {
 void runControlExitAfter(unsigned seconds, bool next);
 // Once per presented frame, on the render thread.
 void runControlFrame();
+// The application starts again from one of its executables ("app0:eboot.bin"). Receipts are written
+// first. Comes back only when the system refuses, with its answer.
+int runControlStart(const char* executable);
 // Whether the scene probe has seen the player (any thread).
 bool runControlPlayerSeen();
 }

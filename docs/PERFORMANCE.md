@@ -45,7 +45,7 @@ In `ux0:data/twilight-vita/`:
 | --- | --- |
 | `game.iso` | your disc image |
 | `args.txt` | options for every launch, whitespace separated, at most 511 bytes, no comments |
-| `sequence.txt` | one run per line (`label: options`), one per launch, in order, then `args.txt` again; the position is kept in `sequence_state.txt` (delete it to start over). With a line that says only `chain`, a run that ends itself (`--vita-exit-after`) starts the next one: one launch for the whole list |
+| `sequence.txt` | one run per line (`label: options`), one per launch, in order, then `args.txt` again; the position is kept in `sequence_state.txt` (delete it to start over). With a line that says only `chain`, a run that ends itself (`--vita-exit-after`) starts the next one: one launch for the whole list. `--vita-build=NAME` in a run starts `NAME.bin`, a second build of the game put beside `eboot.bin` in a test package (compiled with `-DTWV_BUILD_NAME=NAME`), so two builds are compared in one session |
 | `shader_warmup.bin` | optional: Cg sources to compile before gameplay (below) |
 | `runtime.jsonl` | written by the port: the receipts |
 | `gxp_cache/` | written by the GXM backend: compiled shaders, checked before use |

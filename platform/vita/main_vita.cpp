@@ -32,6 +32,10 @@
 #include <strings.h>
 #include <sys/stat.h>
 
+#ifndef TWV_BUILD_NAME // this executable's name in the package, "NAME.bin" (cmake/VitaApp.cmake)
+#define TWV_BUILD_NAME "eboot"
+#endif
+
 int game_main(int argc, char* argv[]); // Dusklight, built with int-sized enums; plain types only
 // Plain integer C ABI across SDK short-enum / game int-enum domains.
 extern "C" int twv_vita_stream_decode_select(int enabled) __attribute__((weak));
@@ -406,13 +410,30 @@ int main(int, char**) {
             std::snprintf(extra, sizeof extra, "%s", run.args);
             haveArgs = fromSequence = true;
             sequenceNext = run.next();
+            char build[twv::vita::BuildNameSize];
+            const int asked = twv::vita::take_build_name(extra, build);
+            const bool another = asked > 0 && std::strcmp(build, TWV_BUILD_NAME) != 0;
+            const bool started = another && twv::vita::sequence_build_started(state, build);
             // Advance before starting, so a crash moves on at the next launch.
-            bool saved = false;
-            if (FILE* stateFile = std::fopen(twv::vita::SequenceStateFile, "wb")) {
-                saved = std::fprintf(stateFile, "%u\n", index + 1) > 0;
-                saved = std::fclose(stateFile) == 0 && saved;
+            const auto save = [](unsigned next, const char* name) {
+                FILE* stateFile = std::fopen(twv::vita::SequenceStateFile, "wb");
+                if (!stateFile) return false;
+                const bool written = std::fprintf(stateFile, "%u%s%s\n", next, *name ? " " : "", name) > 0;
+                return std::fclose(stateFile) == 0 && written;
+            };
+            if (another && !started && save(index, build)) {
+                char path[32];
+                std::snprintf(path, sizeof path, "app0:%s.bin", build);
+                twv::vita::telemetryText("sequence_build", path);
+                twv::vita::telemetryEvent("sequence_build_failed", twv::vita::runControlStart(path));
+            }
+            const bool saved = save(index + 1, "");
+            if (asked < 0 || another) {
+                argsError(asked < 0 ? "--vita-build needs one build's name" : "the build this run asks for did not start");
+                argsExit();
             }
             twv::vita::telemetryText("sequence_label", run.label);
+            twv::vita::telemetryText("build_name", TWV_BUILD_NAME);
             twv::vita::telemetryEvent("sequence_index", index);
             twv::vita::telemetryEvent("sequence_count", run.count);
             twv::vita::telemetryEvent("sequence_state_saved", saved);

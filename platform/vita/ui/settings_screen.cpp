@@ -6,18 +6,17 @@
 #include "gfx_vgl/frame_capture.hpp"
 #include "runtime/fast_painter.hpp"
 #include "runtime/player_settings.hpp"
+#include "runtime/run_control.hpp"
 #include "runtime/telemetry.hpp"
 #include "runtime/visual_skips.hpp"
 #include "ui/settings_draw.hpp"
 #include "ui/settings_gesture.hpp"
 #include "ui/settings_page.hpp"
 
-#include <psp2/appmgr.h>
 #include <psp2/ctrl.h>
 #include <psp2/display.h>
 #include <psp2/gxm.h>
 #include <psp2/kernel/sysmem.h>
-#include <psp2/kernel/threadmgr.h>
 
 #include <cstdio>
 #include <cstring>
@@ -394,12 +393,7 @@ void restart_game() {
     save_changes();
     s.gameChanged = s.portChanged = false;
     telemetryEvent("settings_restart_requested", 1);
-    telemetryFlush();
-    telemetrySync();
-    const int result = sceAppMgrLoadExec("app0:eboot.bin", nullptr, nullptr);
-    // Accepted: the system ends this process shortly. Still here after five seconds: it did not.
-    for (int pass = 0; result >= 0 && pass < 300; ++pass) sceKernelDelayThread(16000);
-    telemetryEvent("settings_restart_failed", result);
+    telemetryEvent("settings_restart_failed", runControlStart("app0:eboot.bin"));
     telemetryFlush();
     s.restartFailed = true;
     s.page.available[int(st::Id::RestartGame)] = false;

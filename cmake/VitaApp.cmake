@@ -14,6 +14,8 @@ set(TWV_TITLE_ID "TWVT00001")
 set(TWV_VERSION "00.01" CACHE STRING "App version in param.sfo and on the settings page (NN.NN)")
 # The name under the bubble on the home screen. A release build passes its own (-DTWV_APP_NAME=...).
 set(TWV_APP_NAME "DuskOnVita (dev)" CACHE STRING "App name in param.sfo")
+# The executable's name in a test package that holds two builds (runtime/run_sequence.hpp).
+set(TWV_BUILD_NAME "eboot" CACHE STRING "This build's name for --vita-build: NAME.bin in the package")
 option(TWV_VITA_RENDER_BUNDLE "Compile startup-selectable grouped Vita rendering optimizations" OFF)
 option(TWV_VITA_GX_FAST_DECODE "Compile startup-selectable exact GX decode and cached shader-info reuse" OFF)
 
@@ -61,6 +63,7 @@ target_link_libraries(twv_vita_runtime PUBLIC
         ScePerf_stub_weak SceSysmodule_stub # runtime/cpu_counters.cpp, which loads that module when asked
         SceAppMgr_stub) # runtime/run_control.cpp: a test sequence's next run
 set_source_files_properties(platform/vita/main_vita.cpp platform/vita/compat/newlib_gaps.c PROPERTIES COMPILE_OPTIONS -fshort-enums)
+set_property(SOURCE platform/vita/main_vita.cpp APPEND PROPERTY COMPILE_DEFINITIONS "TWV_BUILD_NAME=\"${TWV_BUILD_NAME}\"")
 # patches/dusklight/0016: game.buttonPrompts=playstation draws its button glyphs here (no artwork).
 target_sources(twv_vita_runtime PRIVATE platform/vita/ui/ps_glyphs.cpp)
 # Start-up progress and error screens (ui/startup_screen.hpp): CPU-drawn, shown with sceDisplay.
