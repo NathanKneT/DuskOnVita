@@ -541,6 +541,22 @@ SHADER_WAIT_BLOCK = (
     '  }\n'
     ' }\n')
 
+# The layout of the picture, asked for at every draw, is hashed once.
+LAYOUT_ONCE = [
+    (' RenderTargetLayout layout{.colorAttachmentCount=1,\n'
+     '  .colorAttachments={{{ColorAttachmentSemantic::SceneColor,wgpu::TextureFormat::RGBA8Unorm}}},\n'
+     '  .depthStencilFormat=wgpu::TextureFormat::Depth24Plus,.sampleCount=1};\n'
+     ' detail::finalize_render_target_layout(layout);return layout;\n',
+     ' // Asked for at every draw, and always the same: its key is worked out once.\n'
+     ' static const RenderTargetLayout layout=[] {\n'
+     '  RenderTargetLayout only{.colorAttachmentCount=1,\n'
+     '   .colorAttachments={{{ColorAttachmentSemantic::SceneColor,wgpu::TextureFormat::RGBA8Unorm}}},\n'
+     '   .depthStencilFormat=wgpu::TextureFormat::Depth24Plus,.sampleCount=1};\n'
+     '  detail::finalize_render_target_layout(only);return only;\n'
+     ' }();\n'
+     ' return layout;\n'),
+]
+
 # --vita-gxm-texgen=all: which matrices the numbers in the vertices are of, seen at the first draw; and a pipeline
 # whose numbers are of another kind goes back to the CPU's coordinates.
 TEXGEN_ALL = [
@@ -631,9 +647,9 @@ def audited(original):
         if expected.count(old) != 1:
             raise SystemExit('Audited shader-wait edit no longer matches the baseline: ' + old[:60])
         expected = expected.replace(old, new, 1)
-    for old, new in TEXGEN_ALL:
+    for old, new in LAYOUT_ONCE + TEXGEN_ALL:
         if expected.count(old) != 1:
-            raise SystemExit('Audited texgen edit no longer matches the baseline: ' + old[:60])
+            raise SystemExit('Audited layout or texgen edit no longer matches the baseline: ' + old[:60])
         expected = expected.replace(old, new, 1)
     return shader_wait(expected)
 

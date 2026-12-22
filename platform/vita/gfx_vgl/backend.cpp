@@ -606,10 +606,14 @@ void set_viewport(const Viewport& vp) noexcept { twv::vgl::viewport=vp; }
 void set_scissor(const ClipRect& r) noexcept { twv::vgl::scissor=r; }
 bool has_normal_attachment() noexcept { return false; }
 RenderTargetLayout get_render_target_layout() noexcept {
- RenderTargetLayout layout{.colorAttachmentCount=1,
-  .colorAttachments={{{ColorAttachmentSemantic::SceneColor,wgpu::TextureFormat::RGBA8Unorm}}},
-  .depthStencilFormat=wgpu::TextureFormat::Depth24Plus,.sampleCount=1};
- detail::finalize_render_target_layout(layout);return layout;
+ // Asked for at every draw, and always the same: its key is worked out once.
+ static const RenderTargetLayout layout=[] {
+  RenderTargetLayout only{.colorAttachmentCount=1,
+   .colorAttachments={{{ColorAttachmentSemantic::SceneColor,wgpu::TextureFormat::RGBA8Unorm}}},
+   .depthStencilFormat=wgpu::TextureFormat::Depth24Plus,.sampleCount=1};
+  detail::finalize_render_target_layout(only);return only;
+ }();
+ return layout;
 }
 template<> PipelineRef pipeline_ref<clear::PipelineConfig>(const clear::PipelineConfig& c) {
  return (c.clearColor?1:0)|(c.clearAlpha?2:0)|(c.clearDepth?4:0);
