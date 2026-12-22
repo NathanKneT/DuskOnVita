@@ -265,11 +265,19 @@ inline StartSettings start_settings(bool sequenceRun, const char* path, const ch
 // Writes the chosen values: `temp`, then renamed over `path`. Where a rename cannot replace an
 // existing file, the old file is removed and the rename tried once more. True when `path` holds
 // the new text. If the old file is gone and `temp` cannot take its place, `temp` stays: the next
-// read uses it.
+// read uses it. The console's own rename removes the old file before it renames, so what counts is
+// whether `path` is still there, not who removed it.
 inline bool write_vita_settings(const VitaSettings& s, const char* path, const char* temp) {
     char text[VitaSettingsLimit];
     const std::size_t n = format_vita_settings(s, text, sizeof text);
     if (!n) return false;
+    const auto exists = [](const char* name) {
+        FILE* f = std::fopen(name, "rb");
+        if (f) std::fclose(f);
+        return f != nullptr;
+    };
+    // An earlier write left the settings under the temporary name: put them back before writing there.
+    if (!exists(path)) std::rename(temp, path);
     FILE* file = std::fopen(temp, "wb");
     if (!file) return false;
     bool ok = std::fwrite(text, 1, n, file) == n;
@@ -280,9 +288,9 @@ inline bool write_vita_settings(const VitaSettings& s, const char* path, const c
         return false;
     }
     if (std::rename(temp, path) == 0) return true;
-    const bool removed = std::remove(path) == 0;
+    std::remove(path);
     if (std::rename(temp, path) == 0) return true;
-    if (!removed) std::remove(temp);
+    if (exists(path)) std::remove(temp);
     return false;
 }
 

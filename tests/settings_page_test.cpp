@@ -16,8 +16,8 @@
 #include <filesystem>
 #include <fstream>
 #include <set>
+#include <fcntl.h>
 #include <string>
-#include <sys/stat.h>
 #include <unistd.h>
 #include <vector>
 
@@ -34,6 +34,20 @@ static_assert(twv::vita::ScriptPageUp == st::KeyUp && twv::vita::ScriptPageDown 
               twv::vita::ScriptPageSectionPrev == st::KeySectionPrev &&
               twv::vita::ScriptPageSectionNext == st::KeySectionNext);
 static_assert(twv::vita::ScriptPageShot == (1u << 16) && twv::vita::ScriptPageWait == (1u << 17)); // TwvPageShot/Wait
+
+// Every rename of this program: the first `renameFailures` fail, and with `renameRemovesFirst` the old
+// file is removed before the rename, as the console's C library does.
+static int renameFailures = 0;
+static bool renameRemovesFirst = false;
+extern "C" int rename(const char* from, const char* to) noexcept {
+    if (::access(from, F_OK) != 0) return -1;
+    if (renameRemovesFirst) ::unlink(to);
+    if (renameFailures > 0) {
+        --renameFailures;
+        return -1;
+    }
+    return ::renameat(AT_FDCWD, from, AT_FDCWD, to);
+}
 
 namespace {
 int idx(st::Id id) { return int(id); }
@@ -636,16 +650,33 @@ void storage() {
     assert(read_vita_settings(path.c_str(), temp.c_str(), got) == -1);
     // A read that fails is not an empty file (here: a folder).
     assert(read_vita_settings(dir.string().c_str(), nullptr, got) == -1);
-    // The old file is gone and the new one cannot be renamed (here: onto another disk): it stays under its
-    // temporary name, which the next read uses.
-    struct stat here, there;
-    if (::stat(dir.string().c_str(), &here) == 0 && ::stat("/dev/shm", &there) == 0 && here.st_dev != there.st_dev) {
-        const std::string far = "/dev/shm/twv-settings-" + std::to_string(::getpid()) + ".json";
-        std::ofstream(far) << "{}";
-        assert(!write_vita_settings(s, far.c_str(), temp.c_str()));
-        assert(!std::filesystem::exists(far) && std::filesystem::exists(temp));
-        assert(read_vita_settings(far.c_str(), temp.c_str(), got) == 1 && got.renderScale == 50);
+    // Renames that fail, with the console's rename (it removes the old file first) and with the
+    // host's: as long as one file can be written, the next read finds the last settings.
+    for (const bool removesFirst : {true, false}) {
+        renameRemovesFirst = removesFirst;
+        for (const int failures : {1, 2, 3, 4, 5, 6, 7}) {
+            std::filesystem::remove(path);
+            std::filesystem::remove(temp);
+            assert(write_vita_settings(one, path.c_str(), temp.c_str()));
+            renameFailures = failures;
+            VitaSettings last = one;
+            for (const int scale : {50, 67, 100}) {
+                VitaSettings next = s;
+                next.renderScale = scale;
+                const bool written = write_vita_settings(next, path.c_str(), temp.c_str());
+                const bool there = std::filesystem::exists(path);
+                if (written || !there) last = next;
+                assert(there || std::filesystem::exists(temp));
+                assert(read_vita_settings(path.c_str(), temp.c_str(), got) == 1);
+                assert(got.renderScaleSet == last.renderScaleSet && got.showFpsSet == last.showFpsSet);
+                assert(!last.renderScaleSet || got.renderScale == last.renderScale);
+            }
+            renameFailures = 0;
+            assert(write_vita_settings(s, path.c_str(), temp.c_str()) && !std::filesystem::exists(temp));
+            assert(read_vita_settings(path.c_str(), temp.c_str(), got) == 1 && got.renderScale == 50);
+        }
     }
+    renameRemovesFirst = false;
     std::filesystem::remove_all(dir);
     std::puts("settings_page_test: vita_settings.json round trip, chosen keys only, bad values, atomic write");
 }
