@@ -6,10 +6,12 @@
 #include "dusk/logging.h"
 #include "SSystem/SComponent/c_cc_d.h"
 
+#include <atomic>
 #include <cstdio>
 #include <cstdlib>
 #include <filesystem>
 #include <fstream>
+#include <mutex>
 #include <string>
 #include <thread>
 #include <vector>
@@ -25,9 +27,14 @@ int gStubs = 0;
 void dusk::SendToStubLog(borealis::LogLevel, std::string_view, std::string_view) { ++gStubs; }
 
 std::vector<std::string> gErrors, gWarnings;
-unsigned gKeptBack = 0;
-extern "C" void twv_vita_error_text(const char* text, unsigned size) { gErrors.emplace_back(text, size); }
-extern "C" void twv_vita_warning_text(const char* text, unsigned size) { gWarnings.emplace_back(text, size); }
+std::mutex gTexts; // four threads write at the end
+std::atomic<unsigned> gKeptBack{0};
+static void keep(std::vector<std::string>& in, const char* text, unsigned size) {
+    const std::lock_guard lock(gTexts);
+    in.emplace_back(text, size);
+}
+extern "C" void twv_vita_error_text(const char* text, unsigned size) { keep(gErrors, text, size); }
+extern "C" void twv_vita_warning_text(const char* text, unsigned size) { keep(gWarnings, text, size); }
 extern "C" void twv_vita_log_repeat(void) { ++gKeptBack; }
 
 static fs::path gFolder;
@@ -101,7 +108,7 @@ int main(int, char** argv) {
     for (int i = 0; i < 300; ++i) {
         DuskLog.warn("line {}{}{}", char('g' + i % 17), char('g' + i / 17 % 17), char('g' + i / 289));
     }
-    // From two threads.
+    // From four threads.
     gKeptBack = 0;
     std::vector<std::thread> threads;
     for (int t = 0; t < 4; ++t) {
