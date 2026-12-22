@@ -29,3 +29,23 @@ inline uint8x16_t vrev32q_u8(uint8x16_t v) {
     for (int i = 0; i < 16; ++i) r[i] = v[(i & ~3) + 3 - (i & 3)];
     return r;
 }
+typedef std::uint8_t uint8x8_t __attribute__((vector_size(8)));
+typedef std::uint32_t uint32x2_t __attribute__((vector_size(8)));
+inline float32x2_t vrev64_f32(float32x2_t v) {return float32x2_t{v[1], v[0]};}
+inline float32x2_t vdup_lane_f32(float32x2_t v, int lane) {return float32x2_t{v[lane], v[lane]};}
+inline float32x4_t vcombine_f32(float32x2_t low, float32x2_t high) {return float32x4_t{low[0], low[1], high[0], high[1]};}
+inline float vgetq_lane_f32(float32x4_t v, int lane) {return v[lane];}
+inline float32x4_t vsetq_lane_f32(float x, float32x4_t v, int lane) {v[lane] = x; return v;}
+inline float32x4_t vsubq_f32(float32x4_t a, float32x4_t b) {return a - b;}
+inline uint8x16_t vld1q_u8(const std::uint8_t* p) {uint8x16_t v; std::memcpy(&v, p, 16); return v;}
+inline void vst1q_u8(std::uint8_t* p, uint8x16_t v) {std::memcpy(p, &v, 16);}
+inline uint8x16_t vreinterpretq_u8_u32(uint32x4_t v) {uint8x16_t r; std::memcpy(&r, &v, 16); return r;}
+inline uint32x4_t vdupq_n_u32(std::uint32_t x) {return uint32x4_t{x, x, x, x};}
+inline uint32x4_t vsetq_lane_u32(std::uint32_t x, uint32x4_t v, int lane) {v[lane] = x; return v;}
+inline uint32x4_t veorq_u32(uint32x4_t a, uint32x4_t b) {return a ^ b;}
+inline uint32x4_t vandq_u32(uint32x4_t a, uint32x4_t b) {return a & b;}
+inline uint32x4_t vorrq_u32(uint32x4_t a, uint32x4_t b) {return a | b;}
+inline uint32x2_t vget_low_u32(uint32x4_t v) {return uint32x2_t{v[0], v[1]};}
+inline uint32x2_t vget_high_u32(uint32x4_t v) {return uint32x2_t{v[2], v[3]};}
+inline uint32x2_t vorr_u32(uint32x2_t a, uint32x2_t b) {return a | b;}
+inline std::uint32_t vget_lane_u32(uint32x2_t v, int lane) {return v[lane];}

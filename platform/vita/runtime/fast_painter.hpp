@@ -73,6 +73,10 @@
 //     once each, as one block, instead of by 13 GX calls and 9 more per stage that send some of
 //     them up to six times. verify: the original calls run, and the registers and Aurora's shadow
 //     state they leave are compared with the block's.
+//   shape-mtx (patches/dusklight/0088, patches/aurora/0034, runtime/fast_shape_mtx.hpp): the matrices a
+//     group of a model's vertices uses are computed straight into one command, instead of nine calls
+//     and four commands each. verify: the original calls load them, and the GX worker compares what
+//     they left with the command's.
 #include <cstdint>
 #include <cstring>
 
@@ -82,7 +86,7 @@ constexpr const char* FastModeNames[] = {"off", "on", "verify"};
 enum FastPainterOption : unsigned {
     FastGxWake, FastStaticDl, FastGenMode, FastPipelineInfo, FastUnseenMap, FastWideCache,
     FastDecodeBlocks, FastPatientCache, FastRegRepeats, FastDrawRuns, FastShadowLists, FastLeaves,
-    FastHud, FastMapCache,
+    FastHud, FastMapCache, FastShapeMtx,
     FastPainterOptionCount
 };
 constexpr const char* FastPainterOptionNames[FastPainterOptionCount] = {"gx-wake", "static-dl", "gen-mode",
@@ -90,7 +94,7 @@ constexpr const char* FastPainterOptionNames[FastPainterOptionCount] = {"gx-wake
                                                                         "wide-cache", "decode-blocks",
                                                                         "patient-cache", "reg-repeats",
                                                                         "draw-runs", "shadow-lists", "leaves",
-                                                                        "hud", "map-cache"};
+                                                                        "hud", "map-cache", "shape-mtx"};
 // Play-profile defaults: the first five on since the console session of 10 Nov
 // (docs/benchmarks.csv). Vita3K verify in the six bench-v2 places found no lost wakeup, no
 // different list id, no different pipeline and no differing draw digest; on the console the GX
@@ -107,13 +111,13 @@ constexpr const char* FastPainterOptionNames[FastPainterOptionCount] = {"gx-wake
 // 27,186 volumes joined, 0 mismatches.
 // reg-repeats: on since 13 Nov as well: no mismatch of BP writes or light loads in any console run
 // since 12 Nov.
-// leaves, hud: off until a console session.
+// leaves, hud, shape-mtx: off until a console session.
 // map-cache: on, but it only acts on map pictures: the minimap, which the settings page leaves off,
 // and the colours of the map screens. Checked on the host only so far (tests/map_key_test.cpp,
 // tests/map_cache_test.cpp).
 constexpr int FastPainterPlay[FastPainterOptionCount] = {FastOn, FastOn, FastOn, FastOn, FastOn, FastOn,
                                                          FastOn, FastOn, FastOn, FastOn, FastOn, FastOff,
-                                                         FastOff, FastOn};
+                                                         FastOff, FastOn, FastOff};
 
 // "--vita-fast-<name>=off|on|verify" for a name above: 1 (choices[option] set), -1 for another
 // value or a second time, 0 for any other token.

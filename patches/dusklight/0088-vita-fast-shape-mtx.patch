@@ -1,0 +1,132 @@
+Vita: --vita-fast-shape-mtx=off|on|verify (platform/vita/runtime/fast_painter.hpp). Before each group
+of a shape's vertices, J3D loads the matrices the group uses, up to ten: nine function calls and four
+FIFO commands each, one of them an array base that nothing reads. 3.2 ms of the game thread per frame
+in Ordon village and 2.0 in Kakariko (console, 15 Dec 2026). On, a group's matrices are computed
+straight into one command (patches/aurora/0034, platform/vita/runtime/fast_shape_mtx.hpp): the same
+matrices bit for bit, and the array base is set at most once per group. Skinning on the CPU, bump
+maps, interpolated frames, distant models' simplified skinning and matrices without an inverse keep
+the original calls. Verify: the original calls load the matrices, and the GX worker compares them.
+
+--- a/libs/JSystem/src/J3DGraphBase/J3DShapeMtx.cpp
++++ b/libs/JSystem/src/J3DGraphBase/J3DShapeMtx.cpp
+@@ -11,6 +11,10 @@
+ #include "dusk/interp/frame_interpolation.h"
+ #endif
+ 
++#if TARGET_VITA
++#include "runtime/fast_shape_mtx.hpp"
++#endif
++
+ DUSK_GAME_DATA u16 J3DShapeMtx::sMtxLoadCache[10];
+ 
+ #if TARGET_PC
+@@ -364,9 +368,96 @@ void J3DShapeMtx::calcNBTScale(Vec const& param_0, Mtx33* param_1, Mtx33* param_
+     J3DScaleNrmMtx33(param_2[mUseMtxIndex], param_0);
+ }
+ 
++#if TARGET_VITA
++// Vita (patches/dusklight/0088): --vita-fast-shape-mtx=off|on|verify (runtime/fast_painter.hpp,
++// runtime/fast_shape_mtx.hpp). On, a group's matrices are computed into one FIFO command, and the array
++// base each of them set, which nothing reads, is set once at most. Verify: the original calls load
++// them, and the GX worker compares what they left with the same command.
++struct TwvShapeMtx {
++    // indices: the group's draw matrices, slot by slot (0xffff: the slot keeps the matrix it has).
++    // True: the group is loaded.
++    template <typename Index>
++    bool load(const Index* indices, int count) {
++        using namespace twv::vita::shape_mtx;
++        const int mode = twv_vita_fast_shape_mtx();
++        if (mode == 0) {
++            return false;
++        }
++        // What the original calls do besides, for skinning on the CPU, bump maps and interpolated
++        // frames, stays theirs.
++        u8* const fifo = J3DShapeMtx::sCurrentPipeline == 0 && !J3DShapeMtx::sNBTFlag &&
++                                 J3DShapeMtx::sTexMtxLoadType != 0x2000 && !dusk::interp::is_enabled() &&
++                                 count <= int(MaxSlots) ?
++                             GXReserveVtxBlock(HeaderBytes + count * EntryBytes) :
++                             NULL;
++        if (fifo == NULL) {
++            twv_vita_fast_shape_mtx_note(0);
++            return false;
++        }
++        u8* const block = mode == 1 ? fifo : sBlock;
++        u8* entry = block + HeaderBytes;
++        u32 slots = 0;
++        Mtx* matrices = NULL;
++        const J3DModelData* data = j3dSys.getModel()->getModelData();
++        const View view(*j3dSys.getShapePacket()->getBaseMtxPtr());
++        for (int slot = 0; slot < count; slot++) {
++            const u16 index = indices[slot];
++            if (index == 0xffff) {
++                continue;
++            }
++            const u16 drw = data->getDrawMtxIndex(index);
++            matrices = (Mtx*)J3DShapeMtxConcatView::sMtxPtrTbl[data->getDrawMtxFlag(index)];
++            if (!view.pair(entry, matrices[drw], J3DShapeMtx::sCurrentScaleFlag[drw] == 1)) {
++                twv_vita_fast_shape_mtx_note(0); // nothing is written yet
++                return false;
++            }
++            entry += EntryBytes;
++            slots |= 1 << slot;
++        }
++        if (slots == 0) {
++            return true;
++        }
++        header(block, mode == 1 ? Load : Check, slots);
++        if (mode != 1) {
++            mCheckBytes = entry - block;
++            return false;
++        }
++        GXCommitVtxBlock(entry - block);
++        twv_vita_fast_shape_mtx_note(slotCount(slots));
++        if (&j3dSys.getModelDrawMtx(0) != matrices) {
++            j3dSys.setModelDrawMtx(matrices);
++        }
++        if (J3DDifferedTexMtx::sTexGenBlock != NULL) {
++            // Each matrix's texture matrices replace those of the one before: the last ones count.
++            Mtx m;
++            memcpy(m, entry - EntryBytes, sizeof(m));
++            J3DDifferedTexMtx::loadExecute(m);
++        }
++        return true;
++    }
++    ~TwvShapeMtx() {
++        if (mCheckBytes != 0 && GXTryCmdBlock(sBlock, mCheckBytes)) {
++            twv_vita_fast_shape_mtx_note(twv::vita::shape_mtx::slotCount(sBlock[4] << 8 | sBlock[5]));
++        }
++    }
++
++private:
++    u32 mCheckBytes = 0;
++    static u8 sBlock[twv::vita::shape_mtx::HeaderBytes +
++                     twv::vita::shape_mtx::MaxSlots * twv::vita::shape_mtx::EntryBytes];
++};
++u8 TwvShapeMtx::sBlock[];
++#endif
++
+ void J3DShapeMtxConcatView::load() const {
+     sMtxPtrTbl[0] = j3dSys.getModel()->getMtxBuffer()->getUserAnmMtx(0);
+     sMtxPtrTbl[1] = j3dSys.getModel()->getWeightAnmMtx(0);
++#if TARGET_VITA
++    TwvShapeMtx twvLoad;
++    if (twvLoad.load(&mUseMtxIndex, 1)) {
++        return;
++    }
++#endif
+     J3DShapeMtxConcatView_LoadFunc func = sMtxLoadPipeline[sCurrentPipeline];
+ 
+     j3dSys.setModelDrawMtx((Mtx*)sMtxPtrTbl[j3dSys.getModel()->getModelData()->getDrawMtxFlag(mUseMtxIndex)]);
+@@ -438,6 +529,12 @@ void J3DShapeMtxMultiConcatView::load() const {
+     sMtxPtrTbl[1] = j3dSys.getModel()->getWeightAnmMtx(0);
+ 
+     if (!sLODFlag) {
++#if TARGET_VITA
++        TwvShapeMtx twvLoad;
++        if (twvLoad.load(mUseMtxIndexTable, mUseMtxNum)) {
++            return;
++        }
++#endif
+         J3DShapeMtxConcatView_LoadFunc func = sMtxLoadPipeline[sCurrentPipeline];
+         int use_mtx_num = mUseMtxNum;
+         for (int i = 0; i < use_mtx_num; i++) {

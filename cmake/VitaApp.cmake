@@ -188,8 +188,10 @@ set_property(SOURCE platform/vita/runtime/visual_skips.cpp APPEND PROPERTY
 # patches/dusklight/0082 (--vita-fast-leaves): the grass and flower blocks, runtime/fast_leaves.hpp.
 set_property(SOURCE "${DUSK_ROOT}/src/d/actor/d_a_grass.cpp" APPEND PROPERTY
     INCLUDE_DIRECTORIES "${CMAKE_SOURCE_DIR}/platform/vita")
-# patches/dusklight/0083 (--vita-fast-gd-blocks): runtime/fast_gd_blocks.hpp.
-set_property(SOURCE "${DUSK_ROOT}/libs/JSystem/src/J3DGraphBase/J3DMatBlock.cpp" APPEND PROPERTY
+# patches/dusklight/0083 (--vita-fast-gd-blocks): runtime/fast_gd_blocks.hpp; 0088 and
+# patches/aurora/0034 (--vita-fast-shape-mtx): runtime/fast_shape_mtx.hpp.
+set_property(SOURCE "${DUSK_ROOT}/libs/JSystem/src/J3DGraphBase/J3DMatBlock.cpp"
+                    "${DUSK_ROOT}/libs/JSystem/src/J3DGraphBase/J3DShapeMtx.cpp" APPEND PROPERTY
     INCLUDE_DIRECTORIES "${CMAKE_SOURCE_DIR}/platform/vita")
 # J3D probe build (measurement only, patches/dusklight/0036): repeats one joint-calc step per profile
 # window on sampled frames, so the console splits the calc's cost. Never in a play or release build.

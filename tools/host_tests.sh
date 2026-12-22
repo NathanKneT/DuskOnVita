@@ -853,6 +853,7 @@ done
 leaves="$out/leaves_update"
 mkdir -p "$leaves"
 for file in src/d/actor/d_grass.inc src/d/actor/d_flower.inc src/dusk/game_clock.h include/d/d_menu_window.h \
+  src/d/d_drawlist.cpp \
   libs/JSystem/include/JSystem/J3DGraphBase/J3DPacket.h src/m_Do/m_Do_mtx.cpp include/m_Do/m_Do_mtx.h \
   extern/aurora/include/dolphin/gx/GXVert.h extern/aurora/include/dolphin/gx/GXTransform.h \
   extern/aurora/lib/dolphin/mtx/mtx.c; do
@@ -863,7 +864,9 @@ done
   cd "$leaves"
   export GIT_CEILING_DIRECTORIES="$out"
   for patch in "$repo"/patches/dusklight/*.patch; do
-    for file in $(find src include libs -type f); do git apply --include="$file" "$patch"; done
+    for file in $({ find src include libs -type f; echo include/d/d_vita_shadow_fast.h; } | sort -u); do
+      git apply --include="$file" "$patch"
+    done
   done
   cd extern/aurora
   for patch in "$repo"/patches/aurora/*.patch; do
@@ -894,6 +897,24 @@ ${CC:-gcc} $leaves_flags -c "$game/extern/aurora/lib/dolphin/mtx/mtxvec.c" -o "$
 for job in $(jobs -p); do wait "$job"; done
 ${CXX:-g++} -no-pie -Wl,--gc-sections -Wl,--unresolved-symbols=ignore-all "$leaves"/*.o -o "$out/fast_leaves_update_test"
 "$out/fast_leaves_update_test"
+# The ground under a real shadow (patches/dusklight/0089, --vita-fast-hidden-shadow): the functions that
+# collect and paint it, cut from the patched d_drawlist.cpp.
+python3 - "$leaves/src/d/d_drawlist.cpp" "$out/hidden_shadow.inc" <<'PY'
+import sys
+from pathlib import Path
+source = Path(sys.argv[1]).read_text()
+def cut(start, end):
+    at = source.index(start)
+    return source[at:source.index(end, at)] + '\n'
+Path(sys.argv[2]).write_text(cut('class ShdwDrawPoly_c ', 'void dDlst_window_c::') +
+    cut('int dDlst_shadowPoly_c::set(', 'static J3DDrawBuffer* J3DDrawBuffer__create(') +
+    cut('#if TARGET_VITA\nstatic void twvUseGround(', 'static void setkankyoShadow('))
+PY
+# shellcheck disable=SC2086 # separate words
+${CXX:-g++} -std=gnu++20 -fpermissive -include dolphin/types.h -include global.h -include tracy/Tracy.hpp \
+  $leaves_flags -fsanitize=address -I "$out" "$repo/tests/fast_hidden_shadow_test.cpp" -no-pie -Wl,--gc-sections \
+  -Wl,--unresolved-symbols=ignore-all -o "$out/fast_hidden_shadow_test"
+"$out/fast_hidden_shadow_test"
 # The GX functions' commands with one move of the FIFO's write position (patches/aurora/0032): the same
 # calls through Dusklight's sources and through the patched ones print the same bytes.
 for side in original patched; do
@@ -961,6 +982,53 @@ for job in $(jobs -p); do wait "$job"; done
 ${CXX:-g++} -g -no-pie -fsanitize=address,undefined -Wl,--unresolved-symbols=ignore-all "$out"/j2d/*.o \
   "$out"/gx-patched/*.o -o "$out/fast_hud_test"
 "$out/fast_hud_test"
+# A group's matrices as one command (patches/dusklight/0088, patches/aurora/0034, --vita-fast-shape-mtx):
+# the block's own arithmetic against Aurora's mtx.c, scalar and NEON, then J3D's matrix loading itself,
+# through the patched GX functions built above.
+mtx="$out/shape-mtx"; mkdir -p "$mtx/libs/JSystem/src" "$mtx/libs/JSystem/include/JSystem"
+cp -r "$repo/external/dusklight/libs/JSystem/src/J3DGraphBase" "$mtx/libs/JSystem/src/"
+cp -r "$repo/external/dusklight/libs/JSystem/include/JSystem/"{J3DGraphBase,J3DGraphAnimator} "$mtx/libs/JSystem/include/JSystem/"
+cp -r "$repo/external/dusklight/extern/aurora/include" "$mtx/"
+python3 - "$repo/patches" "$mtx" <<'PY'
+import re, subprocess, sys
+from pathlib import Path
+base = Path(sys.argv[2])
+for patch in sorted(Path(sys.argv[1]).glob('*/*.patch')):
+    parts = re.split(r'(?m)^(?=--- (?:a/|/dev/null))', patch.read_text())
+    names = 'libs/JSystem/' if patch.parent.name == 'dusklight' else 'include/' if patch.parent.name == 'aurora' else '-'
+    keep = ''.join(p for p in parts if (m := re.match(r'--- \S+\n\+\+\+ b/(\S+)', p)) and
+                   m.group(1).startswith(names) and (base/m.group(1)).exists())
+    if keep: subprocess.run(['patch', '-s', '-p1', '-d', str(base)], input=keep, text=True, check=True)
+# Of the log's header, the FIFO's matrix writers' file uses one macro.
+source = base/'libs/JSystem/src/J3DGraphBase/J3DGD.cpp'
+source.write_text(source.read_text().replace('#include "dusk/logging.h"', '#define STUB_RET(...) return __VA_ARGS__'))
+PY
+for name in mtx vec; do
+  ${CC:-gcc} -O2 -g -w -ffp-contract=off -I "$repo/external/dusklight/extern/aurora/include" \
+    -c "$repo/external/dusklight/extern/aurora/lib/dolphin/mtx/$name.c" -o "$mtx/$name.o" &
+done
+j3d=(-std=c++20 -O1 -g -w -DNDEBUG -DTARGET_PC=1 -DTARGET_VITA=1 -DTWV_VITA_MATRIX_BLOCKS=1 -ffp-contract=off
+  -fno-strict-aliasing -fpermissive -fsanitize=address,undefined -fno-sanitize=alignment,vptr
+  -I "$mtx/libs/JSystem/include" -I "$mtx/include" -I "$mtx/include/dolphin"
+  -I "$repo/external/dusklight/include" -I "$repo/external/dusklight/src"
+  -I "$repo/external/dusklight/libs/JSystem/include" -I "$repo/external/dusklight/libs" -I "$repo/platform/vita")
+for name in "$mtx/libs/JSystem/src/J3DGraphBase/"{J3DShapeMtx,J3DGD,J3DTransform} \
+    "$repo/external/dusklight/libs/JSystem/src/JMath/JMATrigonometric"; do
+  ${CXX:-g++} "${j3d[@]}" -c "$name.cpp" -o "$mtx/$(basename "$name").o" &
+done
+${CXX:-g++} "${j3d[@]}" -UNDEBUG -fno-access-control -I "$out/gx-patched/lib" \
+  -c "$repo/tests/fast_shape_mtx_load_test.cpp" -o "$mtx/test.o" &
+for job in $(jobs -p); do wait "$job"; done
+for form in "" "-D__ARM_NEON=1 -I $repo/tests/fake_neon"; do
+  # shellcheck disable=SC2086 # separate words
+  ${CXX:-g++} -std=c++20 -O2 -g -Wall -Wextra -Werror -ffp-contract=off -fsanitize=address,undefined $form \
+    -I "$repo/platform/vita" -I "$repo/external/dusklight/extern/aurora/include" "$repo/tests/fast_shape_mtx_test.cpp" \
+    "$mtx/mtx.o" "$mtx/vec.o" -o "$out/fast_shape_mtx_test"
+  "$out/fast_shape_mtx_test"
+done
+${CXX:-g++} -g -no-pie -fsanitize=address,undefined -Wl,--unresolved-symbols=ignore-all "$mtx"/*.o \
+  "$out"/gx-patched/*.o -o "$out/fast_shape_mtx_load_test"
+"$out/fast_shape_mtx_load_test"
 # The animation curves' key search (patches/dusklight/0087, --vita-fast-anim-keys): the patched
 # J3DAnimation.cpp itself, at the Vita build's -O2 and at -O1 with the sanitizers.
 mkdir -p "$out/anim/libs/JSystem/src/J3DGraphAnimator" "$out/anim/libs/JSystem/include/JSystem/J3DGraphAnimator"

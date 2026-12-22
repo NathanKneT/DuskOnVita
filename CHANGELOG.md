@@ -18,7 +18,7 @@ Fixed
 - The settings are no longer lost when the console refuses to replace their file.
 
 Other
-- Six more savings for the villages are in, all off until they are measured on the console
+- Eight more savings for the villages are in, all off until they are measured on the console
   (`docs/PERFORMANCE.md`).
 - The map screens write their texture again only when their picture changed.
 - A texture whose whole picture is replaced is no longer copied first.

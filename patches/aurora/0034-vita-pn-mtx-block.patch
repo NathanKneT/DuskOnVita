@@ -1,0 +1,92 @@
+Vita: GX_AURORA_LOAD_PN_MTX, the position and normal matrices of several slots in one command, as the
+CPU's own floats, for --vita-fast-shape-mtx (patches/dusklight/0088). It leaves the state the XF loads
+it stands for would leave; its verify form compares the slots with the command's matrices instead.
+
+--- a/include/dolphin/gx/GXAurora.h
++++ b/include/dolphin/gx/GXAurora.h
+@@ -103,6 +103,13 @@ extern "C" {
+  */
+ #define GX_AURORA_CALL_DL_STATIC 0x0042
+ 
++/**
++ * twilight-vita: position and normal matrices of up to ten slots (patches/aurora/0034). Must be followed
++ * by a u8 (0: load, 1: compare with what the slots hold), a u16 slot mask, then per slot 24 host-endian
++ * f32: the 3x4 position matrix and the 3x4 normal matrix (its fourth column is not read).
++ */
++#define GX_AURORA_LOAD_PN_MTX 0x0043
++
+ #define GX2_SET_POLYGON_OFFSET 0x1000
+ 
+ 
+--- a/lib/gx/command_processor.cpp
++++ b/lib/gx/command_processor.cpp
+@@ -13,6 +13,7 @@
+ 
+ #include <tracy/Tracy.hpp>
+ #if defined(__vita__)
++#include "runtime/fast_shape_mtx.hpp"
+ #include <xxhash.h>
+ #endif
+ 
+@@ -239,6 +240,32 @@ extern "C" int twv_gx_native_primitives() noexcept __attribute__((weak));
+ // patches/aurora/0009 (--vita-frame-overlap=verify, platform/vita/aurora): game memory a command
+ // reads in place: 0 an indexed matrix load's rows, 1 an array base (declared size), 2 a static list.
+ extern "C" void twv_gx_overlap_read(unsigned kind, const void* data, u32 size) noexcept __attribute__((weak));
++// The decode probe (platform/vita/gfx_vgl/decode_probe.hpp; absent in most builds): 2 is its XF class.
++extern "C" void twv_decode_probe_mark(unsigned kind) noexcept __attribute__((weak));
++
++// Vita (patches/aurora/0034): GX_AURORA_LOAD_PN_MTX, for --vita-fast-shape-mtx (platform/vita/runtime/
++// fast_shape_mtx.hpp). The same state as the position and normal matrix loads it stands for.
++static u32 sPnMtxCounts[2]; // compared, different
++static void load_pn_mtx(u32 what, u32 slots, const u8* entries) noexcept {
++  using namespace twv::vita::shape_mtx;
++  static_assert(sizeof(g_gxState.pnMtx[0]) == EntryBytes && MaxPnMtx == MaxSlots &&
++                offsetof(PnMtx, nrm) == EntryBytes / 2);
++  CHECK(slots < 1u << MaxPnMtx, "GX_AURORA_LOAD_PN_MTX: slots {:04X}", slots);
++  if (twv_decode_probe_mark) {
++    twv_decode_probe_mark(2);
++  }
++  u8* const state = reinterpret_cast<u8*>(g_gxState.pnMtx.data());
++  if (what == Check) {
++    sPnMtxCounts[0] += slotCount(slots);
++    sPnMtxCounts[1] += differences(state, entries, slots);
++  } else if (load(state, entries, slots)) {
++    g_gxState.dirty |= DirtyUniform;
++  }
++}
++extern "C" void twv_gx_pn_mtx_checks(uint32_t* counts) noexcept {
++  counts[0] = sPnMtxCounts[0];
++  counts[1] = sPnMtxCounts[1];
++}
+ #endif
+ 
+ // The original command switch, shared by the persistent ByteReader reference path
+@@ -475,6 +502,17 @@ static ProcessResult process_fast(const u8* data, u32 size) noexcept {
+           pos += 16;
+           taken = true;
+         }
++#if defined(__vita__)
++        else if (subCmd == GX_AURORA_LOAD_PN_MTX) {
++          const u32 slots = read_bits<u16>(p + 4);
++          const u32 bytes = 6 + twv::vita::shape_mtx::slotCount(slots) * twv::vita::shape_mtx::EntryBytes;
++          if (bytes <= avail) LIKELY {
++            load_pn_mtx(p[3], slots, p + 6);
++            pos += bytes;
++            taken = true;
++          }
++        }
++#endif
+       }
+       break;
+     default:
+@@ -1162,6 +1200,10 @@ void handle_aurora(ByteReader& reader) noexcept {
+     if (twv_gfx_static_dl) {
+       twv_gfx_static_dl(nullptr, 0, 0);
+     }
++  } else if (subCmd == GX_AURORA_LOAD_PN_MTX) {
++    const u32 what = reader.read<u8>();
++    const u32 slots = reader.read<u16>();
++    load_pn_mtx(what, slots, reader.take(twv::vita::shape_mtx::slotCount(slots) * twv::vita::shape_mtx::EntryBytes).data());
+ #endif
+   } else if (subCmd == GX_AURORA_DEBUG_GROUP_PUSH) {
+     auto label = reader.read_string();

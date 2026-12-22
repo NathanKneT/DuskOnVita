@@ -54,18 +54,22 @@ constexpr const char* FastActorModeNames[] = {"off", "on", "verify"};
 //  anim-keys (dusklight 0087): a joint's animation curves are searched for the frame's keys with
 //    integer comparisons instead of float ones: the same keys, and the same interpolation between
 //    them. Not limited to actor execute. Verify runs both for every joint and compares the transforms.
+//  hidden-shadow (dusklight 0089): the ground triangles under a real shadow are read by the painter
+//    only, so in a tick that another tick follows before the paint they are not collected. Verify
+//    collects them, and counts the lists the painter reads that the shown tick had not collected
+//    (on: those are collected then).
 enum FastActorSwitch : int { FastObstacle = 0, FastSearch = 1, FastBgList = 2, FastFlowBind = 3,
                              FastMtx = 4, FastSearchIndex = 5, FastHair = 6, FastRnd = 7, FastEnvelopes = 8,
                              FastPad = 9, FastPadEvents = 10, FastGdWrite = 11,
                              FastGdBlocks = 12, FastHiddenDiff = 13, FastLeavesUpdate = 14,
-                             FastAnimKeys = 15,
+                             FastAnimKeys = 15, FastHiddenShadow = 16,
                              FastActorSwitchCount };
 constexpr const char* FastActorSwitchNames[FastActorSwitchCount] = {"obstacle", "search", "bg-list",
                                                                     "flow-bind", "mtx", "search-index",
                                                                     "hair", "rnd", "envelopes", "pad",
                                                                     "pad-events", "gd-write", "gd-blocks",
                                                                     "hidden-diff", "leaves-update",
-                                                                    "anim-keys"};
+                                                                    "anim-keys", "hidden-shadow"};
 
 // "--vita-fast-<name>=off|on|verify" for a known name: 1 (choices[name] set), -1 for another value
 // or a second time, 0 for any other token.

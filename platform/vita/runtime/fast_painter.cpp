@@ -1,6 +1,7 @@
 // --vita-fast-<name> (fast_painter.hpp). The selection happens on the game thread before game_main;
 // the frame hook runs on the game thread after each painter.
 #include "runtime/fast_painter.hpp"
+#include "runtime/fast_shape_mtx.hpp"
 #include "runtime/map_key.hpp"
 #include "runtime/telemetry.hpp"
 
@@ -29,6 +30,9 @@ extern "C" int twv_gx_fast_draw_runs_stats(uint32_t* counts, unsigned n) noexcep
 // patches/aurora/0027 (command_processor.cpp, measurement only): what ended each look ahead (8
 // reasons for runs, 8 for draws that stayed alone), then the runs by size (quads, triangles).
 extern "C" void twv_gx_fast_draw_runs_census(uint32_t* counts, unsigned n) noexcept __attribute__((weak));
+
+// patches/aurora/0034 (command_processor.cpp), --vita-fast-shape-mtx=verify: matrix pairs compared, different.
+extern "C" void twv_gx_pn_mtx_checks(uint32_t* counts) noexcept __attribute__((weak));
 
 // gfx_vgl/backend.cpp: 1 while the backend drops every draw into an offscreen framebuffer.
 extern "C" int twv_vita_offscreen_draws_dropped(void) __attribute__((weak));
@@ -91,7 +95,25 @@ uint32_t sLeaves[4]; // patches/dusklight/0082: blocks, original calls, verified
 uint32_t sLeavesReported = 0;
 uint32_t sHud[4]; // patches/dusklight/0086: written once, original calls, verified, mismatches
 uint32_t sHudReported = 0;
+uint32_t sShapeMtx[3]; // patches/dusklight/0088: groups as one command, their matrix pairs, groups left to the original
+uint32_t sShapeMtxReported = 0;
+uint32_t shape_mtx_differ() {
+    uint32_t checks[2] = {};
+    if (twv_gx_pn_mtx_checks) twv_gx_pn_mtx_checks(checks);
+    return checks[1];
+}
 void receipts() {
+    if (sModes[twv::vita::FastShapeMtx] != twv::vita::FastOff) {
+        uint32_t checks[2] = {};
+        if (twv_gx_pn_mtx_checks) twv_gx_pn_mtx_checks(checks);
+        twv::vita::telemetryEvent("fast_shape_mtx_mode", sModes[twv::vita::FastShapeMtx]);
+        twv::vita::telemetryEvent("fast_shape_mtx_groups", sShapeMtx[0]);
+        twv::vita::telemetryEvent("fast_shape_mtx_pairs", sShapeMtx[1]);
+        twv::vita::telemetryEvent("fast_shape_mtx_original", sShapeMtx[2]);
+        twv::vita::telemetryEvent("fast_shape_mtx_verified", checks[0]);
+        twv::vita::telemetryEvent("fast_shape_mtx_mismatches", checks[1]);
+        sShapeMtxReported = checks[1];
+    }
     if (sModes[twv::vita::FastLeaves] != twv::vita::FastOff) {
         twv::vita::telemetryEvent("fast_leaves_mode", sModes[twv::vita::FastLeaves]);
         twv::vita::telemetryEvent("fast_leaves_blocks", sLeaves[0]);
@@ -227,6 +249,12 @@ extern "C" int twv_vita_fast_hud(void) {return sModes[twv::vita::FastHud];}
 extern "C" void twv_vita_fast_hud_note(int what) {
     if (what >= 0 && what < 4) ++sHud[what];
 }
+// patches/dusklight/0088: the shape-mtx switch and one group's matrix pairs (0: the original calls kept).
+extern "C" int twv_vita_fast_shape_mtx(void) {return sModes[twv::vita::FastShapeMtx];}
+extern "C" void twv_vita_fast_shape_mtx_note(unsigned pairs) {
+    ++sShapeMtx[pairs ? 0 : 2];
+    sShapeMtx[1] += pairs;
+}
 extern "C" int twv_vita_unseen_map_skip(void) {
     const int mode = sModes[twv::vita::FastUnseenMap];
     if (mode == twv::vita::FastOff || !twv_vita_offscreen_draws_dropped || !twv_vita_offscreen_draws_dropped()) {
@@ -313,5 +341,6 @@ extern "C" void twv_vita_fast_painter_frame(void) {
         now = r[2] + r[3] != sRegRepeatsReported;
     }
     if (!now && sModes[twv::vita::FastMapCache] == twv::vita::FastVerify) now = map_differs() != sMapDiffersReported;
+    if (!now && sModes[twv::vita::FastShapeMtx] == twv::vita::FastVerify) now = shape_mtx_differ() != sShapeMtxReported;
     if (now) receipts();
 }

@@ -1,0 +1,135 @@
+Vita: --vita-fast-hidden-shadow=off|on|verify (switch "hidden-shadow" of platform/vita/runtime/
+fast_actors.hpp). A real shadow walks the ground's collision and keeps the triangles it falls on, and
+only the painter reads them. With fixed game ticks a slow frame runs two ticks and paints the second
+one's draw: the first one's walk is work nobody sees (1.3 ms per frame for both ticks in Ordon
+village, console, 15 Dec 2026). On, that walk is left out; the clip test before it, whose answer the
+game uses, stays. What the walk would have been given is kept until a shown tick collects, so a list
+that the painter still found missing would be counted and made then. Verify walks and only counts.
+
+--- a/src/d/d_drawlist.cpp
++++ b/src/d/d_drawlist.cpp
+@@ -1150,6 +1150,9 @@ void dDlst_shadowReal_c::imageDraw(Mtx param_0) {
+     }
+ }
+ 
++#if TARGET_VITA
++static void twvUseGround(dDlst_shadowPoly_c* poly);
++#endif
+ void dDlst_shadowReal_c::draw() {
+     static GXColor l_color = {0, 0, 0, 64};
+     l_color.a = field_0x1;
+@@ -1173,6 +1176,9 @@ void dDlst_shadowReal_c::draw() {
+     {
+         GXLoadTexMtxImm(mReceiverProjMtx, GX_TEXMTX0, GX_MTX3x4);
+     }
++#if TARGET_VITA
++    twvUseGround(&mShadowRealPoly);
++#endif
+     mShadowRealPoly.draw();
+ }
+ 
+@@ -1203,9 +1209,76 @@ static int psdRealCallBack(cBgS_ShdwDraw* param_0, cBgD_Vtx_t* param_1, int para
+     return 1;
+ }
+ 
++#if TARGET_VITA
++static void twvCollectGround(cXyz& min, cXyz& max, cXyz* param_0, cXyz* param_3, dDlst_shadowPoly_c* param_4);
++
++// Vita (patches/dusklight/0089): --vita-fast-hidden-shadow=off|on|verify (platform/vita/runtime/
++// fast_actors.hpp). A real shadow collects the ground triangles it falls on, and only
++// dDlst_shadowReal_c::draw(), in the painter, reads them. The draw of a tick that another tick
++// follows before the paint is never painted, and the next one collects again: on, nothing is
++// collected there. What the walk would have been given is kept until a shown tick collects, and a
++// list that the painter still finds missing is counted (verify: it was collected) and made then.
++extern "C" int twv_vita_fast_actor_mode(int which);
++extern "C" void twv_vita_fast_actor_count(int which, int fast, int mismatch);
++bool dMw_isCapturePending(); // the frame is painted after this tick (m_Do_main.cpp)
++static constexpr int TwvFastHiddenShadow = 16;
++struct TwvMissingGround {
++    dDlst_shadowPoly_c* poly;
++    cXyz min, max, center, light;
++};
++static TwvMissingGround s_missingGround[8]; // dDlst_shadowControl_c::mReal
++
++static TwvMissingGround* twvMissingGround(const dDlst_shadowPoly_c* poly) {
++    for (TwvMissingGround& entry : s_missingGround) {
++        if (entry.poly == poly) {
++            return &entry;
++        }
++    }
++    return NULL;
++}
++// realPolygonCheck: true, this tick's triangles are left out.
++static bool twvLeaveGround(cXyz& min, cXyz& max, cXyz* center, cXyz* light, dDlst_shadowPoly_c* poly) {
++    const int mode = twv_vita_fast_actor_mode(TwvFastHiddenShadow);
++    if (mode == 0) {
++        return false;
++    }
++    TwvMissingGround* entry = twvMissingGround(poly);
++    if (!dusk::game_clock::vita_tick_has_successor() || dMw_isCapturePending()) {
++        if (entry != NULL) {
++            entry->poly = NULL;
++        }
++        return false;
++    }
++    if (entry == NULL && (entry = twvMissingGround(NULL)) == NULL) {
++        return false;
++    }
++    entry->poly = poly;
++    entry->min = min;
++    entry->max = max;
++    entry->center = *center;
++    entry->light = *light;
++    twv_vita_fast_actor_count(TwvFastHiddenShadow, mode == 1, mode == 1 ? -1 : 0);
++    return mode == 1;
++}
++// dDlst_shadowReal_c::draw(): these triangles are about to be painted.
++static void twvUseGround(dDlst_shadowPoly_c* poly) {
++    TwvMissingGround* const entry = twvMissingGround(poly);
++    if (entry == NULL) {
++        return;
++    }
++    twv_vita_fast_actor_count(TwvFastHiddenShadow, 0, 1);
++    entry->poly = NULL;
++    if (twv_vita_fast_actor_mode(TwvFastHiddenShadow) == 1) {
++        twvCollectGround(entry->min, entry->max, &entry->center, &entry->light, poly);
++    }
++}
++#endif
++
+ static BOOL realPolygonCheck(cXyz* param_0, f32 param_1, f32 param_2, cXyz* param_3,
+                                  dDlst_shadowPoly_c* param_4) {
++#if !TARGET_VITA
+     ShdwDrawPoly_c shdwDrawPoly;
++#endif
+     cXyz local_8c;
+     cXyz local_98;
+     f32 f31 = param_1 * param_1 * 0.002f;
+@@ -1237,6 +1310,17 @@ static BOOL realPolygonCheck(cXyz* param_0, f32 param_1, f32 param_2, cXyz* para
+     if (clip) {
+         return FALSE;
+     }
++#if TARGET_VITA
++    if (!twvLeaveGround(local_8c, local_98, param_0, param_3, param_4)) {
++        twvCollectGround(local_8c, local_98, param_0, param_3, param_4);
++    }
++    return TRUE;
++}
++
++static void twvCollectGround(cXyz& local_8c, cXyz& local_98, cXyz* param_0, cXyz* param_3,
++                             dDlst_shadowPoly_c* param_4) {
++    ShdwDrawPoly_c shdwDrawPoly;
++#endif
+     shdwDrawPoly.Set(local_8c, local_98);
+     shdwDrawPoly.SetCallback(psdRealCallBack);
+     shdwDrawPoly.setCenter(param_0);
+@@ -1270,8 +1354,8 @@ static BOOL realPolygonCheck(cXyz* param_0, f32 param_1, f32 param_2, cXyz* para
+     twv_vita_fast_shadow_collect_report(param_4->mCount, param_4->mCount >= param_4->getTriMax(), mismatch);
+ #else
+     dComIfG_Bgsp().ShdwDraw(&shdwDrawPoly);
+-#endif
+     return TRUE;
++#endif
+ }
+ 
+ static void setkankyoShadow(dKy_tevstr_c* param_0, f32* param_1) {
