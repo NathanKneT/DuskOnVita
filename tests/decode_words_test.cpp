@@ -198,6 +198,9 @@ int main() {
         features = trial % 6 == 0 ? 0 : TwvGpuFeatureCompact | (trial % 6 == 1 ? 0 : uint32_t(TwvGpuFeatureCompactColors));
         configure_packed_formats(p);
         packedPackets += p.packed.any();
+        // An attribute left as floats has no shift: --vita-gxm-shared-scales multiplies it by 2^-shift too.
+        for (unsigned slot = 0; slot < TwvVertexAttributeCount; ++slot)
+            assert(p.packed.format[slot] != TwvFormatF32 || p.packed.frac[slot] == 0);
 
         // Sources that end with their last value.
         const unsigned last = 256 + rnd() % 40;

@@ -1088,6 +1088,16 @@ int main() {
     assert(run("--vita-clocks=system") == 7 && state.gameArgs.size() == 5 && confirmCircle == 0);
     assert(state.text.at("language") == "german (config)" && state.text.at("confirm_button") == "cross (config cross)");
     assert(run("--vita-language=system") == 7 && state.gameArgs[6] == "game.language=3");
+    // A save the card refused to put in config.json's place: the same choices, read under its temporary
+    // name (patches/dusklight/0101); with both files there, config.json's.
+    std::filesystem::rename("ux0:data/twilight-vita/config.json", "ux0:data/twilight-vita/.config.json.tmp");
+    assert(run("--vita-clocks=system") == 7 && state.gameArgs.size() == 5 && confirmCircle == 0);
+    assert(state.text.at("language") == "german (config)" && state.text.at("confirm_button") == "cross (config cross)");
+    writeFile("ux0:data/twilight-vita/config.json",
+              "{\n    \"game.language\": 2,\n    \"vita.confirmButton\": \"circle\"\n}");
+    assert(run("--vita-clocks=system") == 7 && state.gameArgs.size() == 5 && confirmCircle == 1);
+    assert(state.text.at("language") == "french (config)" && state.text.at("confirm_button") == "circle (config circle)");
+    std::filesystem::remove("ux0:data/twilight-vita/.config.json.tmp");
     std::filesystem::remove("ux0:data/twilight-vita/config.json");
     systemLanguage = -1; systemEnter = -1;
     for (const char* bad : {"--vita-language=portuguese", "--vita-language=en --vita-language=de",

@@ -4,6 +4,7 @@
 //      character for character: same operations on the same numbers.
 //   2. The text of "on" does not depend on the formats and shifts of the arrays, that of "off" does.
 //   3. The values themselves are 2^-frac exactly, each in a component of its own.
+//   4. Both texts are the same program for the draw digest (--vita-gpu-digest).
 // No Cg is compiled here; the emulator runs compile both and compare the pictures.
 #define TARGET_PC 1
 #include <dolphin/types.h>
@@ -14,6 +15,7 @@
 #pragma GCC diagnostic pop
 #include "gfx_vgl/gpu_api.h"
 #include "gfx_vgl/vertex_contract.hpp"
+#include "gfx_vgl/draw_digest.hpp"
 #include <fmt/format.h>
 #include <array>
 #include <bit>
@@ -24,6 +26,7 @@
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
+#include <map>
 #include <random>
 #include <set>
 #include <string>
@@ -127,6 +130,14 @@ std::string cut(std::string& s,size_t from,size_t& at) {
 std::string strip(std::string s) {
  for(size_t at=0;;){cut(s,0,at);if(at==std::string::npos)return s;}
 }
+// What the draw digest makes of a draw whose program has this vertex shader.
+uint64_t digest(const std::string& vertex) {
+ static TwvVitaDrawState state{};
+ state.program=1;
+ twv::gpu::DrawDigest d;
+ d.program_created(1,vertex.c_str(),"");
+ return d.draw(state,nullptr,0,nullptr,0);
+}
 unsigned statements=0,constants=0;
 // The text of "on" with the backend's values written in it.
 std::string written(std::string s,const Pipeline& p) {
@@ -186,6 +197,7 @@ int main() {
  values();
  constexpr uint32_t on=TwvGpuFeatureSharedScales;
  std::set<std::string> offTexts,onTexts;
+ std::map<uint64_t,std::string> digests; // one per text without its marked sections
  for(unsigned round=0;round<4000;++round) {
   auto p=material();
   const unsigned lights=p.info.lightingEnabled?pick(9):0;
@@ -196,12 +208,17 @@ int main() {
    const auto a=text(p,lights,split),b=text(p,lights,split|on);
    assert(a.find("attr_scale")==std::string::npos);
    assert(written(b,p)==a);
-   assert(strip(a)==strip(b)); // the draw digest's text (draw_digest.hpp hash_text)
+   const auto bare=strip(a);
+   assert(bare==strip(b) && digest(a)==digest(b));
+   assert(digests.try_emplace(digest(a),bare).first->second==bare);
    if(k==0)first=b;else assert(b==first);
    offTexts.insert(a);onTexts.insert(b);
   }
  }
  assert(onTexts.size()<=4000 && offTexts.size()>onTexts.size()*3);
+ std::set<std::string> bare;
+ for(const auto& [value,s]:digests)bare.insert(s);
+ assert(digests.size()==bare.size() && bare.size()>1000);
  assert(statements>48000 && constants>statements/4);
  std::printf("shared_scales_test: %u scale statements, %u constants put back, %zu texts become %zu\n",
              statements,constants,offTexts.size(),onTexts.size());

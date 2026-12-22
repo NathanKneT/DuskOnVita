@@ -244,12 +244,18 @@ bool similarDiscFiles(char* out, std::size_t size) {
 
 // config.json in the data folder (Dusklight's user settings), for the few keys read before the game
 // starts: backend.isoPath, game.language and vita.confirmButton. Empty when absent or too large.
+// A save that could not be put in its place is still under its temporary name; Dusklight reads it
+// there (patches/dusklight/0101), and so does this.
 const char* readConfigJson() {
     static char text[64 * 1024];
     text[0] = 0;
-    char path[160];
-    std::snprintf(path, sizeof path, "%s/config.json", twv::vita::DataRoot);
-    if (FILE* file = std::fopen(path, "rb")) {
+    FILE* file = nullptr;
+    for (const char* name : {"config.json", ".config.json.tmp"}) {
+        char path[160];
+        std::snprintf(path, sizeof path, "%s/%s", twv::vita::DataRoot, name);
+        if (!file) file = std::fopen(path, "rb");
+    }
+    if (file) {
         const auto n = std::fread(text, 1, sizeof text - 1, file);
         const bool tooLong = n == sizeof text - 1 && std::fgetc(file) != EOF;
         std::fclose(file);
