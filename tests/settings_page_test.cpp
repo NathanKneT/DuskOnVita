@@ -17,6 +17,8 @@
 #include <fstream>
 #include <set>
 #include <fcntl.h>
+#include <signal.h>
+#include <sys/resource.h>
 #include <string>
 #include <unistd.h>
 #include <vector>
@@ -40,8 +42,8 @@ static_assert(twv::vita::ScriptPageShot == (1u << 16) && twv::vita::ScriptPageWa
 static int renameFailures = 0;
 static bool renameRemovesFirst = false;
 extern "C" int rename(const char* from, const char* to) noexcept {
-    if (::access(from, F_OK) != 0) return -1;
     if (renameRemovesFirst) ::unlink(to);
+    if (::access(from, F_OK) != 0) return -1;
     if (renameFailures > 0) {
         --renameFailures;
         return -1;
@@ -665,7 +667,9 @@ void storage() {
                 next.renderScale = scale;
                 const bool written = write_vita_settings(next, path.c_str(), temp.c_str());
                 const bool there = std::filesystem::exists(path);
-                if (written || !there) last = next;
+                // Not saved: the ones before, or these when only the last rename was missing.
+                if (written || (!there && read_vita_settings(path.c_str(), temp.c_str(), got) == 1 &&
+                                got.renderScaleSet && got.renderScale == scale)) last = next;
                 assert(there || std::filesystem::exists(temp));
                 assert(read_vita_settings(path.c_str(), temp.c_str(), got) == 1);
                 assert(got.renderScaleSet == last.renderScaleSet && got.showFpsSet == last.showFpsSet);
@@ -676,6 +680,27 @@ void storage() {
             assert(read_vita_settings(path.c_str(), temp.c_str(), got) == 1 && got.renderScale == 50);
         }
     }
+    // The system refuses to open or to write a file while the settings are under either name: they stay.
+    renameRemovesFirst = true;
+    ::signal(SIGXFSZ, SIG_IGN);
+    for (const auto limit : {RLIMIT_NOFILE, RLIMIT_FSIZE})
+        for (const bool onlyTemp : {false, true})
+            for (const bool renames : {false, true}) {
+                std::filesystem::remove(path);
+                std::filesystem::remove(temp);
+                std::ofstream(onlyTemp ? temp : path) << "{\"renderScale\": 67}";
+                rlimit old{};
+                assert(::getrlimit(limit, &old) == 0);
+                rlimit none = old;
+                none.rlim_cur = limit == RLIMIT_NOFILE ? 3 : 0;
+                renameFailures = renames ? 0 : 100;
+                assert(::setrlimit(limit, &none) == 0);
+                const bool written = write_vita_settings(s, path.c_str(), temp.c_str());
+                assert(::setrlimit(limit, &old) == 0);
+                renameFailures = 0;
+                assert(!written);
+                assert(read_vita_settings(path.c_str(), temp.c_str(), got) == 1 && got.renderScaleSet && got.renderScale == 67);
+            }
     renameRemovesFirst = false;
     std::filesystem::remove_all(dir);
     std::puts("settings_page_test: vita_settings.json round trip, chosen keys only, bad values, atomic write");
