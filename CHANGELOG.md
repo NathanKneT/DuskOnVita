@@ -20,6 +20,8 @@ Fixed
   on the console yet.
 - Changing a setting during a `sequence.txt` test run no longer resets the other settings.
 - The settings are no longer lost when the console refuses to open or to replace their file.
+- The settings page says so when a change could not be saved, for instance on a full memory card, and no longer
+  restarts the game without it (patch `dusklight/0101`).
 
 Other
 - Eighteen more savings for the villages, Castle Town and busy fights are in, all off until they are measured

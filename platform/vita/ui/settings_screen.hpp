@@ -88,7 +88,7 @@ void twv_vita_settings_inject_rear_hold(void);
 int twv_dusk_setting_get(int key, int* value);
 int twv_dusk_setting_default(int key, int* value);
 int twv_dusk_setting_set(int key, int value);
-int twv_dusk_settings_save(void); // config.json through Dusklight's own save (temporary file + rename)
+int twv_dusk_settings_save(void); // config.json through Dusklight's own save (temporary file + rename); 0: not written
 void twv_dusk_gyro_recentre(void);
 // Before the page opens: a front finger the game's menu pointer follows is cancelled (touch.cpp).
 void twv_vita_front_touch_cancel(void);

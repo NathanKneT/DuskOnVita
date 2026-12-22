@@ -60,6 +60,7 @@ struct Screen {
     bool requested = false;
     // The open page.
     bool open = false, closing = false, dirty = false;
+    bool closeAnyway = false; // the next close goes through even if its save fails
     st::Page page;
     st::KeyRepeat repeat;
     // Two display buffers when memory allows: the page is drawn into the one off the display and
@@ -265,6 +266,7 @@ void load_values() {
 }
 
 void restart_game();
+bool save_changes();
 
 void apply(const st::Effect& e) {
     switch (e.type) {
@@ -281,8 +283,9 @@ void apply(const st::Effect& e) {
             return;
         }
         s.portChanged = true;
-        // Back at the default: not written, so the built-in default keeps applying.
-        const bool chosen = e.index != s.page.defaults[int(e.id)];
+        // Back at the default: not written, so the built-in default keeps applying. It is a choice while
+        // the file has not been read: what that holds would come back otherwise.
+        const bool chosen = s.stored.unread || e.index != s.page.defaults[int(e.id)];
         switch (e.id) {
         case st::Id::RenderScale:
             s.stored.renderScale = st::RenderScaleValues[e.index];
@@ -338,6 +341,12 @@ void apply(const st::Effect& e) {
         telemetryEvent("settings_gyro_recentre", 1);
         return;
     case st::Effect::Close:
+        // Changes that cannot be saved: said once, and tried again at the next close.
+        if (!save_changes() && !s.closeAnyway) {
+            s.closeAnyway = true;
+            s.page.status = st::NotSaved;
+            return;
+        }
         s.closing = true;
         return;
     case st::Effect::Restart:
@@ -376,29 +385,35 @@ void shot() {
     telemetryText("settings_page_shot", path);
 }
 
-void save_changes() {
+// False: something changed is not in its file. It is still to be saved then, at the next close.
+bool save_changes() {
     if (s.gameChanged) {
         const int ok = twv_dusk_settings_save();
         telemetryEvent("settings_config_saved", ok);
+        s.gameChanged = !ok;
     }
     if (s.portChanged) {
         const bool ok = save_page_settings(s.stored, VitaSettingsFile, VitaSettingsTemp);
         telemetryEvent("settings_vita_settings_saved", ok);
+        s.portChanged = !ok;
     }
+    return !s.gameChanged && !s.portChanged;
 }
 
 // "Restart the game": what changed is saved, then the application starts again from its own
 // executable. If the system refuses, the entry goes away and the page says what to do instead.
 void restart_game() {
-    save_changes();
-    s.gameChanged = s.portChanged = false;
+    if (!save_changes()) {
+        s.page.status = st::NotSavedNoRestart;
+        return;
+    }
     telemetryEvent("settings_restart_requested", 1);
     telemetryEvent("settings_restart_failed", runControlStart("app0:eboot.bin"));
     telemetryFlush();
     s.restartFailed = true;
     s.page.available[int(st::Id::RestartGame)] = false;
     s.page.handle(st::KeyDown);
-    s.page.status = "The system refused the restart: close the game from the home screen and start it again.";
+    s.page.status = st::RestartRefused;
 }
 
 void finish_close() {
@@ -413,7 +428,6 @@ void finish_close() {
     s.pixels = nullptr;
     s.lastSelected = s.page.selected;
     s.lastTop = s.page.top;
-    save_changes();
     if (twv_vita_scene_snapshot) twv_vita_scene_snapshot("settings_close");
     telemetryEvent("settings_page_changes", s.changes);
     telemetryEvent("settings_page_frames", s.frames);
@@ -563,9 +577,8 @@ extern "C" int twv_settings_open(void) {
     s.text.confirm = confirm_on_circle() ? "O" : "X";
     s.text.back = confirm_on_circle() ? "X" : "O";
     s.open = true;
-    s.closing = false;
+    s.closing = s.closeAnyway = false;
     s.frames = s.changes = 0;
-    s.gameChanged = s.portChanged = false;
     s.scriptWait = 2;
     for (auto& t : s.taps) t.live = false;
     s.pendingTapX = s.pendingTapY = -1;

@@ -1,0 +1,41 @@
+Vita: dusk::config::save says whether config.json was written. The settings page tells the player when a
+change could not be saved (a full memory card), instead of closing as if it had been
+(platform/vita/ui/settings_screen.cpp). Nobody else reads the result.
+
+--- a/src/dusk/config.cpp
++++ b/src/dusk/config.cpp
+@@ -545,10 +545,10 @@ void load_arg_override(std::string_view name, std::string_view value) {
+     }
+ }
+ 
+-void save() {
++bool save() {
+     const auto configJsonPath = GetConfigJsonPath();
+     if (configJsonPath.empty()) {
+-        return;
++        return false;
+     }
+     const auto configPathString = borealis::io::fs_path_to_string(configJsonPath);
+ 
+@@ -571,8 +571,10 @@ void save() {
+         const auto tempConfigJsonPath = GetTempConfigJsonPath(configJsonPath);
+         io::FileStream::WriteAllText(tempConfigJsonPath, j.dump(4));
+         ReplaceFile(tempConfigJsonPath, configJsonPath);
++        return true;
+     } catch (const std::exception& e) {
+         DuskConfigLog.error("Failed to save config to '{}': {}", configPathString, e.what());
++        return false;
+     }
+ }
+ 
+--- a/src/dusk/config.hpp
++++ b/src/dusk/config.hpp
+@@ -112,7 +112,7 @@ void shutdown();
+ /**
+  * \brief Save the config to file.
+  */
+-void save();
++bool save(); // false: it could not be written
+ 
+ /**
+  * \brief Get a registered CVar by name.

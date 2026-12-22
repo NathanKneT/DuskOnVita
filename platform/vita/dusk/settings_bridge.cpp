@@ -202,21 +202,20 @@ extern "C" int twv_dusk_setting_set(int key, int value) {
 extern "C" int twv_dusk_settings_save(void) {
     auto& language = dusk::getSettings().game.language;
     if (g_pendingLanguage < 0) {
-        dusk::config::save(); // logs its own failure (dusk::config); no result to return
-        return 1;
+        return dusk::config::save(); // patches/dusklight/0101
     }
     // The chosen language is saved; the running game's language is put back as it was (a launch
     // override stays an override).
     const auto layer = language.getLayer();
     const dusk::GameLanguage running = language.getValue();
     language.setValue(static_cast<dusk::GameLanguage>(g_pendingLanguage));
-    dusk::config::save();
+    const bool saved = dusk::config::save();
     if (layer == dusk::config::ConfigVarLayer::Override) {
         language.setOverrideValue(running);
     } else {
         language.setValue(running); // the choice stays pending: every later save of the page writes it
     }
-    return 1;
+    return saved;
 }
 
 extern "C" void twv_dusk_gyro_recentre(void) {

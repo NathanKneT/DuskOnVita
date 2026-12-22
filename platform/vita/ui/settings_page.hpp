@@ -19,6 +19,14 @@
 
 namespace twv::ui::settings {
 
+// ui/settings_screen.cpp's own messages, in the help's place (Page::status).
+constexpr const char* NotSaved = "The changes could not be saved: is the memory card full? Close the page again to go on "
+                                 "without saving.";
+constexpr const char* NotSavedNoRestart = "The changes could not be saved, so the game was not restarted: is the memory "
+                                          "card full?";
+constexpr const char* RestartRefused = "The system refused the restart: close the game from the home screen and start "
+                                       "it again.";
+
 enum class Id : uint8_t {
     Preset, RenderScale, Performance, SpeedUps, SkipUnseen, StillAnimals, RestingAnimals, Crowd, ShowFps, Minimap, ButtonPrompts, HudButtons, ConfirmButton, Language, GyroAim, GyroSensitivity,
     GyroInvertYaw, GyroInvertPitch, GyroRecentre, GyroRollgoal, FreeCamera, CameraInvertX, CameraInvertY, AimInvertX,

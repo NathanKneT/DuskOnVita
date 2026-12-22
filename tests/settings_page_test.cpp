@@ -103,6 +103,13 @@ void entries() {
         twv::ui::wrap_text(font::Small, e.help, st::ContentRight - st::ContentX - 8, lines, st::HelpLines, &cut);
         assert(!cut);
     }
+    // So do the page's own messages.
+    for (const char* message : {st::NotSaved, st::NotSavedNoRestart, st::RestartRefused}) {
+        twv::ui::TextLine lines[4];
+        bool cut = false;
+        twv::ui::wrap_text(font::Small, message, st::ContentRight - st::ContentX - 8, lines, st::HelpLines, &cut);
+        assert(!cut);
+    }
     // A switch for every Off/On entry, a slider for the sizes, a button for the actions.
     assert(st::control_of(st::entry(st::Id::AutoSave)) == st::Control::Switch &&
            st::control_of(st::entry(st::Id::RenderScale)) == st::Control::Slider &&
