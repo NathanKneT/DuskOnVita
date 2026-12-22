@@ -7,13 +7,14 @@ draws about four: on the console, 15 Dec, 12.4 ms of each tick went into skeleto
 On, their calc stops at the head. The other joints and the weighted matrices are made when the person is
 drawn (entryDL), or when another animation starts, because its fade begins from the last pose. What they
 are made from is the same by then, except the animation's frame, which is kept: the base matrix is set only
-before a calc, and the joints' callbacks add constants. Nothing is left while a fade runs, nor for a model
-whose calc does more than joints and weights. Every matrix the game reads is the same, bit for bit. Verify
-calculates everything as before, then the first joints alone, and at the draw all of them again, and compares.
+before a calc, and the joints' callbacks add constants. Nothing is left while a fade runs, with frame
+interpolation on, or for a model whose calc does more than joints and weights. Every matrix the game reads
+is the same, bit for bit. Verify calculates everything as before, then the first joints alone, and at the
+draw all of them again, and compares; where they differ the original's stay.
 
 --- a/include/m_Do/m_Do_ext.h
 +++ b/include/m_Do/m_Do_ext.h
-@@ -431,6 +431,15 @@ public:
+@@ -431,6 +431,19 @@ public:
      void updateDL();
      void entryDL();
      void modelCalc();
@@ -25,11 +26,29 @@ calculates everything as before, then the first joints alone, and at the draw al
 +        }
 +    }
 +    void twvFinishCalc();
++    void changeAnm(J3DAnmTransform* anm) {
++        finishCalc();
++        mDoExt_morf_c::changeAnm(anm);
++    }
 +#endif
      void getTransform(u16, J3DTransformInfo*);
      void stopZelAnime();
  
-@@ -458,6 +467,9 @@ private:
+@@ -441,7 +454,12 @@ public:
+     void offMorfNone() { mMorfNone = false; }
+     void onMorfNone() { mMorfNone = true; }
+     inline void setTranslateScale(cXyz& i_scale) { mTranslateScale = i_scale; }
+-    J3DTransformInfo* getOldTransInfo() { return mpTransformInfo; }
++    J3DTransformInfo* getOldTransInfo() {
++#if TARGET_VITA
++        finishCalc();
++#endif
++        return mpTransformInfo;
++    }
+ #if TARGET_VITA
+     Quaternion* getOldQuaternion(); // m_Do_ext.cpp: makes first the ones calc() left (patches/dusklight/0095)
+ #else
+@@ -458,6 +476,9 @@ private:
      /* 0x50 */ void* mpBas;
      /* 0x54 */ bool mTranslate;
      /* 0x55 */ bool mMorfNone;
@@ -204,7 +223,7 @@ calculates everything as before, then the first joints alone, and at the draw al
      if (mpModel != NULL) {
          if (mpAnm != NULL) {
              mpAnm->setFrame(mFrameCtrl.getFrame());
-@@ -1934,12 +1944,177 @@ void mDoExt_McaMorfSO::updateDL() {
+@@ -1934,12 +1944,217 @@ void mDoExt_McaMorfSO::updateDL() {
  }
  
  void mDoExt_McaMorfSO::entryDL() {
@@ -224,8 +243,9 @@ calculates everything as before, then the first joints alone, and at the draw al
 +// (entryDL) or the next animation, whose fade starts from the last pose. Nothing they are made from changes until
 +// then but the frame, which is kept in the last joint's place in mpTransformInfo. While a fade runs, which steps at
 +// every calc, nothing is left. again: the calc that follows another one with nothing changed in between.
-+// Verify calculates everything as before, then the first joints alone, and at the draw all of them again from the
-+// kept frame, and compares.
++// Nothing is left either while pictures are made between two ticks (frame interpolation), as every calc records every
++// joint for them. Verify calculates everything as before, then the first joints alone, and at the draw all of them
++// again from the kept frame, and compares; where they differ the game goes on with the original's.
 +extern s16 twv_calc_last_joint; // J3DJoint.cpp
 +extern "C" int twv_vita_fast_actor_mode(int which);
 +#if defined(__arm__)
@@ -239,21 +259,45 @@ calculates everything as before, then the first joints alone, and at the draw al
 +struct TwvPose {
 +    Mtx matrix[TwvMostJoints];
 +    J3DTransformInfo info[TwvMostJoints];
++    Quaternion quat[TwvMostJoints];
 +    u8 scaleFlag[TwvMostJoints];
 +};
 +struct TwvLeftFrame {
 +    const void* morf;
 +    f32 frame;
-+} s_twvLeftFrames[256];
-+TwvLeftFrame& twvLeftFrame(const void* morf) {
-+    return s_twvLeftFrames[(reinterpret_cast<uintptr_t>(morf) >> 4) % 251];
++    u32 when;
++} s_twvLeftFrames[512];
++// The place of this one; else a free place (morf NULL); else that of the calc longest ago, most often of somebody
++// who is gone (somebody who is not goes without this comparison).
++TwvLeftFrame* twvLeftFrame(const void* morf) {
++    TwvLeftFrame* const first = &s_twvLeftFrames[(reinterpret_cast<uintptr_t>(morf) >> 4) % 505];
++    TwvLeftFrame* other = first;
++    for (int i = 0; i < 8; i++) {
++        if (first[i].morf == morf) {
++            return &first[i];
++        }
++        if (other->morf != NULL && (first[i].morf == NULL || first[i].when < other->when)) {
++            other = &first[i];
++        }
++    }
++    return other;
 +}
 +
-+void twvTakePose(J3DModel* model, const J3DTransformInfo* info, int joints, TwvPose* out) {
++void twvTakePose(J3DModel* model, const J3DTransformInfo* info, const Quaternion* quat, int joints, TwvPose* out) {
 +    for (int i = 0; i < joints; i++) {
 +        MTXCopy(model->getAnmMtx(i), out->matrix[i]);
 +        out->info[i] = info[i];
++        out->quat[i] = quat[i];
 +        out->scaleFlag[i] = model->getMtxBuffer()->getScaleFlag(i);
++    }
++}
++
++void twvPutPose(J3DModel* model, J3DTransformInfo* info, Quaternion* quat, int joints, const TwvPose& from) {
++    for (int i = 0; i < joints; i++) {
++        model->setAnmMtx(i, const_cast<Mtx&>(from.matrix[i]));
++        info[i] = from.info[i];
++        quat[i] = from.quat[i];
++        model->getMtxBuffer()->setScaleFlag(i, from.scaleFlag[i]);
 +    }
 +}
 +
@@ -300,7 +344,8 @@ calculates everything as before, then the first joints alone, and at the draw al
 +        return;
 +    }
 +    if (mode == 0 || mpModel == NULL || mpAnm == NULL || mpTransformInfo == NULL || mpQuat == NULL ||
-+        mCurMorf < 1.0f || mpCallback1 != NULL || mpCallback2 != NULL || !twvMayLeave(mpModel, head))
++        mCurMorf < 1.0f || mpCallback1 != NULL || mpCallback2 != NULL || dusk::interp::is_enabled() ||
++        !twvMayLeave(mpModel, head))
 +    {
 +        modelCalc();
 +        return;
@@ -312,18 +357,22 @@ calculates everything as before, then the first joints alone, and at the draw al
 +    if (mode == 2) {
 +        const bool same = again && mTwvLeft != 0;
 +        if (same) {
-+            twvTakePose(mpModel, mpTransformInfo, joints, &s_pose);
++            twvTakePose(mpModel, mpTransformInfo, mpQuat, joints, &s_pose);
 +        }
 +        mTwvLeft = 0;
 +        modelCalc();
 +        bool differs = same && twvPoseDiffers(mpModel, mpTransformInfo, joints, s_pose);
-+        twvTakePose(mpModel, mpTransformInfo, joints, &s_pose);
++        twvTakePose(mpModel, mpTransformInfo, mpQuat, joints, &s_pose);
 +        twv_calc_last_joint = s16(head);
 +        mpModel->calc();
 +        twv_calc_last_joint = -1;
-+        differs = differs || twvPoseDiffers(mpModel, mpTransformInfo, joints, s_pose);
++        if (twvPoseDiffers(mpModel, mpTransformInfo, joints, s_pose)) {
++            differs = true;
++            twvPutPose(mpModel, mpTransformInfo, mpQuat, joints, s_pose);
++        }
 +        twv_vita_fast_actor_count(TwvFastCrowd, 0, differs);
-+        twvLeftFrame(this) = {this, frame};
++        static u32 s_calcs = 0;
++        *twvLeftFrame(this) = {this, frame, ++s_calcs};
 +        mTwvLeft = 2;
 +        return;
 +    }
@@ -345,11 +394,13 @@ calculates everything as before, then the first joints alone, and at the draw al
 +    f32 frame = mpTransformInfo[joints - 1].mTranslate.x;
 +    static TwvPose s_pose;
 +    if (verify) {
-+        if (twvLeftFrame(this).morf != this) { // another one took its place
++        TwvLeftFrame* const left = twvLeftFrame(this);
++        if (left->morf != this) { // another one took its place
 +            return;
 +        }
-+        frame = twvLeftFrame(this).frame;
-+        twvTakePose(mpModel, mpTransformInfo, joints, &s_pose);
++        left->morf = NULL;
++        frame = left->frame;
++        twvTakePose(mpModel, mpTransformInfo, mpQuat, joints, &s_pose);
 +    }
 +    // The animation and the joints are shared by everybody who has this body, and the callbacks use the matrix stack:
 +    // those go back to what the last calc left there.
@@ -367,8 +418,16 @@ calculates everything as before, then the first joints alone, and at the draw al
 +    mpAnm->setFrame(sharedFrame);
 +    mCurMorf = morf;
 +    MTXCopy(stack, mDoMtx_stack_c::now);
-+    twv_vita_fast_actor_count(TwvFastCrowd, verify ? 0 : 2,
-+                              verify ? twvPoseDiffers(mpModel, mpTransformInfo, joints, s_pose) : -1);
++    if (!verify) {
++        twv_vita_fast_actor_count(TwvFastCrowd, 2, -1);
++        return;
++    }
++    const bool differs = twvPoseDiffers(mpModel, mpTransformInfo, joints, s_pose);
++    if (differs) {
++        twvPutPose(mpModel, mpTransformInfo, mpQuat, joints, s_pose);
++        mpModel->calcWeightEnvelopeMtx();
++    }
++    twv_vita_fast_actor_count(TwvFastCrowd, 0, differs);
 +}
 +#endif
 +

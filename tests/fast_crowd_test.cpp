@@ -3,7 +3,8 @@
 // shared skeletons walk, stand, change animation with a fade or without, wait without a calc, are drawn now and then,
 // and are calculated once or twice in a tick, as the passers and the townspeople are. Every matrix the game reads
 // has to be the same: the first joints at every tick, all of them, their scale flags and the weighted matrices at a
-// draw. Some models cannot leave anything for later. Then two defects verify is there for.
+// draw. Some models cannot leave anything for later, and with pictures made between two ticks nobody does. Then the
+// defects verify is there for: it counts them, and the game goes on with the original's joints.
 #include "JSystem/JSystem.h"
 #include "JSystem/J3DGraphAnimator/J3DAnimation.h"
 #include "JSystem/J3DGraphAnimator/J3DJointTree.h"
@@ -57,8 +58,10 @@ int cLib_chaseF(f32* value, f32 target, f32 step) {
     return *value == target;
 }
 bool dusk::game_clock::is_sim_frame() {return false;} // entryDL: calcMaterial(), which reads here, and no more
-bool dusk::interp::is_enabled() {return false;}
-void dusk::interp::record_final_mtx(Mtx) {}
+static bool blending = false; // pictures between two ticks: every calc records its joints
+bool dusk::interp::is_enabled() {return blending;}
+void record(Mtx matrix);
+void dusk::interp::record_final_mtx(Mtx matrix) {record(matrix);}
 void dusk::interp::vertex::capture(J3DVertexBuffer*, const J3DDeformData*) {}
 
 extern "C" {
@@ -89,6 +92,9 @@ struct Hash {
         for (std::size_t i = 0; i < bytes; ++i) value = (value ^ static_cast<const unsigned char*>(data)[i]) * 1099511628211ull;
     }
 } seen;
+}
+void record(Mtx matrix) {if (blending) seen.add(matrix, sizeof(Mtx));}
+namespace {
 
 // Numbers that are the same for the same questions, whatever was asked before.
 std::uint32_t mixed(std::uint32_t a, std::uint32_t b, std::uint32_t c) {
@@ -108,11 +114,16 @@ void transform(std::uint32_t animation, float frame, std::uint32_t joint, J3DTra
     out->mTranslate.y = float(number(13) % 20001) / 100.0f - 100.0f;
     out->mTranslate.z = float(number(14) % 20001) / 100.0f - 100.0f;
 }
+int defectAfter = -1; // the joints still read right; from then on they are not
 struct Animation : J3DAnmTransform { // shared by everybody who plays it, as in the game
     std::uint32_t number;
     explicit Animation(std::uint32_t n) : J3DAnmTransform(s16(5 + n % 40), nullptr, nullptr, nullptr), number(n) {}
     s32 getKind() const override {return 0;}
-    void getTransform(u16 joint, J3DTransformInfo* out) const override {transform(number, mFrame, joint, out);}
+    void getTransform(u16 joint, J3DTransformInfo* out) const override {
+        transform(number, mFrame, joint, out);
+        if (defectAfter == 0) out->mTranslate.y += 1.0f;
+        if (defectAfter > 0) --defectAfter;
+    }
 };
 
 template <class T> T* blank() {return static_cast<T*>(std::calloc(1, sizeof(T)));}
@@ -277,6 +288,7 @@ void shared(const std::vector<std::unique_ptr<Person>>& street) {
     for (const Animation* a : animations) seen.add(&a->mFrame, 4);
     seen.add(mDoMtx_stack_c::now, sizeof(Mtx));
 }
+std::vector<std::unique_ptr<Person>>& dead = *new std::vector<std::unique_ptr<Person>>; // their heap stays, as in the game
 std::uint64_t play(unsigned seed, int which, int days) {
     mode = which, kept = finished = verified = wrong = 0;
     rng.seed(seed);
@@ -288,6 +300,7 @@ std::uint64_t play(unsigned seed, int which, int days) {
     for (int day = 0; day < days; ++day) {
         if (street.size() < 40 && below(3) == 0) street.emplace_back(new Person), birth(*street.back());
         if (below(60) == 0) { // another place
+            for (auto& each : street) dead.push_back(std::move(each));
             street.clear();
             for (Skeleton& s : skeletons) s.joint[0]->setMtxCalc(nullptr);
         }
@@ -302,8 +315,32 @@ std::uint64_t play(unsigned seed, int which, int days) {
             }
         }
     }
+    for (auto& each : street) dead.push_back(std::move(each));
     return seen.value;
 }
+std::unique_ptr<Person> somebody() {
+    auto p = std::make_unique<Person>();
+    do {
+        if (p->skeleton) dead.push_back(std::move(p)), p = std::make_unique<Person>();
+        birth(*p);
+    } while (!p->skeleton->chain || p->skeleton->joints < 5 || p->model.mCalcCallBack);
+    p->own()->play(0, 0);
+    return p;
+}
+struct Pose { // all that the game reads of somebody
+    std::vector<unsigned char> bytes;
+    explicit Pose(Person& p) {
+        const auto add = [&](const void* data, std::size_t n) {
+            bytes.insert(bytes.end(), static_cast<const unsigned char*>(data), static_cast<const unsigned char*>(data) + n);
+        };
+        for (int i = 0; i < p.skeleton->joints; ++i) {
+            add(p.matrix[i], sizeof(Mtx)), add(&p.scale[i], 1), add(&p.info[i].mScale, 12), add(&p.info[i].mRotation, 6);
+            add(&p.info[i].mTranslate, 12), add(&p.quat[i], 16);
+        }
+        add(p.model.getWeightAnmMtx(0), Envelopes * sizeof(Mtx));
+    }
+    bool operator==(const Pose& other) const {return bytes == other.bytes;}
+};
 }
 
 int main() {
@@ -313,7 +350,7 @@ int main() {
     for (int i = 0; i < 25; ++i) animations.push_back(new Animation(std::uint32_t(i)));
     unsigned long allKept = 0, allFinished = 0, allVerified = 0;
     static const int others[][3] = {{0, 0, 0}, {1, 1, 0}, {0, 0, 1}, {1, 1, 1}, {1, 2, 2}, {0, 2, 1}}; // the other switches
-    for (const auto& other : others) for (unsigned seed = 1; seed <= 2; ++seed) {
+    for (const auto& other : others) for (unsigned seed = 1; seed <= 3; ++seed) {
         twv_fast_mtx_mode = other[0], twv_fast_joints_mode = other[1], weightsMode = other[2];
         const std::uint64_t off = play(seed, 0, 220);
         assert(!kept && !finished && !verified);
@@ -326,19 +363,73 @@ int main() {
         assert(!wrong);
         allVerified += verified;
     }
-    // Verify finds a base matrix, and an animation, that somebody changed between the calc and the draw.
-    for (const int defect : {0, 1, 2}) {
-        play(3, 2, 0);
-        auto p = std::make_unique<Person>();
-        do p = std::make_unique<Person>(), birth(*p); while (!p->skeleton->chain || p->model.mCalcCallBack);
-        p->own()->play(0, 0);
-        p->own()->modelCalcHead(3);
-        if (defect == 1) p->model.getBaseTRMtx()[0][3] += 1.0f;
-        if (defect == 2) p->own()->changeAnm(animations[(static_cast<Animation*>(p->own()->getAnm())->number + 1) % 25]);
-        assert(verified == 1 && wrong == 0);
-        p->own()->entryDL();
-        assert(verified == 2 && wrong == unsigned(defect != 0));
+    twv_fast_mtx_mode = twv_fast_joints_mode = weightsMode = 0;
+    // With pictures between two ticks every calc records every joint: the same ones, so nothing is left for later.
+    blending = true;
+    for (unsigned seed = 1; seed <= 2; ++seed) {
+        const std::uint64_t off = play(seed, 0, 120);
+        for (const int which : {1, 2}) {
+            assert(play(seed, which, 120) == off);
+            assert(!kept && !finished && !verified);
+        }
     }
+    blending = false;
+    // Verify finds a base matrix that somebody changed between the calc and the draw, and a joint that comes out
+    // otherwise in the calc of the first joints, in the second calc of a tick, or at the draw.
+    enum {None, Base, Head, Again, Draw};
+    for (const int defect : {None, Base, Head, Again, Draw}) for (const int joints : {0, 1}) {
+        play(3, 2, 0);
+        twv_fast_joints_mode = joints;
+        const auto p = somebody();
+        const int all = p->skeleton->joints;
+        if (defect == Head) defectAfter = all;
+        p->own()->modelCalcHead(3);
+        defectAfter = -1;
+        assert(verified == 1 && wrong == unsigned(defect == Head));
+        if (defect == Again) defectAfter = 0;
+        p->own()->modelCalcHead(3, true);
+        defectAfter = -1;
+        assert(verified == 2 && wrong == unsigned(defect == Head || defect == Again));
+        const Pose original(*p);
+        if (defect == Base) p->model.getBaseTRMtx()[0][3] += 1.0f;
+        if (defect == Draw) defectAfter = 0;
+        p->own()->entryDL();
+        defectAfter = -1;
+        assert(verified == 3);
+        // The second calc's defect is in what the game reads, so the draw's comparison finds it as well.
+        assert(wrong == unsigned(defect != None) + unsigned(defect == Again));
+        assert(joints || Pose(*p) == original);
+        dead.push_back(std::move(const_cast<std::unique_ptr<Person>&>(p)));
+    }
+    twv_fast_joints_mode = 0;
+    // The first joints' defect: what the game reads after it is the original's.
+    {
+        play(4, 0, 0);
+        const auto p = somebody();
+        p->own()->modelCalcHead(3);
+        const Pose original(*p);
+        mode = 2, defectAfter = p->skeleton->joints;
+        p->own()->modelCalcHead(3);
+        defectAfter = -1;
+        assert(verified == 1 && wrong == 1 && Pose(*p) == original);
+        mode = 1; // another animation than the one of the calc, and the pose by itself: both make first what was left
+        p->own()->modelCalcHead(3);
+        assert(kept == 1 && finished == 0 && !(Pose(*p) == original));
+        J3DAnmTransform* const now = p->own()->getAnm();
+        p->own()->changeAnm(animations[(static_cast<Animation*>(now)->number + 1) % 25]);
+        assert(finished == 1 && Pose(*p) == original);
+        p->own()->changeAnm(now);
+        p->own()->modelCalcHead(3);
+        assert(p->own()->getOldTransInfo() == p->info && finished == 2 && Pose(*p) == original);
+        dead.push_back(std::move(const_cast<std::unique_ptr<Person>&>(p)));
+    }
+    // A hundred people at once: each of them is compared at its calc and at its draw.
+    play(5, 2, 0);
+    std::vector<std::unique_ptr<Person>> crowd;
+    for (int i = 0; i < 100; ++i) crowd.push_back(somebody());
+    for (auto& each : crowd) each->own()->modelCalcHead(3);
+    for (auto& each : crowd) each->own()->entryDL();
+    assert(verified == 200 && wrong == 0);
     std::printf("fast_crowd_test ok: %lu calcs stopped at the head, %lu finished for a draw or a fade, the same matrices; "
                 "%lu verified, 0 wrong\n", allKept, allFinished, allVerified);
     std::fflush(stdout);
