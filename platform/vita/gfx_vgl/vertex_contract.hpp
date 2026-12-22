@@ -8,6 +8,7 @@
 namespace twv::vgl {
 constexpr unsigned VertexUniformVectors = 4+30+30+8*5+4+4+8;
 static_assert(VertexUniformVectors==120 && VertexUniformVectors<=128);
+// attr_scale (--vita-gxm-shared-scales, GXM only) comes on top and is not counted here.
 constexpr unsigned vertex_uniform_vectors(bool lighting,unsigned texgenRows,unsigned lights=8) {
     return (lighting ? (lights ? 4+30+30+5*lights+4+4+8 : 4+30+4+4) : 4+30+4)+texgenRows;
 }

@@ -29,7 +29,8 @@ struct TwvVitaDrawState {
     uint32_t pn_vectors;
     uint32_t light_count;
     TwvVitaVertexLayout vertex_layout;
-    // Vertex stage uses at most120vec4 uniforms (below the pinned128 limit).
+    // The vertex stage's uniforms: at most 120 vectors, and 128 (vitaGL's limit) with texgen_rows.
+    // GXM alone may add the three of attr_scale (--vita-gxm-shared-scales).
     float pn_pos[30*4], pn_nrm[30*4];
     float light_pos[8*4], light_dir[8*4], light_color[8*4];
     float light_cos[8*4], light_dist[8*4];

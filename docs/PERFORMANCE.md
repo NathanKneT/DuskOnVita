@@ -3,7 +3,9 @@
 The PS Vita gives an application three of its four Cortex-A9 cores, at up to 444 MHz without plugins.
 The original game simulates 30 ticks per second, so a frame has 33 ms. Every change here is judged by
 console measurements. The Vita3K emulator is useful to check that a change keeps the picture and the
-game state, never to state a frame rate.
+game state, never to state a frame rate. Its builds from before 27 Nov 2026 draw the minimap red while
+the HUD fades in or out: they get a repeated shader instruction wrong (fixed in Vita3K's pull request
+4207), the shader itself is right.
 
 ## Results so far (PS Vita 1000, console)
 
