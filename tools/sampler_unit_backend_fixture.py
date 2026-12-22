@@ -541,6 +541,22 @@ SHADER_WAIT_BLOCK = (
     '  }\n'
     ' }\n')
 
+# --vita-gxm-texgen=all: which matrices the numbers in the vertices are of, seen at the first draw; and a pipeline
+# whose numbers are of another kind goes back to the CPU's coordinates.
+TEXGEN_ALL = [
+    (' if(!p.packedConfigured) configure_packed_formats(p);\n',
+     ' if(!p.packedConfigured) {configure_texgen_index(p,data);configure_packed_formats(p);}\n'),
+    (' if(!vertices)return;\n',
+     ' if(!vertices) {\n'
+     "  // --vita-gxm-texgen=all: matrix numbers of a kind the GPU's path has not. The CPU computes them, from this draw on.\n"
+     '  if(p.texgenRefused && p.gpuTexgen) {\n'
+     '   twv::vita::telemetryEvent("gfx_texgen_index_refused",data.pipeline);\n'
+     '   refuse_gpu_texgen(p);push_draw_command<gx::DrawData>(data);\n'
+     '  }\n'
+     '  return;\n'
+     ' }\n'),
+]
+
 def shader_wait(expected):
     opening, new_opening, closing, new_closing = SHADER_WAIT_BLOCK
     if expected.count(opening) != 1 or expected.count(closing) != 1:
@@ -614,6 +630,10 @@ def audited(original):
     for old, new in SHADER_WAIT:
         if expected.count(old) != 1:
             raise SystemExit('Audited shader-wait edit no longer matches the baseline: ' + old[:60])
+        expected = expected.replace(old, new, 1)
+    for old, new in TEXGEN_ALL:
+        if expected.count(old) != 1:
+            raise SystemExit('Audited texgen edit no longer matches the baseline: ' + old[:60])
         expected = expected.replace(old, new, 1)
     return shader_wait(expected)
 

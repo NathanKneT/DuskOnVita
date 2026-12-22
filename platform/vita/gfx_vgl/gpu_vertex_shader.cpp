@@ -1,5 +1,6 @@
 // Original GX transforms, lighting and supported ordinary texgens on the GPU.
-// Palette/emboss/resource-limit texgens retain the explicitly counted CPU path.
+// Palette/emboss/resource-limit texgens retain the explicitly counted CPU path; with
+// --vita-gxm-texgen=all (GXM) only emboss and a few rare forms do (configure_gpu_texgen).
 #include "internal.hpp"
 #include <fmt/format.h>
 #include <cmath>
@@ -102,10 +103,19 @@ std::string texgen(const Pipeline& p,unsigned tc) {
         return fmt::format("float3(dot(texgen_rows[{}],{}),dot(texgen_rows[{}],{}),dot(texgen_rows[{}],{}))",
                            row,v,row+1,v,row+2,v);
     };
+    // The matrix whose number is in the vertex: the position matrix, from row m (below), or the texture matrix of the same number.
+    const auto own=[&] {
+        const bool position=(p.texgenIndexedPos>>tc)&1;
+        const auto row=[&](int k) {
+            return fmt::format("dot({}[m+{}],src)",position?"pn_pos":"texgen_rows",(position?0:p.texgenPalette)+k);
+        };
+        return fmt::format("float3({},{},{})",row(0),row(1),row(2));
+    };
     std::string s=fmt::format("{{float4 src={}; float3 t;\n",source);
     if(g.type==GX_TG_SRTG)s+="t=float3(src.xy,1.0);\n";
     else {
-        s+=p.texgenRows[tc]>=0 ? "t="+transform(p.texgenRows[tc],"src")+";\n" : "t=src.xyz;\n";
+        s+=(p.texgenIndexed>>tc)&1 ? "t="+own()+";\n" :
+           p.texgenRows[tc]>=0 ? "t="+transform(p.texgenRows[tc],"src")+";\n" : "t=src.xyz;\n";
         if(g.type==GX_TG_MTX2x4)s+="t.z=1.0;\n";
     }
     if(g.normalize)s+="t=norm3(t);\n";

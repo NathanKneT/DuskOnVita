@@ -13,9 +13,12 @@ static_assert(VertexUniformVectors==120 && VertexUniformVectors<=128);
 constexpr unsigned vertex_uniform_vectors(bool lighting,unsigned texgenRows,unsigned lights=8) {
     return (lighting ? (lights ? 4+30+30+5*lights+4+4+8 : 4+30+4+4) : 4+30+4)+texgenRows;
 }
+// vitaGL takes no more than 128. GXM has no such limit: the GPU reads the uniforms from memory (--vita-gxm-texgen=all).
 constexpr bool texgen_uniforms_fit(bool lighting,unsigned rows) {
     return vertex_uniform_vectors(lighting,rows)<=128;
 }
+// texgen_rows (gpu_api.h): the texture matrices of the ten position matrices, and all there is room for.
+constexpr unsigned TexgenPaletteRows=30,TexgenRowLimit=sizeof(TwvVitaDrawState::texgen_rows)/(4*sizeof(float));
 
 // GL attribute locations are shared by the Cg generator and SDK bridge.
 constexpr uint32_t AttributeComponents[TwvVertexAttributeCount]={3,4,4,3,3,3,3,3,3,3,3,3,1};

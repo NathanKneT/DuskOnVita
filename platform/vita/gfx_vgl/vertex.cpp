@@ -1012,19 +1012,23 @@ TwvVitaVertexLayout gpu_vertex_layout(const Pipeline& pipeline) noexcept {
 
 void configure_gpu_texgen(Pipeline& p) noexcept {
   p.gpuTexgen=false; p.texgenVectors=0;
+  p.texgenIndexed=p.texgenIndexedPos=0; p.texgenPalette=-1;
   for(unsigned tc=0;tc<8;++tc)p.texgenRows[tc]=p.postRows[tc]=-1;
 #if TWV_VITA_GPU_TEXGEN
   if(!p.gpuVertex)return;
-  unsigned rows=0;
+  const bool all=(twv_gpu_features()&TwvGpuFeatureTexgenAll)!=0;
+  unsigned rows=0;uint8_t indexed=0;
   for(unsigned tc=0;tc<8;++tc) if(p.info.sampledTexCoords.test(tc)) {
     const auto& g=p.config.shaderConfig.tcgs[tc];
     const bool uv=g.src>=GX_TG_TEX0 && g.src<=GX_TG_TEX7;
     if(!uv && g.src!=GX_TG_POS && g.src!=GX_TG_NRM && g.src!=GX_TG_COLOR0 && g.src!=GX_TG_COLOR1)return;
     if(g.type==GX_TG_MTX2x4 || g.type==GX_TG_MTX3x4) {
-      // Per-vertex texture-matrix palettes need a larger uniform contract.
-      // Keep the complete old CPU STQ calculation for those materials.
-      if(p.config.shaderConfig.attrs[GX_VA_TEX0MTXIDX+tc].attrType==GX_DIRECT)return;
-      if(g.mtx!=GX_IDENTITY) {
+      // Per-vertex texture-matrix palettes need a larger uniform contract: only with --vita-gxm-texgen=all.
+      // Keep the complete old CPU STQ calculation for those materials otherwise.
+      if(p.config.shaderConfig.attrs[GX_VA_TEX0MTXIDX+tc].attrType==GX_DIRECT) {
+        if(!all || p.texgenRefused || p.config.shaderConfig.attrs[GX_VA_PNMTXIDX].attrType!=GX_DIRECT)return;
+        indexed|=uint8_t(1u<<tc);
+      } else if(g.mtx!=GX_IDENTITY) {
         if(unsigned(g.mtx)/3u>=aurora::gx::MaxPnMtx+aurora::gx::MaxTexMtx)return;
         p.texgenRows[tc]=int(rows); rows+=3;
       }
@@ -1034,9 +1038,32 @@ void configure_gpu_texgen(Pipeline& p) noexcept {
       p.postRows[tc]=int(rows); rows+=3;
     }
   }
-  if(!texgen_uniforms_fit(p.info.lightingEnabled,rows))return;
+  if(!texgen_uniforms_fit(p.info.lightingEnabled,rows) && !all)return;
+  if(indexed) {
+    if(rows+TexgenPaletteRows>TexgenRowLimit)return;
+    p.texgenIndexed=indexed; p.texgenPalette=int(rows); rows+=TexgenPaletteRows;
+  }
   p.texgenVectors=rows; p.gpuTexgen=true;
 #endif
+}
+
+void configure_texgen_index(Pipeline& p,const aurora::gx::DrawData& d) noexcept {
+  if(!p.texgenIndexed || !d.vtxCount)return;
+  const auto& cfg=p.config.shaderConfig;
+  const auto* v=reinterpret_cast<const uint8_t*>(uintptr_t(d.immediateData.vtxStart));
+  for(unsigned tc=0;tc<8;++tc)
+    if((p.texgenIndexed&(1u<<tc)) && v[cfg.attrs[GX_VA_TEX0MTXIDX+tc].offset]==v[cfg.attrs[GX_VA_PNMTXIDX].offset])
+      p.texgenIndexedPos|=uint8_t(1u<<tc);
+  if(p.texgenIndexedPos==p.texgenIndexed){p.texgenPalette=-1;p.texgenVectors-=TexgenPaletteRows;} // no texture matrix
+}
+// As if its coordinates had never been the GPU's: another layout, nothing packed, another program.
+void refuse_gpu_texgen(Pipeline& p) noexcept {
+  p.texgenRefused=true;
+  configure_gpu_texgen(p);
+  p.vertexLayout=gpu_vertex_layout(p);
+  configure_gpu_cache_dependencies(p);
+  p.packed={};
+  for(unsigned i=0;i<std::size(p.programs);++i){p.programs[i]=0;p.programFailures[i]=0;p.programRetryFrame[i]=0;}
 }
 
 void configure_gpu_cache_dependencies(Pipeline& p) noexcept {
@@ -1180,6 +1207,19 @@ void resident_index_end_frame() noexcept {
   }
 }
 
+// Whether the matrix numbers of texgenIndexed's coordinates follow the position matrix's in the packet's first
+// `vertices` vertices. J3D's converter and J3DShape::addTexMtxIndexInDL write nothing else (every model of the disc).
+static bool texgen_index_follows(const Pipeline& p,const aurora::gx::DrawData& d,uint32_t vertices) noexcept {
+  const auto& cfg=p.config.shaderConfig;
+  const auto* first=reinterpret_cast<const uint8_t*>(uintptr_t(d.immediateData.vtxStart));
+  const unsigned pn=cfg.attrs[GX_VA_PNMTXIDX].offset;
+  for(unsigned tc=0;tc<8;++tc)if(p.texgenIndexed&(1u<<tc)) {
+    const unsigned at=cfg.attrs[GX_VA_TEX0MTXIDX+tc].offset,further=(p.texgenIndexedPos&(1u<<tc))?0u:TexgenPaletteRows;
+    const auto* v=first;
+    for(uint32_t i=0;i<vertices;++i,v+=cfg.vtxStride)if(v[at]!=v[pn]+further)return false;
+  }
+  return true;
+}
 void* build_gpu_vertices(const Pipeline& pipeline,const aurora::gx::DrawData& data,unsigned& pnSlots,bool& culled) noexcept {
   lazyVertexPlanControl.begin();
   smallPacketControl.begin();uncachedStagingControl.begin();
@@ -1202,6 +1242,10 @@ void* build_gpu_vertices(const Pipeline& pipeline,const aurora::gx::DrawData& da
   vertexCullControl.begin();culled=false;
   sparseSpansControl.begin();
   pnSlots=1;
+  // The packet's first vertex says which matrices its numbers are of; all of them are looked at when it is decoded.
+  if(pipeline.texgenIndexed && !texgen_index_follows(pipeline,data,std::min<uint32_t>(data.vtxCount,1))) {
+    pipeline.texgenRefused=true;return nullptr;
+  }
   const auto& layout=pipeline.vertexLayout;
   const size_t outputBytes=size_t(data.vtxCount)*layout.stride;
   VertexWorkSample sample(vertexWorkProbe,data.vtxCount,uint32_t(outputBytes),twv_vgl_time_us);
@@ -1328,6 +1372,7 @@ void* build_gpu_vertices(const Pipeline& pipeline,const aurora::gx::DrawData& da
                !indexed?2u:inList?1u:0u,data.vtxCount);
   }
 #endif
+  if(pipeline.texgenIndexed && !texgen_index_follows(pipeline,data,data.vtxCount)){pipeline.texgenRefused=true;return nullptr;}
   out=static_cast<unsigned char*>(twv_vgl_alloc(outputBytes));
   sample.mark(VertexWorkPhase::Allocate);
   if(!out){count("vertex_allocation_failure");return nullptr;}
@@ -1798,6 +1843,11 @@ void gpu_vertex_uniforms(TwvVitaDrawState& out,const Pipeline& p,unsigned pnSlot
         pack_matrix_rows(out.texgen_rows+p.texgenRows[tc]*4,matrix);
       }
       if(p.postRows[tc]>=0)pack_matrix_rows(out.texgen_rows+p.postRows[tc]*4,g_gxState.ptTexMtxs[(g.postMtx-GX_PTTEXMTX0)/3]);
+    }
+    if(p.texgenPalette>=0) { // the texture matrices that go with the packet's position matrices
+      static_assert(aurora::gx::MaxTexMtx*3==TexgenPaletteRows);
+      for(unsigned i=0;i<pnSlots;++i)pack_matrix_rows(out.texgen_rows+(unsigned(p.texgenPalette)+i*3)*4,g_gxState.texMtxs[i]);
+      out.texgen_vectors=unsigned(p.texgenPalette)+pnSlots*3;
     }
   }
 }

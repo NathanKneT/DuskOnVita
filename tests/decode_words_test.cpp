@@ -3,6 +3,8 @@
 // format, index kind and byte order, off, on and at verify. The bytes that reach the GPU's memory are
 // those of the old loops, which the independent reference decoder also gives. A packet's and an
 // array's last byte end a page with none after it, so that a read past one stops the test.
+// Also --vita-gxm-texgen=all: a packet whose texture matrix numbers do not follow the position matrix's
+// is never drawn that way, decoded for the first time or changed since it was kept.
 #define TWV_VITA_GEOMETRY_CACHE 1
 #define TWV_VITA_VERTEX_CULL 0
 #define TWV_VITA_SPARSE_SPANS 0
@@ -71,6 +73,8 @@ struct Pipeline {
     TwvVitaVertexLayout vertexLayout{};
     bool gpuVertex = true, gpuTexgen = true, usesCurrentPn = true, packedConfigured = false;
     uint32_t sourceArrayMask = 0;
+    uint8_t texgenIndexed = 0, texgenIndexedPos = 0;
+    mutable bool texgenRefused = false;
     PackedFormats packed{};
 };
 using aurora::gx::AttrConfig;
@@ -164,7 +168,7 @@ int main() {
     std::vector<Guarded> arrayMemory;
     for (unsigned i = 0; i < 12; ++i) arrayMemory.emplace_back(300 * 16);
     const Guarded packetMemory(1000 * 255);
-    uint64_t packets = 0, vertices = 0, replays = 0, invalid = 0, packedPackets = 0, oracleVertices = 0;
+    uint64_t packets = 0, vertices = 0, replays = 0, invalid = 0, packedPackets = 0, oracleVertices = 0, refused = 0, followed = 0;
     for (unsigned trial = 0; trial < 1500; ++trial) {
         Pipeline p;
         auto& cfg = p.config.shaderConfig;
@@ -231,6 +235,17 @@ int main() {
         const auto& pn = cfg.attrs[GX_VA_PNMTXIDX];
         const bool bad = trial % 16 == 7;
         if (bad && pn.attrType == GX_DIRECT) packet[size_t(rnd() % draw.vtxCount) * stride + pn.offset] = uint8_t(30 + rnd() % 226);
+        // Matrix numbers that follow the position matrix's: a texture matrix, or the position matrix itself.
+        if (!bad && pn.attrType == GX_DIRECT)
+            for (unsigned tc = 0; tc < 8; ++tc) {
+                const auto& a = cfg.attrs[GX_VA_TEX0MTXIDX + tc];
+                if (a.attrType != GX_DIRECT || rnd() % 3 == 0) continue;
+                p.texgenIndexed |= uint8_t(1u << tc);
+                const bool own = rnd() % 3 == 0;
+                if (own) p.texgenIndexedPos |= uint8_t(1u << tc);
+                for (unsigned v = 0; v < draw.vtxCount; ++v)
+                    packet[size_t(v) * stride + a.offset] = uint8_t(packet[size_t(v) * stride + pn.offset] + (own ? 0 : 30));
+            }
         draw.immediateData.currentPnMtx = bad ? 10 : rnd() % 10;
         draw.immediateData.vtxStart = address(packet);
         draw.pipeline = trial;
@@ -271,6 +286,23 @@ int main() {
                     vertices += draw.vtxCount;
                 }
                 assert(bad || (words ? decodeWordPackets != wordPackets : decodeWordPackets == wordPackets));
+                if (!p.texgenIndexed) continue;
+                assert(!p.texgenRefused);
+                ++followed;
+                // One number is changed, the packet being kept or not: refused each time, and drawn again once it is back.
+                unsigned tc = rnd() % 8;
+                while (!(p.texgenIndexed & (1u << tc))) tc = (tc + 1) % 8;
+                uint8_t& number = packet[size_t(rnd() % draw.vtxCount) * stride + cfg.attrs[GX_VA_TEX0MTXIDX + tc].offset];
+                const uint8_t was = number;
+                number = uint8_t(was + 1 + rnd() % 255);
+                unsigned slots = 77;
+                bool culled = true;
+                assert(!build_gpu_vertices(p, draw, slots, culled) && p.texgenRefused && !culled);
+                ++refused;
+                number = was;
+                p.texgenRefused = false;
+                const auto* out = static_cast<const uint8_t*>(build_gpu_vertices(p, draw, slots, culled));
+                assert(out && !p.texgenRefused && slots == expectedSlots && !std::memcmp(out, expected.data(), outputBytes));
             }
         if (bad) continue;
         for (unsigned attr = GX_VA_POS; attr <= GX_VA_TEX7; ++attr)
@@ -278,8 +310,10 @@ int main() {
     }
     assert(decodeWordMismatches == 0 && decodeBlockMismatches == 0);
     assert(decodeWordPackets > 1000 && decodeWordVerified > 1000 && decodeWordCopies > 50 && replays > 500 && invalid > 100 && packedPackets > 500);
+    assert(refused == followed && refused > 1000);
     std::printf("decode_words_test: %llu packets, %llu vertices with the same bytes off, on and at verify, %zu kinds of attributes; %llu "
-                "big packets copied block by block, %llu replayed from the cache, %llu refused; %llu vertices against the reference decoder\n",
+                "big packets copied block by block, %llu replayed from the cache, %llu refused; %llu vertices against the reference decoder; "
+                "%llu packets refused for a matrix number\n",
                 (unsigned long long)packets, (unsigned long long)vertices, kinds.size(), (unsigned long long)decodeWordCopies,
-                (unsigned long long)replays, (unsigned long long)invalid, (unsigned long long)oracleVertices);
+                (unsigned long long)replays, (unsigned long long)invalid, (unsigned long long)oracleVertices, (unsigned long long)refused);
 }

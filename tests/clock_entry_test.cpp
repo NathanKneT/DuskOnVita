@@ -452,6 +452,8 @@ int main() {
            state.gpuFeatures == 79u + PlayGxmAdditions + 8388608u);
     assert(run("--vita-gxm-light-loop=on") == 7 && state.text.at("play_profile") == "on" &&
            state.gpuFeatures == 79u + PlayGxmAdditions + 16777216u);
+    assert(run("--vita-gxm-texgen=all") == 7 && state.text.at("play_profile") == "on" &&
+           state.gpuFeatures == 79u + PlayGxmAdditions + 33554432u);
     // --vita-fast-<name> is not a renderer choice: the implicit profile stays on.
     fixedTicks = -1;
     assert(run("--vita-fast-gx-wake=verify") == 7 && state.text.at("play_profile") == "on");

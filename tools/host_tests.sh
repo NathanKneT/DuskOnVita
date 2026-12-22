@@ -84,6 +84,19 @@ ${CXX:-g++} -std=c++20 -O1 -g -Wall -Wextra -Werror -DFMT_HEADER_ONLY -fsanitize
   -I "$work/deps/fmt/include" -I "$work/deps/xxhash" -I "$out/fragment-cg" \
   "$repo/tests/shared_scales_test.cpp" -o "$out/shared_scales_test"
 "$out/shared_scales_test"
+# --vita-gxm-texgen=all: the vertex shaders' texts run as C++, against the coordinates the CPU computes.
+python3 "$repo/tools/texgen_all_fixture.py" --output-dir "$out/fragment-cg"
+for texts in "" '-DTWV_TEXGEN_TEXTS="texgen_all_texts.inc"'; do
+  # shellcheck disable=SC2086
+  ${CXX:-g++} -std=c++20 -g -Wall -Wextra -Werror -ffp-contract=off -DFMT_HEADER_ONLY -fsanitize=address,undefined $texts \
+    -I "$repo/platform/vita" -I "$repo/external/dusklight/extern/aurora/include" -I "$work/deps/fmt/include" \
+    -I "$work/deps/xxhash" -I "$out/fragment-cg" "$repo/tests/texgen_all_test.cpp" -o "$out/texgen_all_test"
+  if [[ -z "$texts" ]]; then
+    "$out/texgen_all_test" "$out/fragment-cg/texgen_all_texts.txt"
+    python3 "$repo/tools/texgen_all_fixture.py" --texts "$out/fragment-cg/texgen_all_texts.txt" \
+      --output "$out/fragment-cg/texgen_all_texts.inc"
+  else "$out/texgen_all_test"; fi
+done
 # --vita-gxm-screen-copy: which copies of the screen are kept, and the marker the game's patch puts before them.
 ${CXX:-g++} -std=c++20 -O1 -g -Wall -Wextra -Werror -fsanitize=address,undefined \
   -I "$repo/platform/vita" "$repo/tests/screen_copy_test.cpp" -o "$out/screen_copy_test"

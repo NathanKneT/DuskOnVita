@@ -40,6 +40,7 @@ def extract(source):
  start=source.index('GeometryCache geometryCache;');end=source.index('\nstruct V3 {',start)
  globals_=source[start:end]
  build=function(source,'void* build_gpu_vertices(')
+ if 'static bool texgen_index_follows(' in source:build=function(source,'static bool texgen_index_follows(')+'\n'+build
  dependencies=function(source,'void configure_gpu_cache_dependencies(')
  selector=function(source,'extern "C" int twv_vita_lazy_vertex_plan_select(') if 'twv_vita_lazy_vertex_plan_select' in source else ''
  return 'unsigned planCalls=0;\n'+stage+'\n'+globals_+'\n'+selector+'\n'+build+'\n'+dependencies+'\n'

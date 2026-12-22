@@ -24,6 +24,13 @@ struct Pipeline {
     bool gpuTexgen = false;
     int texgenRows[8]{}, postRows[8]{};
     unsigned texgenVectors = 0;
+    // --vita-gxm-texgen=all, coordinates whose matrix number is in each vertex, a bit each. That number follows
+    // the position matrix's: it is the texture matrix of the same number (from texgenPalette on, the last thirty
+    // of texgen_rows) or, for those of texgenIndexedPos, that position matrix itself. A packet that says
+    // otherwise sets texgenRefused, and the CPU computes the pipeline's coordinates again (refuse_gpu_texgen).
+    uint8_t texgenIndexed = 0, texgenIndexedPos = 0;
+    int texgenPalette = -1;
+    mutable bool texgenRefused = false;
     uint32_t sourceArrayMask = 0;
     bool usesCurrentPn = true;
     TwvVitaVertexLayout vertexLayout{};
@@ -85,6 +92,8 @@ void geometry_cache_end_frame() noexcept;
 void geometry_cache_clear() noexcept;
 void geometry_cache_report() noexcept;
 void configure_gpu_texgen(Pipeline&) noexcept;
+void configure_texgen_index(Pipeline&,const aurora::gx::DrawData&) noexcept; // at the first draw, before the shader
+void refuse_gpu_texgen(Pipeline&) noexcept;
 void configure_gpu_cache_dependencies(Pipeline&) noexcept;
 void configure_packed_formats(Pipeline&) noexcept;
 const void* static_resident_indices(const uint8_t* data,size_t size) noexcept;

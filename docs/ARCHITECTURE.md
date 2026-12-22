@@ -139,7 +139,9 @@ frontend, FIFO, command processor and register state run unchanged and hand fini
 
 - **Shaders:** Cg programs generated from the GX TEV and vertex state, compiled on the console by
   `libshacccg` and cached; an optional warm-up bundle moves first-use compilation to start-up.
-- **Vertices:** transforms, lighting and ordinary texgen run in the vertex shader. The CPU decodes the
+- **Vertices:** transforms, lighting and ordinary texgen run in the vertex shader (with
+  `--vita-gxm-texgen=all` every texgen but emboss and a few rare forms; the CPU computes the others
+  vertex by vertex). The CPU decodes the
   GX attributes (big-endian, indexed per attribute, fixed point) into vertex buffers and caches the
   result in a bounded cache that compares the source bytes before reuse. With
   `--vita-static-geometry=on`, lists and arrays that the game provably did not change skip that

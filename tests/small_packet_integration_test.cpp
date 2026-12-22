@@ -51,6 +51,7 @@ struct Pipeline {
  struct {std::bitset<8> sampledTexCoords;} info;
  TwvVitaVertexLayout vertexLayout{};
  bool gpuTexgen=true,usesCurrentPn=true;uint32_t sourceArrayMask=0;
+ uint8_t texgenIndexed=0,texgenIndexedPos=0;mutable bool texgenRefused=false; // decode_words_test.cpp
  PackedFormats packed{}; // G2: F32 only here (twv_gpu_features()==0)
 };
 using aurora::gx::AttrConfig;

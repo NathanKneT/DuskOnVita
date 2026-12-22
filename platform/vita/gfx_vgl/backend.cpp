@@ -661,7 +661,7 @@ template<> void push_draw_command<gx::DrawData>(gx::DrawData data) {
  if(c.blendMode==GX_BM_LOGIC && c.blendOp!=GX_LO_COPY) count(CounterId::FallbackLogicBlendDraw);
  auto lights=gpu_light_plan(p);
  // G2 (GXM, --vita-gxm-compact): packed formats are fixed before the first decode and shader.
- if(!p.packedConfigured) configure_packed_formats(p);
+ if(!p.packedConfigured) {configure_texgen_index(p,data);configure_packed_formats(p);}
  // --vita-gxm-light-loop: one program for any number of lights but none.
  if(sLightLoop<0)sLightLoop=(twv_gpu_features()&TwvGpuFeatureLightLoop)!=0;
  const unsigned variant=sLightLoop && lights.count?8u:lights.count;
@@ -732,7 +732,14 @@ template<> void push_draw_command<gx::DrawData>(gx::DrawData data) {
    vertices=p.gpuVertex ? build_gpu_vertices(p,data,pnSlots,vertexCulled) : build_vertices(p,data); }
  const uint64_t splitState=sDrawSplit.on?twv_vgl_time_us():0;
  if(vertexCulled){count(CounterId::VertexCullDraws);return;}
- if(!vertices)return;
+ if(!vertices) {
+  // --vita-gxm-texgen=all: matrix numbers of a kind the GPU's path has not. The CPU computes them, from this draw on.
+  if(p.texgenRefused && p.gpuTexgen) {
+   twv::vita::telemetryEvent("gfx_texgen_index_refused",data.pipeline);
+   refuse_gpu_texgen(p);push_draw_command<gx::DrawData>(data);
+  }
+  return;
+ }
  if(trace) twv::vita::telemetryEvent("gfx_vertex_return",data.pipeline);
  DrawProfileScope<TWV_PROFILE_STATE> stateTimer;
  TwvVitaDrawState state{};state.program=p.programs[drawn];

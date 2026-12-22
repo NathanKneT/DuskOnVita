@@ -1549,6 +1549,7 @@ int gxm_init() {
     if(uniformDirect)twv::vita::telemetryEvent("gxm_uniform_direct",uniformDirectVerify?2:1);
     if(twv_gpu_features()&TwvGpuFeatureSharedScales)twv::vita::telemetryEvent("gxm_shared_scales",1);
     if(twv_gpu_features()&TwvGpuFeatureLightLoop)twv::vita::telemetryEvent("gxm_light_loop",1);
+    if(twv_gpu_features()&TwvGpuFeatureTexgenAll)twv::vita::telemetryEvent("gxm_texgen_all",1);
     uniformSplit=(twv_gpu_features()&TwvGpuFeatureUniformSplit)!=0;
     uniformSplitVerify=uniformSplit && (twv_gpu_features()&TwvGpuFeatureUniformSplitVerify)!=0;
     if(uniformSplit)twv::vita::telemetryEvent("gxm_uniform_split",uniformSplitVerify?2:1);
@@ -2308,7 +2309,7 @@ const TwvGpuBackend gxmBackend{
     TwvGpuFeatureUniformDirect|TwvGpuFeatureUniformDirectVerify|TwvGpuFeatureDrawSplit|
     TwvGpuFeatureSubmitThread|TwvGpuFeatureSubmitVerify|
     TwvGpuFeatureDrawMerge|TwvGpuFeatureDrawMergeVerify|  // the merge is in the dispatch layer, offered with GXM
-    TwvGpuFeatureSharedScales|TwvGpuFeatureScreenCopy|TwvGpuFeatureLightLoop};
+    TwvGpuFeatureSharedScales|TwvGpuFeatureScreenCopy|TwvGpuFeatureLightLoop|TwvGpuFeatureTexgenAll};
 } // namespace
 extern "C" const TwvGpuBackend* twv_gpu_backend_gxm(void) {return &gxmBackend;}
 // Settings page (ui/settings_screen.hpp): the FPS counter on or off, at any time (kept for gxm_init

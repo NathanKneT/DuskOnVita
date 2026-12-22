@@ -58,6 +58,9 @@ Fixed
 Other
 - Eighteen more savings for the villages, Castle Town and busy fights are in, all off until they are measured
   on the console (`docs/PERFORMANCE.md`).
+- The GPU can compute the texture coordinates of every material (`--vita-gxm-texgen=all`). The processor does
+  it for some, vertex by vertex in every frame: reflections, more than 15,000 vertices in two rooms of the Temple
+  of Time. Off until it is measured on the console.
 - The matrix products, the matrix copies, the mixes of the skinned models and the lights' commands take fewer
   steps, with the same results (patches `dusklight/0096`, `aurora/0035`, `aurora/0039`, `aurora/0040`). Not
   measured on the console yet.

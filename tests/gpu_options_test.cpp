@@ -135,6 +135,11 @@ int main() {
         GpuOptions ll;assert(ll.consume("--vita-gxm-light-loop=on")==1 && ll.features==GpuOptions::FeatureLightLoop && ll.any());
         assert(!ll.any_choice() && !ll.consistent() && ll.consume("--vita-gxm-light-loop=off")==-1);
         assert(GpuOptions{}.consume("--vita-gxm-light-loop=verify")==-1);
+        GpuOptions tg;assert(tg.consume("--vita-gxm-texgen=all")==1 && tg.features==GpuOptions::FeatureTexgenAll && tg.any());
+        assert(!tg.any_choice() && !tg.consistent() && tg.consume("--vita-gxm-texgen=fit")==-1);
+        assert(tg.consume("--vita-gpu=gxm")==1 && tg.consistent());
+        GpuOptions tf;assert(tf.consume("--vita-gxm-texgen=fit")==1 && tf.features==0 && tf.any());
+        assert(GpuOptions{}.consume("--vita-gxm-texgen=on")==-1 && GpuOptions{}.consume("--vita-gxm-texgen")==0);
         // The draw split is a diagnostic: GXM only, once, never a choice.
         GpuOptions ds;
         assert(ds.consume("--vita-gxm-draw-split=on")==1 && ds.features==GpuOptions::FeatureDrawSplit && ds.any());

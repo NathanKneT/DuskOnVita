@@ -30,7 +30,7 @@ parts.append(fields)
 (a.output_dir/'small_packet_vertex_stage.inc').write_text('\n'.join(parts))
 start=source.index('GeometryCache geometryCache;');end=source.index('\nstruct V3 {',start)
 globals_=source[start:end]
-start=source.index('void* build_gpu_vertices(');end=source.index('\nvoid geometry_cache_end_frame()',start)
+start=source.index('static bool texgen_index_follows(');end=source.index('\nvoid geometry_cache_end_frame()',start)
 build=source[start:end]
 start=source.index('void geometry_cache_clear()');end=source.index('\n',start)
 clear=source[start:end]

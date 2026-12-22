@@ -30,7 +30,7 @@ struct TwvVitaDrawState {
     uint32_t light_count;
     TwvVitaVertexLayout vertex_layout;
     // The vertex stage's uniforms: at most 120 vectors, and 128 (vitaGL's limit) with texgen_rows.
-    // GXM alone may add the three of attr_scale (--vita-gxm-shared-scales).
+    // GXM alone may add the three of attr_scale (--vita-gxm-shared-scales), and go past 128 (--vita-gxm-texgen=all).
     float pn_pos[30*4], pn_nrm[30*4];
     float light_pos[8*4], light_dir[8*4], light_color[8*4];
     float light_cos[8*4], light_dist[8*4];
@@ -164,6 +164,7 @@ constexpr uint32_t TwvGpuFeatureDrawMergeVerify=2097152u; // with it: decided an
 constexpr uint32_t TwvGpuFeatureSharedScales=4194304u; // attribute scales in a uniform, not in the vertex shader's text
 constexpr uint32_t TwvGpuFeatureScreenCopy=8388608u; // the screen copies the game keeps behind a menu or an area change are made
 constexpr uint32_t TwvGpuFeatureLightLoop=16777216u; // the vertex shader's lights in a loop: one text for any number of them
+constexpr uint32_t TwvGpuFeatureTexgenAll=33554432u; // texture coordinates on the GPU for every material, past 128 uniform vectors too
 uint32_t twv_gpu_features(void);
 uint32_t twv_gpu_split_scenes(void);              // 0 without the split
 // GPU memory for cached geometry that the backend retires only after the GPU is done with it
