@@ -37,14 +37,16 @@ default stays faithful.
 
 - **The minimap in play, drawn once and kept.** Drawn on the CPU every frame, as the map screens
   are, it cost too much on the console (27 Nov): Hyrule Field went from 30 to 7 FPS and Ordon
-  village from 30 to 15.5, so 0.9.1 ships without it. Next: keep the 8-bit picture of the static
-  part (background, rooms, lines) per room, floor and switch state, and draw only Link's cursor and
-  the icons each frame, into two or three textures in turn; then a setting, on by default if it is
-  cheap enough.
+  village from 30 to 15.5, so 0.9.1 and 0.9.2 ship without it. Written, not measured yet: the
+  outline and the rooms are sent once and kept as an 8-bit picture until the room, the floor, a
+  switch or the view changes; each frame only draws the doors, the icons and Link's cursor over it,
+  and only the rows that changed get their colours again (`--vita-fast-map-cache`, patch
+  `dusklight/0090`). It is a setting (Minimap), off by default. Next: its cost on the console, in
+  Hyrule Field and the villages, standing and walking.
 - **The extended memory mode.** `ATTRIBUTE2=12` in the `param.sfo` was granted on a PS Vita 1000:
   178 MiB of free main memory at start instead of 69 (+109 MiB), video memory unchanged, the game
   running normally. Nothing uses the extra memory yet; it goes in with something that needs it (a
-  larger heap, the minimap's cache), and the other applications close when the game starts.
+  larger heap; the minimap's cache turned out to need well under 1 MiB), and the other applications close when the game starts.
 - **The third core.** The GXM submission thread asks for core 3 and gets core 2: the console refuses
   core 3 to applications (`0x80028025`, an illegal CPU affinity mask) unless the CapUnlocker kernel
   plugin is installed. Moving the submission or the sound there is for players with that plugin.
@@ -145,7 +147,7 @@ default stays faithful.
 | 3 | Long sessions without crashes | Scripted sessions of 20 to 40 minutes on the console (27 Nov) found and checked the shader compiler fix; the log writes the texture pool, the C heap and the compiler's recovery at every area change | A pass over the spots where other ports crash, then an hour of real play on the console with the memory receipts |
 | 4 | Your disc, your language | ISO, CISO, GCZ; the region, language and Enter button from the disc and the Vita (done, checked in the emulator) | A USA and a Japanese disc on the console |
 | 5 | Settings without editing files | The settings page, presets and Speed-ups are in | The HUD kept sharp while the 3D is scaled; shadow and bloom settings once those effects exist |
-| 6 | Minimap, then shadows and bloom | The map screens are drawn (14 Nov, on the CPU); the minimap drawn the same way every frame costs too much (Hyrule Field 30 to 7 FPS, 27 Nov); shadows and bloom need EFB copies, which aren't in | The minimap's static part drawn once and kept (0.10, above); then copies and off-screen targets on GXM for shadows and bloom, as settings |
+| 6 | Minimap, then shadows and bloom | The map screens are drawn (14 Nov, on the CPU); the minimap drawn the same way every frame costs too much (Hyrule Field 30 to 7 FPS, 27 Nov), so its static part is now drawn once and kept, a setting off by default, not measured yet; shadows and bloom need EFB copies, which aren't in | The kept minimap measured on the console (0.10, above); then copies and off-screen targets on GXM for shadows and bloom, as settings |
 | 7 | Sleep and resume | Not tested | A console checklist: sleep mid-game, in a cutscene and right after saving, and go back and forth to LiveArea; check picture, sound, gyro, touch, speed and the in-game clock |
 | 8 | Measure where it actually hurts | Six bench places | Add a horse ride across the field, some grass, a dungeon; count hitches over 100 ms; run the bench before every release |
 | 9 | Releases you can trust | First test release with a short install guide | A changelog and the bench table with every release, a short "how to send a crash log" |

@@ -150,11 +150,17 @@ frontend, FIFO, command processor and register state run unchanged and hand fini
   start-up. `gpu_api.cpp` is the vitaGL backend; `gpu_common.cpp` holds the receipts every backend
   writes. A per-frame draw digest (`draw_digest.hpp`) hashes what crosses that interface by content,
   so two backends or two runs can be compared frame by frame.
-- **Not done yet:** off-screen passes and EFB copies (shadows, heat haze, the minimap) and some
+- **Not done yet:** off-screen passes and EFB copies (shadows, heat haze) and some
   indirect-texture effects. `--vita-shadow-image-skip` skips the CPU work of the shadow images the
-  renderer cannot draw. The map screens are the exception: `map_pass.cpp` draws their flat-colour
-  pass on the CPU (`map_raster.hpp`), keeps the 8-bit copy and turns it into the texture the
-  screen shows at the palette conversion.
+  renderer cannot draw. The map screens and the minimap are the exception: `map_pass.cpp` draws
+  their flat-colour pass on the CPU (`map_raster.hpp`), keeps the 8-bit copy and turns it into the
+  texture the screen shows at the palette conversion.
+- **The minimap (a setting, off by default):** its outline and rooms stay the same while Link walks
+  in a place, so the game's map code (patch `dusklight/0090`) writes down every value that part
+  depends on (`runtime/map_key.hpp`) and, when they are the previous pass's, sends a debug marker
+  instead of the path. The renderer starts from the picture it kept at that point (`map_cache.hpp`)
+  and draws the doors, icons and cursors that follow. `tests/map_key_test.cpp` runs that map code
+  against a full redraw, and checks that leaving a value out of the key gives a wrong picture.
 
 ### GXM backend
 

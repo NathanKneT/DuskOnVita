@@ -3,6 +3,22 @@
 Dates are the days the work was checked on a PS Vita 1000. Frame rates are console measurements;
 [docs/benchmarks.csv](docs/benchmarks.csv) has the runs.
 
+## Next version
+
+Minimap
+- The minimap in play can be turned on: Minimap on the settings page (Display & speed), in force at
+  once. It is off by default because it costs speed; off is the game as it was before.
+- Its outline and rooms are drawn once and kept until the room, the floor, a switch or the view
+  changes; each frame only draws the doors, the icons and Link's cursor over them, with the same
+  picture as a full redraw (patch `dusklight/0090`, `--vita-fast-map-cache`). Its cost is not
+  measured on the console yet.
+
+Other
+- The map screens write their texture again only when their picture changed.
+- A texture whose whole picture is replaced is no longer copied first.
+- The log writes what the map passes cost while one is drawn (`gfx_map_pass_window`,
+  `gfx_map_cache_window`, `minimap_game_thread`).
+
 ## 0.9.2 (December 2026)
 
 A small version: the villages run faster, and the game says where to report a bug. No game data
