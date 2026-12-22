@@ -812,8 +812,8 @@ int main() {
                         "--vita-clocks=legacy444 --vita-lazy-vertex-plan=on --vita-lazy-vertex-plan=off"})
         checkRejected(run(bad));
     checkRejected(run("--vita-clocks=legacy444 --vita-lazy-vertex-plan=on",true,true,false));
-    assert(run("--vita-lazy-vertex-plan-extra=on")==7);checkClocks(true,false);
-    assert(state.gameArgs.back()=="--vita-lazy-vertex-plan-extra=on");
+    checkRejected(run("--vita-lazy-vertex-plan-extra=on")); // another name, and no option has it
+    assert(state.text.at("args_error")=="no such option in this version");
     for (const char* bad : {"--vita-clocks", "--vita-clocks=", "--vita-clocks=444",
                             "--vita-clocks=System", "--vita-clocks=system=legacy444",
                             "--vita-clocks=legacy444 --vita-clocks=system",
@@ -839,8 +839,7 @@ int main() {
     // Their result is preserved; the port consumes only its own clock option.
     assert(run("--game-owned-option --vita-clocks=legacy444", true, true, true, 23) == 23);
     checkClocks(true, true); assert(state.gameArgs.back() == "--game-owned-option");
-    assert(run("--vita-clocks-extra=system") == 7); checkClocks(true, false);
-    assert(state.gameArgs.back() == "--vita-clocks-extra=system");
+    checkRejected(run("--vita-clocks-extra=system"));
     // T3 static geometry: a three-way start-up choice, passed to the renderer, not to the game.
     assert(run("--vita-static-geometry=verify --stage R_SP01,4,2,0") == 7); checkClocks(true, false);
     assert(state.selections.at("static") == 2 && state.text.at("static_geometry_requested") == "verify");
@@ -887,6 +886,12 @@ int main() {
     for (const char* bad : {"--vita-exit-after", "--vita-exit-after=", "--vita-exit-after=9",
                             "--vita-exit-after=3601", "--vita-exit-after=90s", "--vita-exit-after=-5",
                             "--vita-exit-after=90 --vita-exit-after=90"}) checkRejected(run(bad));
+    // A misspelt option is refused: the run would pass for the one without it.
+    for (const char* bad : {"--vita-", "--vita-no-such-option=on", "--vita-fast-nothing=on", "--vita-gxm-shared-scale=on",
+                            "--stage R_SP01,4,2,0 --vita-profil=play"}) {
+        checkRejected(run(bad));
+        assert(state.text.at("args_error") == "no such option in this version");
+    }
     // A sequence file runs its lines in order, one per launch, then args.txt again.
     writeFile("ux0:data/twilight-vita/sequence.txt",
         "# T1\r\nhouse-off: --vita-clocks=system --stage R_SP01,4,2,0\r\n\n"

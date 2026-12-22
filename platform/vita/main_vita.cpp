@@ -979,6 +979,12 @@ int main(int, char**) {
                 argsError("benchmark unavailable, unknown or selected more than once");
                 argsExit();
             }
+            // Nothing after this reads a --vita- option: a misspelt one would make a run that looks
+            // like the reference.
+            if (std::strncmp(token, "--vita-", 7) == 0) {
+                argsError("no such option in this version");
+                argsExit();
+            }
             if (gameArgc == 31) {
                 argsError("too many arguments");
                 argsExit();

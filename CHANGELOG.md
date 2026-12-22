@@ -29,6 +29,7 @@ Fixed
   it once now, and any other line that repeats only a few times (patch `dusklight/0098`). Not checked
   on the console yet.
 - Changing a setting during a `sequence.txt` test run no longer resets the other settings.
+- A misspelt `--vita-` option in `args.txt` or `sequence.txt` stops the start with a message. It was ignored.
 - The settings are no longer lost when the console refuses to open or to replace their file.
 - The settings page says so when a change could not be saved, for instance on a full memory card, and no longer
   restarts the game without it (patch `dusklight/0101`).
