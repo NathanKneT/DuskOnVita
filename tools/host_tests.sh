@@ -133,6 +133,13 @@ ${CXX:-g++} -std=c++20 -O1 -g -Wall -Wextra -Werror -fsanitize=address,undefined
 bash "$repo/tests/pgo_merge_test.sh" "$out/profile-counts/profile_counts.bin"
 # The console's logs, read by the tour report.
 python3 "$repo/tests/bench_report_test.py"
+# The game's settings file when the card refuses to replace it (patches/dusklight/0051 and 0101).
+python3 "$repo/tools/patched_game_files.py" "$repo" "$out/config-replace" src/dusk/config.cpp > /dev/null
+{ sed -n '/^std::filesystem::path GetTempConfigJsonPath/,/^template/p' "$out/config-replace/src/dusk/config.cpp" | sed '$d'
+  sed -n '/^void load_from_user_preferences/,/^}/p' "$out/config-replace/src/dusk/config.cpp"; } > "$out/config-replace/config_replace.inc"
+${CXX:-g++} -std=c++20 -O1 -g -Wall -Wextra -Werror -fsanitize=address,undefined -DTARGET_VITA=1 -I "$out/config-replace" \
+  "$repo/tests/config_replace_test.cpp" -o "$out/config_replace_test"
+"$out/config_replace_test" "$out/config-replace/card"
 python3 "$repo/tools/copy_stream_test_fixture.py" --output-dir "$out/copy-stream"
 ${CXX:-g++} -std=c++20 -O1 -g -Wall -Wextra -Werror -fsanitize=address,undefined -DTARGET_VITA=1 \
   -I "$out/copy-stream" "$repo/tests/copy_stream_test.cpp" -o "$out/copy_stream_test"

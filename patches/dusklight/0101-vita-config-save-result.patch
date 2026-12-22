@@ -1,10 +1,40 @@
 Vita: dusk::config::save says whether config.json was written. The settings page tells the player when a
 change could not be saved (a full memory card), instead of closing as if it had been
 (platform/vita/ui/settings_screen.cpp). Nobody else reads the result.
+And a replacement that the card refuses twice no longer loses the settings: the old file is gone by then
+(0051), so the new one is kept under its temporary name, and the next start reads it from there.
 
 --- a/src/dusk/config.cpp
 +++ b/src/dusk/config.cpp
-@@ -545,10 +545,10 @@ void load_arg_override(std::string_view name, std::string_view value) {
+@@ -163,6 +163,11 @@ void ReplaceFile(const std::filesystem::path& source, const std::filesystem::pat
+         std::filesystem::remove(target, removeError);
+         ec.clear();
+         std::filesystem::rename(source, target, ec);
++        // Refused again, and the old file is gone: the new text stays under its temporary name, which
++        // the next start reads.
++        if (ec && !std::filesystem::exists(target, removeError)) {
++            throw std::system_error(ec);
++        }
+     }
+ #endif
+     if (ec) {
+@@ -477,6 +482,15 @@ void load_from_user_preferences() {
+     if (configJsonPath.empty()) {
+         return;
+     }
++#if TARGET_VITA
++    // Left by a save that could not put it in config.json's place (ReplaceFile).
++    std::error_code ec;
++    const auto tempConfigJsonPath = GetTempConfigJsonPath(configJsonPath);
++    if (!std::filesystem::exists(configJsonPath, ec) && std::filesystem::exists(tempConfigJsonPath, ec)) {
++        load_from_file_name(borealis::io::fs_path_to_string(tempConfigJsonPath).c_str());
++        return;
++    }
++#endif
+     const auto configPathString = borealis::io::fs_path_to_string(configJsonPath);
+     load_from_file_name(configPathString.c_str());
+ }
+@@ -545,10 +559,10 @@ void load_arg_override(std::string_view name, std::string_view value) {
      }
  }
  
@@ -17,7 +47,7 @@ change could not be saved (a full memory card), instead of closing as if it had 
      }
      const auto configPathString = borealis::io::fs_path_to_string(configJsonPath);
  
-@@ -571,8 +571,10 @@ void save() {
+@@ -571,8 +585,10 @@ void save() {
          const auto tempConfigJsonPath = GetTempConfigJsonPath(configJsonPath);
          io::FileStream::WriteAllText(tempConfigJsonPath, j.dump(4));
          ReplaceFile(tempConfigJsonPath, configJsonPath);

@@ -128,4 +128,17 @@ log.lines = [line for line in log.lines if '"stage_room"' not in line]
 rows, notes, _ = rows_of(log)
 assert rows == [('start', 'start', 'idle', 20), ('start', 'start', 'walk', 20),
                 ('start', 'F_SP109,0,59,-1', 'idle', 25), ('start', 'F_SP109,0,59,-1', 'walk', 25)] and not notes, (rows, notes)
+
+# No probe saw the load, and Link is away for two seconds later on (a fall): the place still begins where it did.
+log = Log()
+log.boot('fall')
+log.where = ('F_SP103', 0)
+log.play(20, 50000)
+log.warp('F_SP121,3,0,-1', load=False)
+log.play(40, 40000)
+log.play(2, 40000, 0)
+log.play(15, 20000)
+rows, notes, _ = rows_of(log)
+assert rows == [('fall', 'start', 'idle', 20), ('fall', 'F_SP121,3,0,-1', 'idle', 25),
+                ('fall', 'F_SP121,3,0,-1', 'walk', 40)] and not notes, (rows, notes)
 print('bench_report_test: one place, and tours with walks into other places, lost requests and unseen loads')

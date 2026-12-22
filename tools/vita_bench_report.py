@@ -404,7 +404,9 @@ def split_tour(boot):
         """The first probe of the place asked for at `after`. The same place again begins after its load,
         when a probe saw the load."""
         there = [p for p in probes if after <= p[0] < until]
-        load = next((n for n, p in enumerate(there) if not p[2]), 0)
+        here = next((p for p in reversed(probes) if p[0] < after), None)  # where it was asked
+        same = here and wanted and here[1][0] == wanted[0] and here[1][1] in (None, wanted[1])
+        load = next((n for n, p in enumerate(there) if not p[2]), 0) if same else 0
         for part in (there[load:], there):
             for p in part:
                 if p[2] and (wanted is None or p[1][0] == wanted[0] and p[1][1] in (None, wanted[1])):

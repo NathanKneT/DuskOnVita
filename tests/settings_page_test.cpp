@@ -830,6 +830,17 @@ void drawing(const char* ppm) {
     // Pixels a glyph covers fully have the text's own colour.
     assert(lit(st::TitleY, st::TitleY + 36) > 100 && lit(st::ListTop, st::ListTop + st::RowHeight * st::VisibleRows) > 1500);
     assert(lit(st::HelpY, st::HelpY + 40) > 60 && lit(st::FooterY, st::Height) > 150);
+    // A message takes the help's place, also on the Language entry of a disc that has only one.
+    const auto help = [&](uint32_t languages, const char* status) {
+        st::Page p;
+        p.set_allowed(st::Id::Language, languages, 0);
+        p.selected = idx(st::Id::Language);
+        p.status = status;
+        st::draw_page(c, p, st::Backdrop{}, t);
+        return std::vector<uint32_t>(pixels.begin() + st::HelpY * st::Width,
+                                     pixels.begin() + (st::HelpY + st::HelpLines * st::HelpLineHeight) * st::Width);
+    };
+    assert(help(0x1, nullptr) != help(0x1F, nullptr) && help(0x1, st::NotSaved) == help(0x1F, st::NotSaved));
     // Without a game frame: a plain backdrop.
     st::draw_page(c, page, st::Backdrop{}, t);
     assert(pixels[0] == twv::ui::mix(st::colors::Dim, st::colors::Sidebar, st::colors::SidebarAlpha));

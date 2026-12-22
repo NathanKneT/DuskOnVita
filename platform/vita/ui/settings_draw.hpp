@@ -239,7 +239,7 @@ inline void draw_page(const Canvas& c, const Page& page, const Backdrop& backdro
     fill_rect(c, ContentX, HelpY - 8, ContentRight - ContentX, 1, colors::Rule);
     const Entry& e = page.current();
     char help[320];
-    if (e.id == Id::Language && page.choice_count(Id::Language) == 1) {
+    if (!page.status && e.id == Id::Language && page.choice_count(Id::Language) == 1) {
         std::snprintf(help, sizeof help, "Your disc has %s only (Europe: English, German, French, Spanish, Italian).",
                       e.choices[page.index[int(Id::Language)]]);
     } else {

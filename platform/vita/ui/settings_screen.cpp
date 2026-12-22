@@ -272,6 +272,7 @@ void apply(const st::Effect& e) {
     switch (e.type) {
     case st::Effect::Changed: {
         ++s.changes;
+        s.closeAnyway = false;
         char text[96];
         std::snprintf(text, sizeof text, "%s=%s", st::entry(e.id).label, st::entry(e.id).choices[e.index]);
         telemetryText("settings_change", text);
@@ -341,7 +342,7 @@ void apply(const st::Effect& e) {
         telemetryEvent("settings_gyro_recentre", 1);
         return;
     case st::Effect::Close:
-        // Changes that cannot be saved: said once, and tried again at the next close.
+        // Changes that cannot be saved: said once for each, and tried again at the next close.
         if (!save_changes() && !s.closeAnyway) {
             s.closeAnyway = true;
             s.page.status = st::NotSaved;
@@ -613,18 +614,25 @@ extern "C" int twv_settings_frame(void) {
         return 1;
     }
     uint32_t pressed = s.repeat.update(held_keys(buttons), processTimeUs());
+    bool scripted = false;
     // Test script keys: one every third pass (pressed, then two passes without); "page wait" steps
     // one per pass.
     if (twv_vita_input_script_page_key && s.scriptWait-- == 0) {
         const unsigned key = twv_vita_input_script_page_key();
         s.scriptWait = key && key != TwvPageWait ? 2 : 0;
         if (key == TwvPageShot) shot();
-        else if (key != TwvPageWait) pressed |= key;
+        else if (key != TwvPageWait) {
+            pressed |= key;
+            scripted = key != 0;
+        }
     }
     st::Effects effects = s.page.handle(pressed);
+    // A test script closes the page once: it does not read the message and close again.
+    if (scripted && effects.has(st::Effect::Close)) s.closeAnyway = true;
     if (s.pendingTapX >= 0) {
         const st::Effects tapped = s.page.tap(s.pendingTapX, s.pendingTapY);
-        for (int i = 0; i < tapped.count; ++i) effects.add(tapped.list[i]);
+        for (int i = 0; i < tapped.count; ++i) // one close at most: a second would hide the message
+            if (tapped.list[i].type != st::Effect::Close || !effects.has(st::Effect::Close)) effects.add(tapped.list[i]);
         s.pendingTapX = s.pendingTapY = -1;
         s.dirty = true;
     }
