@@ -13,6 +13,13 @@ Minimap
   picture as a full redraw (patch `dusklight/0090`, `--vita-fast-map-cache`). Its cost is not
   measured on the console yet.
 
+First visits
+- When the shaders of a place met for the first time take a while to compile, a line at the bottom of
+  the screen says so and counts them. Before, the picture just stood still, for up to 25 seconds in
+  Ordon.
+- A faster way for the shader compiler to get its memory is in, off until it is measured on the console
+  (`--vita-shader-compiler-heap=pool`).
+
 Fixed
 - The fights in Hyrule Field stopped for 0.2 to 0.7 seconds again and again: at every step the game
   wrote the same warning to its log on the memory card, and waited for the card each time. It writes

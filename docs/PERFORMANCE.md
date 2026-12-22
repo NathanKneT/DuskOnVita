@@ -125,6 +125,8 @@ Added from 10 to 13 Nov (the first seven rows are the defaults that came with 0.
 | `--vita-disc-read-test=MIB` | none | 1-1024: reads that much of the disc image through its container before the game starts and reports the read speed (log only) |
 | `--vita-gxm-texture-pool=MIB` | 32 | test only, 4-64: the GXM texture pool's size, so that an emulator run reaches a full pool within a few area changes, as hours of play do |
 | `--vita-shader-compiler-reload=N\|fail:N` | off | test only, N 1-1000, GXM backend only (refused with vitaGL). `N`: the GXM backend unloads and reloads `libshacccg` before every Nth compile that runs the compiler (GXP cache misses). `fail:N`: every Nth such compile is reported as an internal error, in turn on its first result only (the compile run again after the reload is real: `shader_compiler_retry`; if it fails for real, it counts as any real failure) and on both (the stage fails and its pipeline is tried again: `gfx_pipeline_retry`, `gfx_pipeline_recovered`); injected failures are never remembered, and stop while fewer than two reloads remain. At most 16 reloads per process, forced and injected ones included (the `heap full` ones apart). Keeps the play profile; `shader_compiler_reload_requested` or `shader_compiler_fail_requested` at boot |
+| `--vita-shader-compiler-heap=newlib\|pool\|verify` | `newlib` | where the GXM shader compiler gets its memory, GXM backend only. `pool`: from a pool made for its many small blocks (10,000 to 216,000 per compile), a list per size and no lock; not measured on the console yet. `verify`: every shader is compiled with both, each going first in turn, and the two programs are compared: `shader_compiler_compared` gives both times, `gxm_compiler_different` must stay 0. Run it first: the programs `pool` makes go into the player's cache like any others, unless `--vita-shader-cache=off`. Keeps the play profile |
+| `--vita-shader-cache=on\|off` | `on` | test only, GXM backend only: `off` neither reads compiled shaders from the memory card nor writes them, and leaves out a warm-up file, so every place is a first visit; the player's own cache stays as it is |
 | `--vita-shader-compiler-heap=MIB` | off (newlib `malloc`) | test only, MIB 4-64 (digits only, once), GXM backend only (refused with vitaGL). The GXM shader compiler allocates from a private heap of MIB MiB instead of newlib's `malloc` (0.9.0's, the default). Measured on the console it makes every compile 3 to 6 times slower (12 MiB: 1.7 to 3.1 s on average instead of 0.5 s, up to 8.8 s), so it is for testing the `heap full` reloads only: the reload comes when less than the reserve is left, 4 MiB but at most the heap less 1 MiB (4 MiB: 3 MiB, after about 35 compiles; 6 MiB: after about 65). Combines with `--vita-shader-compiler-reload`. Keeps the play profile; `shader_compiler_heap_requested` at boot |
 | `--vita-os-forget=on\|count\|off` | on | test only, once, any renderer. How Dusklight's OS side tables release the entries of dead guest objects (patch `dusklight/0079`): `on` erases them (their objects pooled for reuse); `count` finds and counts them but erases nothing, so the tables grow as before 0079 and the process runs out of kernel objects after about 24 area changes; `off` does nothing. For comparing the release's cost on the console, one session per mode (`os_sync_forget`). Keeps the play profile; `os_forget_requested` at boot |
 
@@ -290,10 +292,12 @@ Buffered lines are written by a low-priority thread on core 2, and drained at a 
 - Off-screen draws the renderer drops, per target size (`gfx_offscreen_discard_<w>x<h>`).
 - GXM shader compiler ([ARCHITECTURE.md](ARCHITECTURE.md), "Shaders"): `gxm_compiler_heap` at the
   first load and at each reload (before its `shader_compiler_reload`): `newlib malloc` (the
-  default, 0.9.0's allocator), or with `--vita-shader-compiler-heap=MIB` `private <KiB> KiB` (its
+  default, 0.9.0's allocator), `pool` or `newlib and pool, compared` with those words, or with
+  `--vita-shader-compiler-heap=MIB` `private <KiB> KiB` (its
   own `SceClibMspace`) or `newlib fallback <why>` when that heap could not be made (why: `block
   0x..` or `base 0x..`, the kernel's error, or `mspace NULL`). Per compile that runs the compiler,
-  `shader_compiler_allocs` (its allocations, how many were not 16-byte aligned, and NULLs: with
+  `shader_compiler_allocs` (its allocations, how many were not 16-byte aligned, NULLs, and the time
+  the compiler took: with
   newlib's 8-byte aligned `malloc` the unaligned count is not 0, as in 0.9.0, and that is expected;
   on the private heap it is 0), and `shader_compile_failure` (the first error) when it fails. On
   the console a real compile took about 0.5 s on average with newlib's `malloc` (1.3 s at most)
@@ -325,7 +329,10 @@ Buffered lines are written by a low-priority thread on core 2, and drained at a 
   `gxm_compiler_heap_reloads` (the `heap full` ones, not in `gxm_compiler_reloads`),
   `gxm_compiler_heap_peak_bytes` (the private heap's peak in use as the mspace reports it, the
   highest of the session's heaps, out of the heap's size; 0 if none was made), `gxm_compiler_foreign_frees`
-  (frees of pointers the allocator never gave, left alone: expected 0), `gxm_compiler_live_bytes`
+  (frees of pointers the allocator never gave, left alone: expected 0), `gxm_compiler_pool_bytes` (what
+  the pool holds, when it is used), `gxm_compiler_other_threads` (requests from another thread than the
+  one that compiles, which the pool could not take: expected 0), `gxm_shader_wait_notes` (how often "Preparing graphics" was drawn),
+  `gxm_compiler_live_bytes`
   and `gxm_compiler_peak_bytes` (usable sizes the compiler holds, now and at most),
   `gxm_compiler_ready`, `gxm_stage_failures_skipped` (stages failed without
   compiling: a source error, a real compiler failure, one that ran short on a fresh private heap,

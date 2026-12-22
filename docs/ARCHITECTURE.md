@@ -178,7 +178,8 @@ switches below.
   settings, cached as GXP files in `ux0:data/twilight-vita/gxp_cache/` (keyed by source, options and
   compiler, checked with `sceGxmProgramCheck` before use). The warm-up bundle fills the same cache.
   The compiler allocates with newlib's `malloc` and `free`, exactly as 0.9.0 (8-byte aligned, no
-  header), about 163,000 allocations per compile; a real compile takes about 0.5 s on average with
+  header), 10,000 to 216,000 allocations per compile (in the middle 84,000 for a vertex shader and
+  33,000 for a fragment shader); a real compile takes about 0.5 s on average with
   it on the console (1.3 s at most), and 0.9.0 compiled 183 and 252 stages from a cold cache at full
   speed. Release candidates 3 to 7 of 0.9.1 gave the compiler a 12 MiB `SceClibMspace` of its own,
   16-byte aligned, for two causes that proved wrong (the failures below came from the kernel
@@ -194,7 +195,13 @@ switches below.
   NULL on that heap is a full heap, not a broken compiler: the compile is not run again at once, a
   heap-full reload comes before the next compile, and a stage that ran short on a fresh heap (no
   compile completed on it) cannot fit, so it is not compiled again in the session. If the block or
-  the mspace cannot be made, that module allocates from newlib's `malloc`. A compile that fails inside the compiler for real (no
+  the mspace cannot be made, that module allocates from newlib's `malloc`. Not measured yet, so off:
+  `--vita-shader-compiler-heap=pool` gives the compiler a pool made for its many small blocks
+  (`gfx_gxm/gxm_compiler_pool.hpp`): a list per size, no lock, its chunks kept from one compile to the
+  next; `verify` compiles every stage with both, times them and compares the two programs. The first
+  visit to an area compiles most of its stages in one frame (53 of them, 24.7 s, outside Link's house
+  on the console): past one second a line at the bottom of the picture on the display says so
+  (`ui/wait_note.hpp`), until the next frame replaces it. A compile that fails inside the compiler for real (no
   output, an internal error or any error at line 0, no program without a source error; not an
   allocation that returned NULL) is never followed by a reload: on the console such failures
   ("fatal internal error" on a compile after minutes of play, then on every compile) came from a

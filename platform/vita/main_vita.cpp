@@ -59,6 +59,8 @@ extern "C" int twv_vita_pipeline_fast_select(int mode) __attribute__((weak));
 extern "C" int twv_gxm_texture_pool_select(unsigned mib) __attribute__((weak));
 extern "C" int twv_gxm_shader_compiler_reload_select(unsigned every, int fail) __attribute__((weak));
 extern "C" int twv_gxm_shader_compiler_heap_select(unsigned mib) __attribute__((weak));
+extern "C" int twv_gxm_shader_compiler_memory_select(int memory) __attribute__((weak));
+extern "C" int twv_gxm_shader_cache_select(int on) __attribute__((weak));
 // --vita-os-forget (patches/dusklight/0079, src/dusk/stubs.cpp): 0 on, 1 count, 2 off; 1 when taken.
 extern "C" int OSSetSyncForgetMode(int mode) __attribute__((weak));
 // Strong on purpose: it pulls runtime/gx_thread.o (and the worker's core hook) into the link.
@@ -686,7 +688,13 @@ int main(int, char**) {
     // allocates from a private heap of MIB MiB (4..64) instead of newlib's malloc (0.9.0's, the
     // default), so a short console run reaches its "heap full" reloads; it makes compiles 3 to 6 times
     // slower. Not a renderer option either; GXM only; combines with --vita-shader-compiler-reload.
+    // =pool: from a pool made for the compiler's many small blocks (gfx_gxm/gxm_compiler_pool.hpp),
+    // =verify: every shader compiled with newlib's malloc and with the pool, timed and compared.
     long compilerHeapMib = 0;
+    int compilerMemory = -1; // 0 newlib, 1 pool, 2 verify; -1 when not typed
+    // --vita-shader-cache=off (test only, gfx_gxm/gxm_backend.cpp): compiled shaders are neither read
+    // from the memory card nor written to it: every place is a first visit. GXM only.
+    int shaderCache = -1;
     // --vita-os-forget=on|count|off (test only, patches/dusklight/0079): how Dusklight's OS side
     // tables release the entries of dead guest objects. on (the default) erases them; count finds and
     // counts them but erases nothing (the tables grow as before 0079); off does nothing. Settles on
@@ -829,11 +837,24 @@ int main(int, char**) {
             }
             if (std::strncmp(token, "--vita-shader-compiler-heap=", 28) == 0) {
                 const char* value = token + 28;
-                if (compilerHeapMib || std::strspn(value, "0123456789") != std::strlen(value) ||
-                    !twv::vita::json_int(value, compilerHeapMib) || compilerHeapMib < 4 || compilerHeapMib > 64) {
-                    argsError("--vita-shader-compiler-heap needs 4..64 MiB, once");
+                const int memory = std::strcmp(value, "newlib") == 0 ? 0 : std::strcmp(value, "pool") == 0 ? 1 :
+                                   std::strcmp(value, "verify") == 0 ? 2 : -1;
+                if (compilerHeapMib || compilerMemory >= 0 ||
+                    (memory < 0 && (std::strspn(value, "0123456789") != std::strlen(value) ||
+                     !twv::vita::json_int(value, compilerHeapMib) || compilerHeapMib < 4 || compilerHeapMib > 64))) {
+                    argsError("--vita-shader-compiler-heap needs newlib, pool, verify or 4..64 MiB, once");
                     argsExit();
                 }
+                compilerMemory = memory;
+                continue;
+            }
+            if (std::strncmp(token, "--vita-shader-cache=", 20) == 0) {
+                const int on = std::strcmp(token + 20, "on") == 0 ? 1 : std::strcmp(token + 20, "off") == 0 ? 0 : -1;
+                if (shaderCache >= 0 || on < 0) {
+                    argsError("--vita-shader-cache needs on or off, once");
+                    argsExit();
+                }
+                shaderCache = on;
                 continue;
             }
             if (std::strncmp(token, "--vita-os-forget=", 17) == 0) {
@@ -1257,6 +1278,21 @@ int main(int, char**) {
             argsExit();
         }
         twv::vita::telemetryEvent("shader_compiler_heap_requested", compilerHeapMib);
+    }
+    if (compilerMemory >= 0) {
+        if (gpuOptions.backend != 1 || !twv_gxm_shader_compiler_memory_select ||
+            !twv_gxm_shader_compiler_memory_select(compilerMemory)) {
+            argsError("--vita-shader-compiler-heap needs the GXM backend (--vita-gpu=gxm, the play profile's)");
+            argsExit();
+        }
+        twv::vita::telemetryEvent("shader_compiler_memory_requested", compilerMemory);
+    }
+    if (shaderCache >= 0) {
+        if (gpuOptions.backend != 1 || !twv_gxm_shader_cache_select || !twv_gxm_shader_cache_select(shaderCache)) {
+            argsError("--vita-shader-cache needs the GXM backend (--vita-gpu=gxm, the play profile's)");
+            argsExit();
+        }
+        twv::vita::telemetryEvent("shader_cache_requested", shaderCache);
     }
     if (osForgetMode >= 0) { // any renderer: the side tables are the game's
         if (!OSSetSyncForgetMode || !OSSetSyncForgetMode(osForgetMode)) {

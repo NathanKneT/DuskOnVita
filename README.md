@@ -298,7 +298,8 @@ port's own to `ux0:data/twilight-vita/vita_settings.json`.
 - Some textures flicker.
 - The first visit to an area stalls while its shaders compile, about 0.4 s for each new one on the
   console (32 of them, 14 s in all, on a first visit to four areas of Hyrule Field); later visits
-  don't. No prepared shader set ships with a release.
+  don't. No prepared shader set ships with a release. The next version says so on the screen while it
+  waits.
 - If the shader compiler still fails on a shader, that shader is not compiled again until the game
   restarts, so what needs it stays undrawn; the log (`runtime.jsonl`) says which and why.
 - A button with nothing on it is faded on the HUD, as in the original, and is hard to see on a

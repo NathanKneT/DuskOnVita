@@ -20,6 +20,7 @@
 #include "gfx_vgl/texture_upload_api.h"
 #include "gxm_compiler_heap.hpp"
 #include "gxm_compiler_policy.hpp"
+#include "gxm_compiler_pool.hpp"
 #include "gxm_memory.hpp"
 #include "gxm_shader_cache.hpp"
 #include "gxm_state.hpp"
@@ -27,6 +28,7 @@
 #include "runtime/telemetry.hpp"
 #include "ui/startup_canvas.hpp"
 #include "ui/startup_screen.hpp"
+#include "ui/wait_note.hpp"
 #include <psp2/display.h>
 #include <psp2/gxm.h>
 #include <psp2/kernel/clib.h>
@@ -265,6 +267,24 @@ SceShaccCgSourceFile* open_source(const char*,const SceShaccCgSourceLocation*,co
 // block or the mspace cannot be made, that module uses newlib's malloc. Measured on the console, the
 // private heap made compiles 3 to 6 times slower (gxm_compiler_heap.hpp). compileMutex covers every
 // use: compiles, the module's stop in a reload, and the heap's renewal.
+// --vita-shader-compiler-heap=pool|verify (before init, never with a private heap): the blocks come
+// from gxm_compiler_pool.hpp. verify compiles every stage twice, once with each block straight from
+// newlib and once from the pool, times both and compares the two programs; newlib's is used.
+enum class CompilerMemory:uint8_t {Newlib,Pool,Verify};
+CompilerMemory compilerMemory=CompilerMemory::Newlib;
+CompilerPool compilerPool;
+bool compilerFromPool=false; // in the compile running now
+uint32_t compilerCompared=0,compilerDifferent=0;
+// The pool has no lock: compileMutex allows one compile at a time, and its requests must come from the
+// thread that runs it. One that lies outside that thread's stack is counted (expected 0).
+constexpr uintptr_t CompileStackBytes=512u<<10; // the GX worker's
+uintptr_t compileStack=0; // where run_compiler stands on its stack, 0 between compiles
+uint32_t compilerOtherThreads=0;
+void count_other_thread() {
+    const char here=0;
+    const uintptr_t at=reinterpret_cast<uintptr_t>(&here);
+    if(compileStack && compileStack-at>CompileStackBytes)++compilerOtherThreads; // stacks grow down
+}
 uint32_t compilerHeapBytes=0; // 0: newlib's malloc; --vita-shader-compiler-heap (test only) before init
 uint32_t compilerHeapReserve=0;
 SceUID compilerHeapBlock=-1;
@@ -306,6 +326,10 @@ void drop_compiler_heap() {
 // Before each load: with the test switch a new private heap, else (or when it cannot be made)
 // newlib's malloc; one gxm_compiler_heap receipt.
 void use_compiler_heap() {
+    if(compilerMemory!=CompilerMemory::Newlib) {
+        twv::vita::telemetryText("gxm_compiler_heap",compilerMemory==CompilerMemory::Pool?"pool":"newlib and pool, compared");
+        return;
+    }
     char why[32]="",text[64];
     const bool made=compilerHeapBytes && create_compiler_heap(why,sizeof why);
     compiler_heap_receipt(text,sizeof text,made,compilerHeapBytes,why);
@@ -325,7 +349,12 @@ uint32_t compileAllocs=0,compileUnalignedAllocs=0; // in the compile running now
 uint64_t compiler_heap_in_use() {return compilerHeapInUse>compilerLiveBytes?compilerHeapInUse:compilerLiveBytes;}
 void* compiler_malloc(unsigned int size) {
     void* p=nullptr;size_t held=0;
-    if(compilerHeap) {
+    if(compilerMemory!=CompilerMemory::Newlib) {
+        uint32_t bytes=0;
+        count_other_thread();
+        p=compilerFromPool?compilerPool.allocate(size,bytes):compilerPool.alone(size,bytes);
+        held=bytes;
+    } else if(compilerHeap) {
         uint32_t rounded=0;
         if(compiler_request_bytes(size,rounded)) {
             p=sceClibMspaceMemalign(compilerHeap,CompilerAlignment,rounded);
@@ -346,7 +375,11 @@ void compiler_free(void* p) {
     if(!p)return;
     if(compilerUnloading)++compilerUnloadFrees;
     size_t n=0;
-    if(compilerHeap) {
+    if(compilerMemory!=CompilerMemory::Newlib) {
+        count_other_thread();
+        n=compilerPool.release(p);
+        if(!n){++compilerForeignFrees;return;}
+    } else if(compilerHeap) {
         if(!in_heap(p,compilerHeapBase,compilerHeapBytes)){++compilerForeignFrees;return;}
         n=sceClibMspaceMallocUsableSize(p);
         sceClibMspaceFree(compilerHeap,p);
@@ -468,10 +501,10 @@ bool valid_gxp(const std::vector<unsigned char>& blob) {
     const auto* program=reinterpret_cast<const SceGxmProgram*>(blob.data());
     return sceGxmProgramCheck(program)==0 && sceGxmProgramGetSize(program)<=blob.size();
 }
-struct CompileResult {std::vector<unsigned char> gxp;CompileVerdict verdict;const char* why;};
+struct CompileResult {std::vector<unsigned char> gxp;CompileVerdict verdict=CompileVerdict::CompilerFailure;const char* why="";};
 // injected (--vita-shader-compiler-reload=fail:N, test only): the compile runs, then its result is
 // replaced by an internal error, as the console's failure looked.
-CompileResult compile_once(uint32_t stage,bool injected) {
+CompileResult run_compiler(uint32_t stage,bool injected,uint32_t& us) {
     SceShaccCgCompileOptions options;
     sceShaccCgInitializeCompileOptions(&options);
     // vitaGL's settings (vitaShaRK SHARK_OPT_FAST, fastmath, fastint, LOG_ERRORS warnings);
@@ -488,12 +521,17 @@ CompileResult compile_once(uint32_t stage,bool injected) {
     callbacks.openFile=open_source;
     compileAllocFailed=false;compileAllocs=0;compileUnalignedAllocs=0;
     const uint64_t allocFailuresBefore=compilerAllocFailures;
+    compileStack=reinterpret_cast<uintptr_t>(&options);
+    const uint64_t start=twv::vita::processTimeUs();
     const SceShaccCgCompileOutput* out=sceShaccCgCompileProgram(&options,&callbacks,0);
+    us=uint32_t(twv::vita::processTimeUs()-start);
+    compileStack=0;
     {   // Allocator sanity check, once per compile (compiles are rare: hundreds of ms each).
         char text[96];
-        std::snprintf(text,sizeof text,"%s: %u allocations, %u not 16-byte aligned, %u NULL",
-                      stage==StageVertex?"vertex":"fragment",unsigned(compileAllocs),unsigned(compileUnalignedAllocs),
-                      unsigned(compilerAllocFailures-allocFailuresBefore));
+        std::snprintf(text,sizeof text,"%s: %u allocations%s, %u not 16-byte aligned, %u NULL, %u ms",
+                      stage==StageVertex?"vertex":"fragment",unsigned(compileAllocs),compilerFromPool?" (pool)":"",
+                      unsigned(compileUnalignedAllocs),unsigned(compilerAllocFailures-allocFailuresBefore),
+                      unsigned((us+500)/1000));
         twv::vita::telemetryText("shader_compiler_allocs",text);
     }
     CompileResult r{{},CompileVerdict::CompilerFailure,"no output"};
@@ -524,6 +562,30 @@ CompileResult compile_once(uint32_t stage,bool injected) {
     }
     if(r.verdict!=CompileVerdict::Program)r.gxp.clear();
     return r;
+}
+CompileResult compile_once(uint32_t stage,bool injected) {
+    uint32_t us=0;
+    if(compilerMemory!=CompilerMemory::Verify) {
+        compilerFromPool=compilerMemory==CompilerMemory::Pool;
+        return run_compiler(stage,injected,us);
+    }
+    // Both ways, each going first in turn: what the first run leaves in the caches helps the second.
+    CompileResult results[2];uint32_t times[2]={};
+    for(unsigned run=0;run<2;++run) {
+        const unsigned pool=run^(compilerCompared&1);
+        compilerFromPool=pool!=0;
+        results[pool]=run_compiler(stage,injected,times[pool]);
+    }
+    ++compilerCompared;
+    const bool same=results[0].verdict==results[1].verdict && results[0].gxp==results[1].gxp;
+    compilerDifferent+=!same;
+    char text[120];
+    std::snprintf(text,sizeof text,"%s: newlib %u us, pool %u us, %s (%u and %u bytes)",
+                  stage==StageVertex?"vertex":"fragment",unsigned(times[0]),unsigned(times[1]),
+                  !same?"DIFFERENT":results[0].gxp.empty()?"both failed":"the same program",
+                  unsigned(results[0].gxp.size()),unsigned(results[1].gxp.size()));
+    twv::vita::telemetryText("shader_compiler_compared",text);
+    return std::move(results[0]);
 }
 // runtime/area_probe.cpp: the kernel's error when the semaphore probe at an area change could not
 // make one (0 while it could), read by real_compiler_failure. Set from the game thread.
@@ -651,6 +713,24 @@ std::unordered_map<uint64_t,std::unique_ptr<Stage>> stages;
 std::unordered_set<uint64_t> failedStages;
 uint64_t stageFailuresSkipped=0;
 bool stageRetryable=false,programRetryable=false;
+// --vita-shader-cache=off (test only, before init): stages are neither read from the memory card nor
+// written to it, and a warm-up file is not prepared, so every session compiles what it meets, as a
+// first visit does.
+bool stageCache=true;
+// The first visit to an area compiles most of its stages in one frame (console, 28 Nov: 53 of them,
+// 24.7 s). Once a frame has compiled for a second, the picture on the display says what is going on;
+// the next frame's picture replaces it. Called before each compile.
+constexpr uint64_t WaitNoteUs=1000000;
+uint64_t compileFrame=0,compileFrameUs=0;uint32_t compileFrameStages=0,waitNotes=0;
+void note_long_wait() {
+    // The start-up screen is on the display until the first frame's flip, in a buffer of its own shape.
+    if(initializing || frameSerial<2)return;
+    if(compileFrame!=frameSerial){compileFrame=frameSerial;compileFrameUs=0;compileFrameStages=0;}
+    if(compileFrameUs<WaitNoteUs || !displayMemory[frontBuffer].base)return;
+    ++waitNotes;
+    twv::ui::draw_wait_note({static_cast<uint32_t*>(displayMemory[frontBuffer].base),int(renderWidth),
+                             int(renderHeight),int(renderStride)},compileFrameStages);
+}
 Stage* acquire_stage(uint32_t stage,const char* source) {
     stageRetryable=false;
     // Loaded once is enough: memory and disk hits need only the fingerprint, compile_gxp checks the
@@ -664,7 +744,7 @@ Stage* acquire_stage(uint32_t stage,const char* source) {
     const uint64_t sourceHash=source_hash(source);
     char path[192];cache_path(path,sizeof path,GxpRoot,stage,key);
     auto entry=std::make_unique<Stage>();entry->stage=stage;
-    if(FILE* file=std::fopen(path,"rb")) {
+    if(FILE* file=stageCache?std::fopen(path,"rb"):nullptr) {
         std::vector<unsigned char> bytes;unsigned char chunk[8192];size_t n;
         while((n=std::fread(chunk,1,sizeof chunk,file))>0 && bytes.size()<(1u<<20))bytes.insert(bytes.end(),chunk,chunk+n);
         std::fclose(file);
@@ -677,7 +757,10 @@ Stage* acquire_stage(uint32_t stage,const char* source) {
     }
     if(entry->gxp.empty()) {
         bool remember=false;
+        note_long_wait();
+        const uint64_t compileStart=twv::vita::processTimeUs();
         entry->gxp=compile_gxp(stage,source,remember);
+        compileFrameUs+=twv::vita::processTimeUs()-compileStart;++compileFrameStages;
         if(entry->gxp.empty()) { // compile_gxp returns only programs sceGxmProgramCheck accepted
             ++stageFailures;twv::vita::telemetryText("gxm_stage_failure",stage==StageVertex?"vertex":"fragment");
             if(remember)failedStages.insert(key);
@@ -685,8 +768,8 @@ Stage* acquire_stage(uint32_t stage,const char* source) {
             return nullptr;
         }
         ++stageCompiles;
-        make_dirs(stage,key);
-        if(FILE* file=std::fopen(path,"wb")) {
+        if(stageCache)make_dirs(stage,key);
+        if(FILE* file=stageCache?std::fopen(path,"wb"):nullptr) {
             const auto header=make_header(stage,key,sourceHash,uint32_t(entry->gxp.size()));
             const bool written=std::fwrite(&header,sizeof header,1,file)==1 &&
                 std::fwrite(entry->gxp.data(),1,entry->gxp.size(),file)==entry->gxp.size();
@@ -1367,7 +1450,8 @@ int gxm_init() {
     // What the warm-up keeps resident (malloc heap and the stage map's GXP bytes), for bundle sizing.
     const auto heapBefore=twv::gpu::cpu_heap_usage();
     twv::vita::startupProgressBegin(displayMemory[frontBuffer].base,0);
-    twv::vgl::prepare_shader_cache(twv::vgl::shader_bundle_path(),
+    // With --vita-shader-cache=off every place is a first visit: nothing is prepared.
+    if(stageCache)twv::vgl::prepare_shader_cache(twv::vgl::shader_bundle_path(),
         [](uint32_t stage,const char* source)->uint32_t{return acquire_stage(stage,source)?1u:0u;},[](uint32_t){},
         [](uint32_t done,uint32_t total){
             warmupDone=done;warmupTotal=total;
@@ -1525,6 +1609,15 @@ void gxm_report() {
     twv::vita::telemetryEvent("gxm_compiler_heap_reloads",compilerReloads.heapReloads);
     twv::vita::telemetryEvent("gxm_compiler_heap_peak_bytes",compilerHeapPeakBytes);
     twv::vita::telemetryEvent("gxm_compiler_foreign_frees",compilerForeignFrees);
+    if(compilerMemory!=CompilerMemory::Newlib) {
+        twv::vita::telemetryEvent("gxm_compiler_pool_bytes",compilerPool.chunk_bytes());
+        twv::vita::telemetryEvent("gxm_compiler_other_threads",compilerOtherThreads);
+    }
+    if(compilerMemory==CompilerMemory::Verify) {
+        twv::vita::telemetryEvent("gxm_compiler_compared",compilerCompared);
+        twv::vita::telemetryEvent("gxm_compiler_different",compilerDifferent);
+    }
+    if(waitNotes)twv::vita::telemetryEvent("gxm_shader_wait_notes",waitNotes);
     twv::vita::telemetryEvent("gxm_compiler_ready",compilerReady);
     twv::vita::telemetryEvent("gxm_stage_failures_skipped",stageFailuresSkipped);
     if(compilerReloads.failEvery)twv::vita::telemetryEvent("gxm_compiler_injected_failures",compilerReloads.injected);
@@ -2007,6 +2100,18 @@ extern "C" int twv_gxm_shader_compiler_heap_select(unsigned mib) {
     if(ready || !compiler_heap_size_ok(mib))return 0;
     compilerHeapBytes=uint32_t(mib)<<20;
     compilerHeapReserve=compiler_heap_reserve(compilerHeapBytes);
+    return 1;
+}
+// --vita-shader-compiler-heap=newlib|pool|verify (main_vita.cpp), before init: 0, 1 or 2.
+extern "C" int twv_gxm_shader_compiler_memory_select(int memory) {
+    if(ready || memory<0 || memory>2)return 0;
+    compilerMemory=CompilerMemory(memory);
+    return 1;
+}
+// --vita-shader-cache=on|off (main_vita.cpp, test only), before init.
+extern "C" int twv_gxm_shader_cache_select(int on) {
+    if(ready)return 0;
+    stageCache=on!=0;
     return 1;
 }
 // runtime/area_probe.cpp (game thread), when the area-change semaphore probe could not make one:

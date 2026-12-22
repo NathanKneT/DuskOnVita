@@ -73,6 +73,7 @@ struct EntryState {
     int compilerReload = -1; // twv_gxm_shader_compiler_reload_select's arguments, -1 when not called
     int compilerFail = -1;
     int compilerHeap = -1; // twv_gxm_shader_compiler_heap_select's argument, -1 when not called
+    int compilerMemory = -1, shaderCache = -1; // the same for ..._memory_select and twv_gxm_shader_cache_select
     int osForget = -1;     // OSSetSyncForgetMode's argument, -1 when not called
     // settingsConfigure (ui/settings_screen.cpp): what the settings page is given.
     bool configured = false;
@@ -333,6 +334,12 @@ extern "C" int twv_gxm_shader_compiler_reload_select(unsigned every, int fail) {
 extern "C" int twv_gxm_shader_compiler_heap_select(unsigned mib) {
     state.compilerHeap = int(mib); return mib >= 4 && mib <= 64;
 }
+extern "C" int twv_gxm_shader_compiler_memory_select(int memory) {
+    state.compilerMemory = memory; return memory >= 0 && memory <= 2;
+}
+extern "C" int twv_gxm_shader_cache_select(int on) {
+    state.shaderCache = on; return 1;
+}
 // --vita-os-forget (patches/dusklight/0079, Dusklight's stubs.cpp): a test switch for any renderer.
 extern "C" int OSSetSyncForgetMode(int mode) {
     state.osForget = mode; return mode >= 0 && mode <= 2;
@@ -547,6 +554,26 @@ int main() {
                             "--vita-gpu=vgl --vita-shader-compiler-heap=8"}) {
         checkRejected(run(bad));
         assert(state.compilerHeap == -1);
+    }
+    // The compiler's pool and the shader cache keep the play profile; not typed, nothing is asked for.
+    fixedTicks = -1;
+    assert(run("--vita-shader-compiler-heap=verify --vita-shader-cache=off") == 7 && state.text.at("play_profile") == "on");
+    assert(state.compilerMemory == 2 && state.shaderCache == 0 && state.compilerHeap == -1 && fixedTicks == 2);
+    assert(state.events.at("shader_compiler_memory_requested") == 2 && state.events.at("shader_cache_requested") == 0);
+    assert(state.gpuBackend == 1 && state.gpuFeatures == 79u + PlayGxmAdditions);
+    assert(run("--vita-shader-compiler-heap=pool --vita-shader-compiler-reload=3") == 7 && state.compilerMemory == 1 &&
+           state.compilerReload == 3 && state.shaderCache == -1);
+    assert(run("--vita-shader-cache=on --vita-shader-compiler-heap=newlib") == 7 && state.compilerMemory == 0 &&
+           state.shaderCache == 1);
+    assert(run(nullptr) == 7 && state.compilerMemory == -1 && state.shaderCache == -1);
+    for (const char* bad : {"--vita-profile=off --vita-shader-compiler-heap=pool", "--vita-gpu=vgl --vita-shader-cache=off",
+                            "--vita-shader-compiler-heap=pool --vita-shader-compiler-heap=6",
+                            "--vita-shader-compiler-heap=6 --vita-shader-compiler-heap=pool",
+                            "--vita-shader-compiler-heap=pool --vita-shader-compiler-heap=pool",
+                            "--vita-shader-compiler-heap=Pool", "--vita-shader-cache=", "--vita-shader-cache=0",
+                            "--vita-shader-cache=off --vita-shader-cache=on"}) {
+        checkRejected(run(bad));
+        assert(state.compilerMemory == -1 && state.shaderCache == -1);
     }
     // --vita-os-forget keeps the play profile too, alone and beside another test switch; not typed,
     // Dusklight keeps its default (on) and no receipt is written.

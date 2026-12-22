@@ -703,6 +703,14 @@ ${CXX:-g++} -std=c++20 -O1 -g -Wall -Wextra -Werror -fsanitize=address,undefined
 ${CXX:-g++} -std=c++20 -O1 -g -Wall -Wextra -Werror -fsanitize=address,undefined \
   -I "$repo/platform/vita" "$repo/tests/shader_recovery_test.cpp" -o "$out/shader_recovery_test"
 "$out/shader_recovery_test"
+# The shader compiler's pool (--vita-shader-compiler-heap=pool): 720,000 requests, blocks whole and apart.
+${CXX:-g++} -std=c++20 -O1 -g -Wall -Wextra -Wpedantic -Werror -fsanitize=address,undefined \
+  -I "$repo/platform/vita" "$repo/tests/compiler_pool_test.cpp" -o "$out/compiler_pool_test"
+"$out/compiler_pool_test"
+# The line shown while shaders compile: whole at the four render sizes, and nothing drawn outside.
+${CXX:-g++} -std=c++20 -O1 -g -Wall -Wextra -Wpedantic -Werror -fsanitize=address,undefined \
+  -I "$repo/platform/vita" "$repo/tests/wait_note_test.cpp" -o "$out/wait_note_test"
+"$out/wait_note_test"
 # Vita fixed game ticks (patches/dusklight/0015) on the pinned game clock and Aurora's clock.
 mkdir -p "$out/clock/src/dusk" "$out/clock/src/m_Do"
 cp "$repo/external/dusklight/src/dusk/game_clock.cpp" "$repo/external/dusklight/src/dusk/game_clock.h" "$out/clock/src/dusk/"
