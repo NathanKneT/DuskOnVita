@@ -17,6 +17,7 @@
 #include <fstream>
 #include <set>
 #include <string>
+#include <sys/stat.h>
 #include <unistd.h>
 #include <vector>
 
@@ -607,6 +608,18 @@ void storage() {
     std::filesystem::remove(temp);
     std::ofstream(path) << std::string(VitaSettingsLimit + 10, ' ');
     assert(read_vita_settings(path.c_str(), temp.c_str(), got) == -1);
+    // A read that fails is not an empty file (here: a folder).
+    assert(read_vita_settings(dir.string().c_str(), nullptr, got) == -1);
+    // The old file is gone and the new one cannot be renamed (here: onto another disk): it stays under its
+    // temporary name, which the next read uses.
+    struct stat here, there;
+    if (::stat(dir.string().c_str(), &here) == 0 && ::stat("/dev/shm", &there) == 0 && here.st_dev != there.st_dev) {
+        const std::string far = "/dev/shm/twv-settings-" + std::to_string(::getpid()) + ".json";
+        std::ofstream(far) << "{}";
+        assert(!write_vita_settings(s, far.c_str(), temp.c_str()));
+        assert(!std::filesystem::exists(far) && std::filesystem::exists(temp));
+        assert(read_vita_settings(far.c_str(), temp.c_str(), got) == 1 && got.renderScale == 50);
+    }
     std::filesystem::remove_all(dir);
     std::puts("settings_page_test: vita_settings.json round trip, chosen keys only, bad values, atomic write");
 }

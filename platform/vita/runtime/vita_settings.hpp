@@ -229,8 +229,9 @@ inline int read_vita_settings(const char* path, const char* temp, VitaSettings& 
     char text[VitaSettingsLimit + 1];
     const std::size_t n = std::fread(text, 1, VitaSettingsLimit, file);
     const bool tooLong = n == VitaSettingsLimit && std::fgetc(file) != EOF;
+    const bool failed = std::ferror(file) != 0;
     std::fclose(file);
-    if (tooLong) return -1;
+    if (tooLong || failed) return -1;
     text[n] = 0;
     out = parse_vita_settings(text, problems);
     return 1;
@@ -253,7 +254,8 @@ inline StartSettings start_settings(bool sequenceRun, const char* path, const ch
 
 // Writes the chosen values: `temp`, then renamed over `path`. Where a rename cannot replace an
 // existing file, the old file is removed and the rename tried once more. True when `path` holds
-// the new text.
+// the new text. If the old file is gone and `temp` cannot take its place, `temp` stays: the next
+// read uses it.
 inline bool write_vita_settings(const VitaSettings& s, const char* path, const char* temp) {
     char text[VitaSettingsLimit];
     const std::size_t n = format_vita_settings(s, text, sizeof text);
@@ -268,9 +270,9 @@ inline bool write_vita_settings(const VitaSettings& s, const char* path, const c
         return false;
     }
     if (std::rename(temp, path) == 0) return true;
-    std::remove(path);
+    const bool removed = std::remove(path) == 0;
     if (std::rename(temp, path) == 0) return true;
-    std::remove(temp);
+    if (!removed) std::remove(temp);
     return false;
 }
 
