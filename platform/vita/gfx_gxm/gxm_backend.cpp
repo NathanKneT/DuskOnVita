@@ -25,6 +25,7 @@
 #include "gxm_compiler_pool.hpp"
 #include "gxm_memory.hpp"
 #include "gxm_shader_cache.hpp"
+#include "gxm_stage_pack.hpp"
 #include "gxm_state.hpp"
 #include "gxm_timing.hpp"
 #include "runtime/telemetry.hpp"
@@ -82,6 +83,7 @@ uint32_t texturePoolBytes=TexturePoolBytes; // --vita-gxm-texture-pool (test onl
 constexpr uint32_t TextureAlignment=256,ResidentAlignment=16;
 constexpr uint32_t QuadTableQuads=16384; // 65536 vertices
 constexpr const char* GxpRoot="ux0:data/twilight-vita/gxp_cache";
+constexpr const char* PackPath="ux0:data/twilight-vita/gxp_cache/stages.bin";
 
 struct Block {SceUID uid=-1;void* base=nullptr;uint32_t size=0;};
 struct DisplayData {void* address;uint64_t frame;}; // frame: for the GPU timing diagnostic
@@ -731,6 +733,36 @@ bool stageRetryable=false,programRetryable=false;
 // written to it, and a warm-up file is not prepared, so every session compiles what it meets, as a
 // first visit does.
 bool stageCache=true;
+// --vita-shader-cache=pack (before init): the stages are also in one file (gxm_stage_pack.hpp), read at the start.
+// What a session compiled, or took from a file of its own, joins it when PackClock says so.
+bool stagePackOn=false,stagePackSaves=true; // saves: not after one has failed
+StagePack stagePack;
+PackClock packClock;
+uint64_t stagePackHits=0,stagePackSaved=0;
+void load_pack() {
+    if(!stagePackOn)return;
+    const uint64_t start=twv::vita::processTimeUs();
+    stagePack.load(PackPath);
+    char text[80];
+    std::snprintf(text,sizeof text,"records=%u kib=%u us=%u",unsigned(stagePack.records()),unsigned(stagePack.bytes()>>10),
+                  unsigned(twv::vita::processTimeUs()-start));
+    twv::vita::telemetryText("gxm_stage_pack",text);
+}
+void save_pack() {
+    const uint32_t records=stagePack.unsaved();
+    if(!records || !stagePackSaves)return;
+    const uint64_t start=twv::vita::processTimeUs();
+    mkdir(GxpRoot,0777);
+    const bool saved=stagePack.save(PackPath);
+    if(saved)stagePackSaved+=records;
+    else stagePackSaves=false; // no room on the card: this session goes on with the single files, and what it has read
+    char text[80];
+    std::snprintf(text,sizeof text,"%s records=%u us=%u",saved?"saved":"failed",records,unsigned(twv::vita::processTimeUs()-start));
+    twv::vita::telemetryText("gxm_stage_pack_save",text);
+}
+void pack_frame() { // every frame's begin
+    if(stagePackOn && stagePackSaves && packClock.due(twv_vgl_area_changes(),stagePack.unsaved(),stagePack.whole()))save_pack();
+}
 // The first visit to an area compiles most of its stages in one frame (console, 28 Nov: 53 of them,
 // 24.7 s). Once a frame has compiled for a second, the picture on the display says what is going on;
 // the next frame's picture replaces it. Called before each compile.
@@ -843,7 +875,17 @@ Stage* acquire_stage(uint32_t stage,const char* source) {
     const uint64_t sourceHash=source_hash(source);
     char path[192];cache_path(path,sizeof path,GxpRoot,stage,key);
     auto entry=std::make_unique<Stage>();entry->stage=stage;
-    if(FILE* file=stageCache && !job?std::fopen(path,"rb"):nullptr) {
+    bool packed=false;
+    if(stagePackOn && !job) {
+        uint32_t size=0;
+        if(const auto* gxp=stagePack.find(stage,key,sourceHash,size)) {
+            entry->gxp.assign(gxp,gxp+size);
+            packed=valid_gxp(entry->gxp);
+            if(packed)++stagePackHits;
+            else entry->gxp.clear();
+        }
+    }
+    if(FILE* file=stageCache && !job && !packed?std::fopen(path,"rb"):nullptr) {
         std::vector<unsigned char> bytes;unsigned char chunk[8192];size_t n;
         while((n=std::fread(chunk,1,sizeof chunk,file))>0 && bytes.size()<(1u<<20))bytes.insert(bytes.end(),chunk,chunk+n);
         std::fclose(file);
@@ -880,6 +922,7 @@ Stage* acquire_stage(uint32_t stage,const char* source) {
     }
     if(!ok(sceGxmShaderPatcherRegisterProgram(patcher,entry->program(),&entry->id),"RegisterProgram"))return nullptr;
     twv::vgl::observe_shader_compile(twv::vita::processTimeUs()-start);
+    if(stagePackOn && stagePackSaves && !packed)stagePack.add(stage,key,sourceHash,entry->gxp);
     stageGxpBytes+=entry->gxp.size();
     return stages.emplace(key,std::move(entry)).first->second.get();
 }
@@ -1545,6 +1588,7 @@ int gxm_init() {
         }
         twv::vita::telemetryEvent("gxm_probe_setter_mismatches",mismatches);
     }
+    load_pack();
     clearVs=acquire_stage(StageVertex,ClearVertexSource);clearFs=acquire_stage(StageFragment,ClearFragmentSource);
     if(!clearVs || !clearFs){ready=false;twv::vita::telemetryText("gfx_init_failure","GXM clear programs");return 0;}
     clearDepthParam=sceGxmProgramFindParameterByName(clearVs->program(),"depth");
@@ -1603,12 +1647,14 @@ void gxm_shutdown() {
         timingOn=false;
     }
     background_stop();
+    save_pack();
     ready=false; // process-lifetime pools end with the app, as for vitaGL
 }
 void gxm_begin() {
     if(!ready || inScene)return;
     const uint64_t frame=++frameSerial;
     background_frame();
+    pack_frame();
     const uint64_t waitedBefore=frameWaitUs;
     wait_frame(frame>FrameRing::Slots?frame-FrameRing::Slots:0,frameWaits);
     if(timingOn) {
@@ -1745,6 +1791,10 @@ void gxm_report() {
     twv::vita::telemetryEvent("gxm_stage_compiles",stageCompiles);
     twv::vita::telemetryEvent("gxm_stage_disk_hits",stageDiskHits);
     twv::vita::telemetryEvent("gxm_stage_disk_rejects",stageDiskRejects);
+    if(stagePackHits || stagePackSaved) {
+        twv::vita::telemetryEvent("gxm_stage_pack_hits",stagePackHits);
+        twv::vita::telemetryEvent("gxm_stage_pack_saved",stagePackSaved);
+    }
     twv::vita::telemetryEvent("gxm_stage_memory_hits",stageMemoryHits);
     twv::vita::telemetryEvent("gxm_stage_failures",stageFailures);
     twv::vita::telemetryEvent("gxm_stages_resident",stages.size());
@@ -2299,10 +2349,10 @@ extern "C" int twv_gxm_shader_compiler_memory_select(int memory) {
     compilerMemory=CompilerMemory(memory);
     return 1;
 }
-// --vita-shader-cache=on|off (main_vita.cpp, test only), before init.
-extern "C" int twv_gxm_shader_cache_select(int on) {
-    if(ready)return 0;
-    stageCache=on!=0;
+// --vita-shader-cache=off|on|pack (main_vita.cpp), before init: 0, 1 or 2.
+extern "C" int twv_gxm_shader_cache_select(int mode) {
+    if(ready || mode<0 || mode>2)return 0;
+    stageCache=mode!=0;stagePackOn=mode==2;
     return 1;
 }
 // runtime/area_probe.cpp (game thread), when the area-change semaphore probe could not make one:

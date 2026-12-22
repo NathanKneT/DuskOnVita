@@ -728,6 +728,11 @@ ${CXX:-g++} -std=c++20 -O1 -g -Wall -Wextra -Werror -fsanitize=address,undefined
   -I "$repo/platform/vita" -I "$work/deps/xxhash" \
   "$repo/tests/gxm_state_test.cpp" -o "$out/gxm_state_test"
 "$out/gxm_state_test"
+# The compiled stages in one file: the same bytes, whatever happened to the file.
+${CXX:-g++} -std=c++20 -O1 -g -Wall -Wextra -Werror -fsanitize=address,undefined \
+  -I "$repo/platform/vita" -I "$work/deps/xxhash" \
+  "$repo/tests/gxm_stage_pack_test.cpp" -o "$out/gxm_stage_pack_test"
+"$out/gxm_stage_pack_test" "$out"
 ${CXX:-g++} -std=c++20 -O1 -g -Wall -Wextra -Werror -fsanitize=address,undefined \
   -I "$repo/platform/vita" "$repo/tests/decode_probe_test.cpp" -o "$out/decode_probe_test"
 "$out/decode_probe_test"

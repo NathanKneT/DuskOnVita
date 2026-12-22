@@ -181,7 +181,8 @@ switches below.
   for the copy of the screen of `--vita-gxm-screen-copy`, once per opening of a menu.
 - **Shaders:** the same generated Cg, compiled with the console's own `libshacccg` and vitaGL's
   settings, cached as GXP files in `ux0:data/twilight-vita/gxp_cache/` (keyed by source, options and
-  compiler, checked with `sceGxmProgramCheck` before use). The warm-up bundle fills the same cache.
+  compiler, checked with `sceGxmProgramCheck` before use). The warm-up bundle fills the same cache. With
+  `--vita-shader-cache=pack` they are in one file as well, read at the start (`gfx_gxm/gxm_stage_pack.hpp`).
   The compiler allocates with newlib's `malloc` and `free`, exactly as 0.9.0 (8-byte aligned, no
   header), 10,000 to 216,000 allocations per compile (in the middle 84,000 for a vertex shader and
   33,000 for a fragment shader); a real compile takes about 0.5 s on average with

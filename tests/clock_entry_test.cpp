@@ -577,12 +577,13 @@ int main() {
            state.compilerReload == 3 && state.shaderCache == -1);
     assert(run("--vita-shader-cache=on --vita-shader-compiler-heap=newlib") == 7 && state.compilerMemory == 0 &&
            state.shaderCache == 1);
+    assert(run("--vita-shader-cache=pack") == 7 && state.shaderCache == 2 && state.text.at("play_profile") == "on");
     assert(run(nullptr) == 7 && state.compilerMemory == -1 && state.shaderCache == -1);
     for (const char* bad : {"--vita-profile=off --vita-shader-compiler-heap=pool", "--vita-gpu=vgl --vita-shader-cache=off",
                             "--vita-shader-compiler-heap=pool --vita-shader-compiler-heap=6",
                             "--vita-shader-compiler-heap=6 --vita-shader-compiler-heap=pool",
                             "--vita-shader-compiler-heap=pool --vita-shader-compiler-heap=pool",
-                            "--vita-shader-compiler-heap=Pool", "--vita-shader-cache=", "--vita-shader-cache=0",
+                            "--vita-shader-compiler-heap=Pool", "--vita-shader-cache=", "--vita-shader-cache=0", "--vita-shader-cache=2",
                             "--vita-shader-cache=off --vita-shader-cache=on"}) {
         checkRejected(run(bad));
         assert(state.compilerMemory == -1 && state.shaderCache == -1);

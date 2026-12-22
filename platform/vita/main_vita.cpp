@@ -700,8 +700,9 @@ int main(int, char**) {
     // =verify: every shader compiled with newlib's malloc and with the pool, timed and compared.
     long compilerHeapMib = 0;
     int compilerMemory = -1; // 0 newlib, 1 pool, 2 verify; -1 when not typed
-    // --vita-shader-cache=off (test only, gfx_gxm/gxm_backend.cpp): compiled shaders are neither read
-    // from the memory card nor written to it: every place is a first visit. GXM only.
+    // --vita-shader-cache=on|pack|off (gfx_gxm/gxm_backend.cpp): compiled shaders each in a file of their own, or
+    // also in one file read at the start; =off (test only): neither read from the memory card nor written to it,
+    // every place is a first visit. GXM only.
     int shaderCache = -1;
     // --vita-disc-reads=stdio|direct (disc/disc_file.hpp): the game's reads of the disc image through SDL and the
     // C library, 1 KiB at a time, or each one read of the file.
@@ -874,12 +875,14 @@ int main(int, char**) {
                 continue;
             }
             if (std::strncmp(token, "--vita-shader-cache=", 20) == 0) {
-                const int on = std::strcmp(token + 20, "on") == 0 ? 1 : std::strcmp(token + 20, "off") == 0 ? 0 : -1;
-                if (shaderCache >= 0 || on < 0) {
-                    argsError("--vita-shader-cache needs on or off, once");
+                const char* value = token + 20;
+                const int mode = std::strcmp(value, "on") == 0 ? 1 : std::strcmp(value, "pack") == 0 ? 2 :
+                                 std::strcmp(value, "off") == 0 ? 0 : -1;
+                if (shaderCache >= 0 || mode < 0) {
+                    argsError("--vita-shader-cache needs on, pack or off, once");
                     argsExit();
                 }
-                shaderCache = on;
+                shaderCache = mode;
                 continue;
             }
             if (std::strncmp(token, "--vita-os-forget=", 17) == 0) {
