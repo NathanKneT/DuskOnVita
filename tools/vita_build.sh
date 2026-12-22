@@ -33,7 +33,9 @@ for p in "$repo"/patches/*/*.patch; do
   while read -r f; do patched+=("$dir/$f"); echo "/$dir/$f" >> "$exclude"; done \
     < <(sed -n 's#^+++ b/\([^[:space:]]*\).*#\1#p' "$p")
 done
-rsync -a --delete --exclude-from="$exclude" "$repo/" "$work/src/"
+# By content, and a changed file gets the current time: with the repository's own times, a work tree that
+# had built another branch kept the objects that were newer than the files they no longer matched.
+rsync -rlpgoDc --delete --exclude-from="$exclude" "$repo/" "$work/src/"
 # The source commit for the build version (cmake/BuildVersion.cmake): the mirror has no .git.
 {
   git -C "$repo" rev-parse --short=8 HEAD 2>/dev/null || echo unknown
