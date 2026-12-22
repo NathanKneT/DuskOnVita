@@ -49,6 +49,10 @@ struct Stats {
 void setHighPriority(bool on);
 bool highPriority();
 
+// "--vita-audio-core=2|3" (before open()): 3 asks for the core the system keeps for itself. It gives
+// it to games only with the CapUnlocker plugin; without it the worker stays on core 2, as with 2.
+void setLastCore(bool on);
+
 // "--vita-audio-pull=frame|subframe" (before open(); patches/dusklight/0067): how much the pull
 // function renders per call. frame (the default, as upstream): a whole sound frame, 800 samples
 // at 48 kHz, so two device buffers in three carry a frame's work and the third none. subframe:

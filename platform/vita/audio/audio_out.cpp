@@ -35,6 +35,7 @@ constexpr int kPriority = 0x10000100;
 // use. Lower numbers are higher priorities; 64 is the highest a user thread may have.
 constexpr int kHighPrioritySteps = 16;
 constexpr int kAffinity = 0x40000; // SCE_KERNEL_CPU_MASK_USER_2
+constexpr int kLastCore = 0x80000; // --vita-audio-core=3
 constexpr int kStackSize = 256 * 1024; // the DSP render (64 voices, reverb) runs on this thread
 
 struct State {
@@ -51,6 +52,7 @@ struct State {
     std::atomic<std::int32_t> deviceError{0};
     std::atomic<std::uint64_t> renderWallUs{0}, renderRunClocks{0}, lateWallUs{0}, lateRunClocks{0};
     std::atomic<bool> highPriority{false};
+    std::atomic<bool> lastCore{false};
     std::atomic<bool> subframePull{false};
     std::atomic<std::uint32_t> pulls{0}, buffersWithoutPull{0}, renderHist[8];
     std::atomic<std::uint64_t> putFrames{0};
@@ -164,7 +166,12 @@ bool open(int sampleRate, int channels, PullFn pull) {
     const bool high = gState.highPriority.load(std::memory_order_relaxed);
     const int opener = sceKernelGetThreadCurrentPriority();
     const int priority = !high || opener < 64 + kHighPrioritySteps ? kPriority : opener - kHighPrioritySteps;
-    const SceUID thread = sceKernelCreateThread("twv_audio_out", worker, priority, kStackSize, 0, kAffinity, nullptr);
+    SceUID thread = -1;
+    if (gState.lastCore.load(std::memory_order_relaxed)) {
+        thread = sceKernelCreateThread("twv_audio_out", worker, priority, kStackSize, 0, kLastCore, nullptr);
+        telemetryEvent("audio_core_3", thread < 0 ? thread : 1); // refused: 0x80028025
+    }
+    if (thread < 0) thread = sceKernelCreateThread("twv_audio_out", worker, priority, kStackSize, 0, kAffinity, nullptr);
     if (thread < 0) {
         telemetryEvent("audio_thread_error", thread);
         sceAudioOutReleasePort(port);
@@ -256,6 +263,7 @@ Stats stats() {
 }
 void setHighPriority(bool on) { gState.highPriority.store(on, std::memory_order_relaxed); }
 bool highPriority() { return gState.highPriority.load(std::memory_order_relaxed); }
+void setLastCore(bool on) { gState.lastCore.store(on, std::memory_order_relaxed); }
 void setSubframePull(bool on) { gState.subframePull.store(on, std::memory_order_relaxed); }
 bool subframePull() { return gState.subframePull.load(std::memory_order_relaxed); }
 std::int32_t threadId() { return gState.thread; }

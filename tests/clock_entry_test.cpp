@@ -59,6 +59,7 @@ struct EntryState {
     int gameResult = 7;
     bool quiet = false, gpuCalled = false;
     unsigned quietFrames = 0; // telemetryQuietFrames (--vita-receipts=brief)
+    bool audioCore3 = false;
     bool subframePull = false; // audio::setSubframePull (default with the play profile)
     int presentBg = -1, particlePalette = -1; // their selects (default on with the play profile)
     int gpuBackend = -1;
@@ -298,9 +299,10 @@ extern "C" void twv_vita_sync_loads_select(int) {}
 int cpuCounterCalls = 0, cpuCounterResult = 0;
 extern "C" int twv_vita_cpu_counters_start() { ++cpuCounterCalls; return cpuCounterResult; }
 extern "C" void twv_vita_place_select(float, float, float, int) {}
-// audio/audio_out.hpp: --vita-audio-priority.
+// audio/audio_out.hpp: --vita-audio-priority, --vita-audio-core.
 namespace twv::vita::audio {
 void setHighPriority(bool) {}
+void setLastCore(bool on) { state.audioCore3 = on; }
 void setSubframePull(bool on) { state.subframePull = on; }
 }
 extern "C" void twv_vita_fast_present_bg_select(int on) { state.presentBg = on; }
@@ -586,12 +588,16 @@ int main() {
     assert(run("--vita-profile=play --vita-fast-present-bg=off --vita-fast-particle-palette=off") == 7 &&
            state.presentBg == 0 && state.particlePalette == 0);
     assert(run("--vita-profile=play --vita-audio-pull=frame") == 7 && !state.subframePull);
+    // The sound's core is a player's choice (CapUnlocker): alone on the line it leaves the play profile on.
+    assert(run("--vita-audio-core=3") == 7 && state.audioCore3 && state.text.at("play_profile") == "on");
+    assert(run("--vita-audio-core=2") == 7 && !state.audioCore3 && state.text.at("play_profile") == "on");
     assert(run("--vita-profile=off") == 7 && !state.subframePull && state.presentBg == 0 && state.particlePalette == 0);
     assert(run("--vita-profile=off --stage R_SP01,4,2,0") == 7 && state.text.at("play_profile") == "off");
     assert(state.selections.empty() && !state.gpuCalled && state.gameArgs.size() == 7);
     for (const char* bad : {"--vita-profile=play --vita-gx-thread=on", "--vita-profile=play --vita-gpu=vgl",
                             "--vita-profile=maybe", "--vita-profile=off --vita-profile=off", "--vita-receipts=loud",
                             "--vita-ticks=sometimes", "--vita-ticks=fixed --vita-ticks=fixed",
+                            "--vita-audio-core=4", "--vita-audio-core=3 --vita-audio-core=3",
                             "--vita-ticks=single --vita-ticks=single", "--vita-ticks=fixed --vita-ticks=single",
                             "--vita-fast-shadow-collect=maybe", "--vita-fast-shadow-collect=",
                             "--vita-fast-shadow-collect=on --vita-fast-shadow-collect=on"})

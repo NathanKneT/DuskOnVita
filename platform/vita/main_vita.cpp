@@ -624,6 +624,8 @@ int main(int, char**) {
     int cpuCountersChoice = -1;
     // --vita-audio-priority=default|high (audio/audio_out.hpp): the sound thread's priority.
     int audioPriorityChoice = -1;
+    // --vita-audio-core=2|3 (audio/audio_out.hpp): 3 only with the CapUnlocker plugin, else 2 all the same.
+    int audioCoreChoice = -1;
     // --vita-audio-pull=frame|subframe (audio/audio_out.hpp): how much sound one render call makes.
     //   Default subframe with the play profile, frame otherwise.
     int audioPullChoice = -1;
@@ -730,6 +732,13 @@ int main(int, char**) {
             if (const int choice = wordOption(token, "--vita-audio-priority=", "default", "high", audioPriorityChoice)) {
                 if (choice < 0) {
                     argsError("--vita-audio-priority needs default or high, once");
+                    argsExit();
+                }
+                continue;
+            }
+            if (const int choice = wordOption(token, "--vita-audio-core=", "2", "3", audioCoreChoice)) {
+                if (choice < 0) {
+                    argsError("--vita-audio-core needs 2 or 3, once");
                     argsExit();
                 }
                 continue;
@@ -1140,6 +1149,7 @@ int main(int, char**) {
     if (stateDigestChoice == 1) twv::vita::telemetryText("state_digest", "on");
     twv_vita_sync_loads_select(syncLoadsChoice == 1);
     twv::vita::audio::setHighPriority(audioPriorityChoice == 1);
+    twv::vita::audio::setLastCore(audioCoreChoice == 1);
     // Default with the play profile since 13 Nov (after two console sessions that day: late sound
     // buffers in the Palace of Twilight 29 % -> 0.2 %, Hyrule Field 47 % -> 20 %, no crackle heard).
     const bool subframePull = audioPullChoice >= 0 ? audioPullChoice == 1 : playProfile;
