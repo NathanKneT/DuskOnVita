@@ -140,8 +140,13 @@ static void colours() {
     std::mt19937 r(5);
     MapShown shown;
     uint32_t w = 40, h = 30;
-    std::vector<uint8_t> px(size_t(w) * h, 4), palette(204 * 4), want, texture;
+    std::vector<uint8_t> px(size_t(w) * h, 4), palette(204 * 4), want, texture, oldPx, oldPalette;
     for (auto& c : palette) c = uint8_t(r());
+    const auto entry = [](const std::vector<uint8_t>& p, uint8_t index) {
+        uint32_t c = 0;
+        if (size_t(index) * 4 < p.size()) std::memcpy(&c, &p[size_t(index) * 4], 4);
+        return c;
+    };
     unsigned none = 0, some = 0, all = 0;
     bool current = false;
     for (unsigned frame = 0; frame < 6000; ++frame) {
@@ -149,22 +154,37 @@ static void colours() {
         case 0: case 1: case 2: // the cursor moves
             for (unsigned i = 0; i < 6; ++i) px[r() % px.size()] = uint8_t(r() % 210); // some past the palette's end
             break;
-        case 3: palette[r() % palette.size()] ^= uint8_t(1 + r() % 255); break; // used or not
+        case 3: // a colour changes, in use or not; now and then the ground's (4), which is on every row
+            palette[r() % 5 == 0 ? 4 * 4 + r() % 4 : r() % palette.size()] ^= uint8_t(1 + r() % 255);
+            break;
         case 4:
             if (r() % 40 == 0) {
                 w = 20 + r() % 40;
                 h = 10 + r() % 40;
-                px.assign(size_t(w) * h, uint8_t(r() % 210));
+                px.assign(size_t(w) * h, 4);
             }
             break;
         case 5: if (r() % 40 == 0) current = false; break; // another texture
         default: break;
         }
-        const uint32_t rows = shown.colour(current, px.data(), w, h, palette.data(), palette.size() / 4);
+        // The rows that have to be coloured again: another index, or an index whose colour changed.
+        uint32_t needed = h;
+        if (current && oldPx.size() == px.size()) {
+            needed = 0;
+            for (uint32_t y = 0; y < h; ++y) {
+                bool differs = false;
+                for (size_t i = size_t(y) * w; i < size_t(y + 1) * w; ++i)
+                    differs |= px[i] != oldPx[i] || entry(palette, px[i]) != entry(oldPalette, px[i]);
+                needed += differs;
+            }
+        }
+        const uint32_t rows = shown.colour(current && oldPx.size() == px.size(), px.data(), w, h, palette.data(), palette.size() / 4);
+        oldPx = px;
+        oldPalette = palette;
         want.resize(px.size() * 4);
         twv::vgl::map_colours(px.data(), px.size(), palette.data(), palette.size() / 4, want.data());
         assert(shown.rgba == want);
-        assert(rows <= h && (current || rows == h));
+        assert(rows == needed);
         if (rows) texture = shown.rgba; // the write that 0 rows leaves out
         assert(texture == want);
         current = true;
@@ -172,6 +192,17 @@ static void colours() {
     }
     assert(none > 1000 && some > 1000 && all > 100);
     std::printf("map_cache_test: colours as a full pass; unchanged %u, some rows %u, all rows %u\n", none, some, all);
+    // A border line that pulses on four rows: those four, every time.
+    px.assign(size_t(w) * h, 4);
+    for (uint32_t y = 7; y < 11; ++y) px[size_t(y) * w + 3 + y] = 0x2D;
+    shown.colour(false, px.data(), w, h, palette.data(), palette.size() / 4);
+    for (unsigned frame = 0; frame < 60; ++frame) {
+        ++palette[0x2D * 4 + 1];
+        assert(shown.colour(true, px.data(), w, h, palette.data(), palette.size() / 4) == 4);
+        want.resize(px.size() * 4);
+        twv::vgl::map_colours(px.data(), px.size(), palette.data(), palette.size() / 4, want.data());
+        assert(shown.rgba == want);
+    }
 }
 
 int main() {

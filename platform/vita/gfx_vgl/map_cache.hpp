@@ -6,8 +6,8 @@
 //     whose path is the same (runtime/map_key.hpp decides, on the game thread) starts from those
 //     pixels, and only what lies over the path is drawn: doors, icons, cursors.
 //   - MapShown: what the texture on screen was coloured from is kept too. A picture is compared with
-//     it row by row and only the rows that differ are coloured again; when nothing differs, pixels
-//     or colours in use, the texture is left alone.
+//     it row by row and only the rows that differ, or that use a colour that changed, are coloured
+//     again; when there are none, the texture is left alone.
 //
 // SDK-free: tests/map_cache_test.cpp.
 #include "map_raster.hpp"
@@ -99,37 +99,53 @@ public:
         const size_t pixels = size_t(w) * h;
         std::array<uint32_t, 256> table{};
         std::memcpy(table.data(), palette, std::min<size_t>(entries, 256) * 4);
-        bool all = !current || w != w_ || h != h_ || px_.size() != pixels;
-        for (unsigned i = 0; !all && i < 256; ++i) all = used_[i] && table[i] != table_[i];
+        const bool all = !current || w != w_ || h != h_ || px_.size() != pixels;
         if (all) {
             px_.resize(pixels);
             rgba.resize(pixels * 4);
-            used_.fill(0);
+            uses_.resize(h);
             w_ = w;
             h_ = h;
         }
+        Indices changed{};
+        bool recolour = false;
+        for (unsigned i = 0; i < 256; ++i)
+            if (table[i] != table_[i]) {
+                changed[i / 32] |= 1u << (i % 32);
+                recolour = true;
+            }
         table_ = table;
         uint32_t rows = 0;
         for (uint32_t y = 0; y < h; ++y) {
             const uint8_t* from = px + size_t(y) * w;
             uint8_t* kept = px_.data() + size_t(y) * w;
-            if (!all && std::memcmp(from, kept, w) == 0) continue;
+            if (!all && std::memcmp(from, kept, w) == 0 && !(recolour && meet(uses_[y], changed))) continue;
             std::memcpy(kept, from, w);
             uint8_t* out = rgba.data() + size_t(y) * w * 4;
+            Indices uses{};
+            unsigned last = 256;
             for (uint32_t x = 0; x < w; ++x) {
                 const uint8_t index = from[x];
-                used_[index] = 1; // never taken back by a partial update: at worst a needless full one
+                if (index != last) uses[index / 32] |= 1u << (index % 32);
+                last = index;
                 std::memcpy(out + size_t(x) * 4, &table[index], 4);
             }
+            uses_[y] = uses;
             ++rows;
         }
         return rows;
     }
 
 private:
+    using Indices = std::array<uint32_t, 8>; // one bit per palette index
+    static bool meet(const Indices& a, const Indices& b) noexcept {
+        uint32_t both = 0;
+        for (unsigned i = 0; i < 8; ++i) both |= a[i] & b[i];
+        return both != 0;
+    }
     std::vector<uint8_t> px_;
     std::array<uint32_t, 256> table_{};
-    std::array<uint8_t, 256> used_{};
+    std::vector<Indices> uses_; // the indices each row holds
     uint32_t w_ = 0, h_ = 0;
 };
 }

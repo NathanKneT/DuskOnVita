@@ -24,8 +24,9 @@
 // The minimap's path (its outline and rooms) is the same picture for as long as Link stays in a
 // place: with --vita-fast-map-cache (runtime/fast_painter.hpp) the game marks it in the stream
 // (map_pass_marker), it is kept here and the next passes start from it (map_cache.hpp MapDrawing).
-// The conversion then only colours the rows that changed and leaves the texture alone when none
-// did (MapShown; the map screens gain from it too).
+// The conversion then only colours the rows that changed, in their indices or in a colour they use
+// (the border lines pulse), and leaves the texture alone when none did (MapShown; the map screens
+// gain from it too).
 //
 // Everything here runs where Aurora processes the GX stream (the GX worker thread in the play
 // profile), in stream order: no lock.
@@ -189,14 +190,17 @@ void map_pass_marker(const char* label) noexcept {
 
 bool map_pass_resolve(Texture& into, uint32_t format) noexcept {
     if (format != GX_CTF_R8) return false;
+    // verify, before anything returns: a full pass that drew nothing over a kept path that has
+    // something is a difference too.
+    if (pass == Pass::Map)
+        if (const int same = drawing.checked(); same >= 0)
+            cache_note(same ? twv::vita::MapCacheChecked : twv::vita::MapCachePictureDiffers);
     // The kept path was not here (counted above): the last picture stays for this frame.
     if (pass == Pass::Map && drawing.lost() && !into.cpu.empty()) return true;
     if (pass != Pass::Map || !drawing.draws || drawing.lost() || into.size.width != picture.w || into.size.height != picture.h) {
         into.cpu.clear(); // no picture this time: a conversion asked for later must not show an old one
         return false;
     }
-    if (const int same = drawing.checked(); same >= 0)
-        cache_note(same ? twv::vita::MapCacheChecked : twv::vita::MapCachePictureDiffers);
     into.cpu = picture.px;
     count("map_pictures_copied");
     ++window.passes;

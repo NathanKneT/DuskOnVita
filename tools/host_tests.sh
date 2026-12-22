@@ -716,6 +716,13 @@ ${CXX:-g++} -std=c++20 -O1 -g -Wall -Wextra -Werror -fsanitize=address,undefined
 ${CXX:-g++} -std=c++20 -O1 -g -Wall -Wextra -Werror -fsanitize=address,undefined \
   -I "$repo/platform/vita" "$repo/tests/map_cache_test.cpp" -o "$out/map_cache_test"
 "$out/map_cache_test"
+# map_pass.cpp itself: a copy, so that its "internal.hpp" is the stand-in in tests/fake_map_pass.
+mkdir -p "$out/map-pass"
+cp "$repo/platform/vita/gfx_vgl/map_pass.cpp" "$out/map-pass/"
+${CXX:-g++} -std=c++20 -O1 -g -Wall -Wextra -Werror -fsanitize=address,undefined \
+  -I "$repo/tests/fake_map_pass" -I "$repo/platform/vita" -I "$repo/platform/vita/gfx_vgl" \
+  "$out/map-pass/map_pass.cpp" "$repo/tests/map_pass_test.cpp" -o "$out/map_pass_test"
+"$out/map_pass_test"
 python3 "$repo/tools/map_key_test_fixture.py" --output-dir "$out/map-key"
 game="$repo/external/dusklight"
 ${CXX:-g++} -std=gnu++20 -O1 -g -w -fsigned-char -fno-access-control -fsanitize=address \
