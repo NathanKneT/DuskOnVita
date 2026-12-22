@@ -28,7 +28,7 @@ the play profile now, and the console numbers in the README are measured with th
 geometry in verify mode compared 337,408 certified hits in three scenes with no mismatch, and cut the
 bytes compared per 1,020 frames in the house from 3.07 GB to 2.37 MB.
 
-## Two builds
+## Builds
 
 - `bash tools/vita_build.sh build-vita`: the default build. Per-draw diagnostic timers on, the
   optional renderer paths below compiled out.
@@ -36,6 +36,14 @@ bytes compared per 1,020 frames in the house from 3.07 GB to 2.37 MB.
   path compiled in and off unless selected; per-draw timers, the vertex work probe and the cache
   re-decode oracle compiled out; frame, inclusive and scene receipts and the decode probe
   (`TWV_VITA_DECODE_PROBE`) kept. Use it on the console.
+- `bash tools/vita_pgo.sh`: the measurement build again, compiled with counts of what the game really
+  runs (GCC's profile-guided optimisation). Code that runs often is laid out for its usual path and kept
+  together, the rest is moved out of the way; what the game computes does not change. Three steps in one
+  work tree (`TWV_WORK`): `count` builds a VPK that counts how often each branch runs; run it with an
+  input script, in the emulator if you like (counts are not times), and it leaves `profile_counts.bin`
+  beside `runtime.jsonl`; `merge` turns one or more of these files into what the compiler reads; then
+  `tools/vita_perf_build.sh BUILD-DIR -DTWV_PGO=USE`. New counts compile everything again. Not measured
+  on the console yet.
 
 ## Run-time files
 
@@ -45,7 +53,7 @@ In `ux0:data/twilight-vita/`:
 | --- | --- |
 | `game.iso` | your disc image |
 | `args.txt` | options for every launch, whitespace separated, at most 511 bytes, no comments |
-| `sequence.txt` | one run per line (`label: options`), one per launch, in order, then `args.txt` again; the position is kept in `sequence_state.txt` (delete it to start over). With a line that says only `chain`, a run that ends itself (`--vita-exit-after`) starts the next one: one launch for the whole list. `--vita-build=NAME` in a run starts `NAME.bin`, a second build of the game put beside `eboot.bin` in a test package (compiled with `-DTWV_BUILD_NAME=NAME`), so two builds are compared in one session |
+| `sequence.txt` | one run per line (`label: options`), one per launch, in order, then `args.txt` again; the position is kept in `sequence_state.txt` (delete it to start over; a list with another text starts at its first run). With a line that says only `chain`, a run that ends itself (`--vita-exit-after`, or `quit` in its input script) starts the next one: one launch for the whole list; a run whose options are refused says why for 20 seconds, then the next one starts. `--vita-build=NAME` in a run starts `NAME.bin`, a second build of the game put beside `eboot.bin` in a test package (compiled with `-DTWV_BUILD_NAME=NAME`), so two builds are compared in one session |
 | `shader_warmup.bin` | optional: Cg sources to compile before gameplay (below) |
 | `runtime.jsonl` | written by the port: the receipts |
 | `gxp_cache/` | written by the GXM backend: compiled shaders, checked before use |

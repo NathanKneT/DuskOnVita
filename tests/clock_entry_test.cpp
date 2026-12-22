@@ -55,6 +55,7 @@ struct EntryState {
     unsigned exitAfter = 0;
     bool exitNext = false;
     std::string started;   // runControlStart's argument
+    bool errorNext = false; // startupErrorExit's: the next run follows its screen
     bool refused = false;  // its refusal, kept over run()
     int gameResult = 7;
     bool quiet = false, gpuCalled = false;
@@ -211,7 +212,8 @@ int runControlStart(const char* executable) {
 }
 void telemetryQuiet(bool quiet) { state.quiet = quiet; }
 void telemetryQuietFrames(unsigned frames) { state.quietFrames = frames; }
-void startupErrorExit(const MessageText& text, int code) {
+void startupErrorExit(const MessageText& text, int code, bool nextRun) {
+    state.errorNext = nextRun;
     state.text["startup_screen"] = text.kind;
     state.text["screen_title"] = text.message.title;
     state.text["screen_problem"] = text.message.items[0].text ? text.message.items[0].text : "";
@@ -881,9 +883,12 @@ int main() {
     assert(state.gameArgs.back() == "--args-file-only");
     writeFile("ux0:data/twilight-vita/sequence_state.txt", "garbage");
     assert(run("--vita-clocks=system") == 7); assert(state.events.at("sequence_index") == 0);
-    // "chain" alone on a line, anywhere: a run that ends itself starts the next one, the last one does not.
-    for (const char* text : {"chain\na: --vita-exit-after=90\nb: --vita-exit-after=91\nc: --vita-exit-after=92\n",
-                             "a: --vita-exit-after=90\nb: --vita-exit-after=91\nc: --vita-exit-after=92\n  chain \r\n"}) {
+    // "chain" alone on a line, anywhere: a run that ends itself starts the next one, the last one does not. As
+    // people type it: capitals, a ':', a comment, an editor's UTF-8 mark.
+    const std::string three = "a: --vita-exit-after=90\nb: --vita-exit-after=91\nc: --vita-exit-after=92\n";
+    for (const std::string& text : {"chain\n" + three, three + "  chain \r\n", "Chain\n" + three, "chain:\n" + three,
+                                    "chain # all of it\n" + three, "CHAIN:  #x\n" + three,
+                                    "\xEF\xBB\xBF" "chain\n" + three, "\xEF\xBB\xBF" + three + "chain"}) {
         writeFile("ux0:data/twilight-vita/sequence.txt", text);
         std::filesystem::remove("ux0:data/twilight-vita/sequence_state.txt");
         for (unsigned i = 0; i < 3; ++i) {
@@ -897,46 +902,71 @@ int main() {
     std::filesystem::remove("ux0:data/twilight-vita/sequence_state.txt");
     for (unsigned i = 0; i < 3; ++i) assert(run(nullptr) == 7 && state.exitAfter == 90 + i && !state.exitNext);
     assert(state.text.at("sequence_label") == "chain");
-    // A run that asks for another build: it is started and finds the same run; the state keeps its place.
+    // A run without a time limit (it ends by the input script's "quit") hands over too.
+    writeFile("ux0:data/twilight-vita/sequence.txt", "chain\na: --spawn 1\nb: --spawn 2\n");
+    std::filesystem::remove("ux0:data/twilight-vita/sequence_state.txt");
+    assert(run(nullptr) == 7 && state.exitAfter == 0 && state.exitNext && !state.events.count("run_exit_after_requested_s"));
+    assert(run(nullptr) == 7 && state.exitAfter == 0 && !state.exitNext);
+    // What the state file says before the mark of its list, which is always there.
     const auto stateFile = [] {
         std::ifstream file("ux0:data/twilight-vita/sequence_state.txt", std::ios::binary);
-        return std::string(std::istreambuf_iterator<char>(file), {});
+        const std::string text(std::istreambuf_iterator<char>(file), {});
+        const auto mark = text.find(" #");
+        assert(mark != std::string::npos && text.size() == mark + 11 && text.back() == '\n');
+        return text.substr(0, mark);
     };
+    // Another list starts at its first run, wherever the one before was; the same one goes on.
+    assert(stateFile() == "2" && run("--spawn 9") == 7 && state.events.at("sequence_complete") == 2);
+    writeFile("ux0:data/twilight-vita/sequence.txt", "chain\na: --spawn 1\nb: --spawn 3\n");
+    assert(run(nullptr) == 7 && state.events.at("sequence_index") == 0 && state.text.count("sequence_state_older"));
+    assert(run(nullptr) == 7 && state.events.at("sequence_index") == 1 && !state.text.count("sequence_state_older"));
+    // A position written by hand says nothing of the list.
+    writeFile("ux0:data/twilight-vita/sequence_state.txt", "1\r\n");
+    assert(run(nullptr) == 7 && state.events.at("sequence_index") == 1);
+    // A run that asks for another build: it is started and finds the same run; the state keeps its place.
     writeFile("ux0:data/twilight-vita/sequence.txt",
               "chain\na: --vita-exit-after=90\nb: --vita-build=pgo --vita-exit-after=91\nc: --vita-exit-after=92 --vita-build=eboot\n");
     std::filesystem::remove("ux0:data/twilight-vita/sequence_state.txt");
     assert(run(nullptr) == 7 && state.exitAfter == 90 && state.exitNext && state.started.empty());
-    assert(state.text.at("build_name") == "eboot" && stateFile() == "1\n");
-    assert(run(nullptr) == 100 && state.started == "app0:pgo.bin" && state.gameCalls == 0 && stateFile() == "1 pgo\n");
+    assert(state.text.at("build_name") == "eboot" && stateFile() == "1");
+    assert(run(nullptr) == 100 && state.started == "app0:pgo.bin" && state.gameCalls == 0 && stateFile() == "1 pgo");
     assert(!state.events.count("sequence_index"));
     // Started for this run and still not that build (a package put together wrong): one error, then the next run.
-    checkRejected(run(nullptr)); assert(state.started.empty() && stateFile() == "2\n");
+    checkRejected(run(nullptr)); assert(state.started.empty() && stateFile() == "2" && state.errorNext);
     // The build's own name in the option: nothing to start.
-    assert(run(nullptr) == 7 && state.exitAfter == 92 && !state.exitNext && state.started.empty() && stateFile() == "3\n");
+    assert(run(nullptr) == 7 && state.exitAfter == 92 && !state.exitNext && state.started.empty() && stateFile() == "3");
     assert(state.gameArgs.back() != "--vita-build=eboot");
     // The system refuses: the error is shown, and the next launch takes the next run.
     writeFile("ux0:data/twilight-vita/sequence_state.txt", "1");
     state.refused = true;
     checkRejected(run(nullptr)); assert(state.started == "app0:pgo.bin" && state.events.at("sequence_build_failed") == -5);
-    assert(stateFile() == "2\n");
+    assert(stateFile() == "2" && state.errorNext);
     state.refused = false;
+    // That mark in a file another list left: this list's first run starts its build.
+    writeFile("ux0:data/twilight-vita/sequence_state.txt", "1 pgo #00000000\n");
+    assert(run(nullptr) == 7 && state.events.at("sequence_index") == 0 && state.started.empty());
     // Another run's or another build's mark does not count as started.
     for (const char* mark : {"1 pg", "1 pgo2", "1pgo", "1", "1  pgo"}) {
         writeFile("ux0:data/twilight-vita/sequence_state.txt", mark);
-        assert(run(nullptr) == 100 && state.started == "app0:pgo.bin" && stateFile() == "1 pgo\n");
+        assert(run(nullptr) == 100 && state.started == "app0:pgo.bin" && stateFile() == "1 pgo");
     }
-    for (const char* bad : {"--vita-build=", "--vita-build=../x", "--vita-build=PGO", "--vita-build=abcdefghijklmnop",
+    for (const char* bad : {"--vita-build", "--vita-build=", "--vita-build=../x", "--vita-build=PGO", "--vita-build=abcdefghijklmnop",
                             "--vita-build=pgo --vita-build=pgo"}) {
         writeFile("ux0:data/twilight-vita/sequence.txt", std::string("a: ") + bad + "\nb: --vita-exit-after=90\n");
         std::filesystem::remove("ux0:data/twilight-vita/sequence_state.txt");
-        checkRejected(run(nullptr)); assert(state.started.empty() && stateFile() == "1\n");
+        checkRejected(run(nullptr)); assert(state.started.empty() && stateFile() == "1" && !state.errorNext);
         assert(run(nullptr) == 7 && state.exitAfter == 90);
     }
     writeFile("ux0:data/twilight-vita/sequence.txt", std::string(4097, '#'));
     checkRejected(run("--vita-clocks=system"));
-    writeFile("ux0:data/twilight-vita/sequence.txt", std::string("x: ") + std::string(520, 'a'));
-    writeFile("ux0:data/twilight-vita/sequence_state.txt", "0");
-    checkRejected(run("--vita-clocks=system"));
+    // A line that is too long is one run's problem: the next launch takes the next run, a chain by itself.
+    for (const bool chain : {false, true}) {
+        writeFile("ux0:data/twilight-vita/sequence.txt",
+                  std::string("x: ") + std::string(520, 'a') + "\ny: --vita-exit-after=90\n" + (chain ? "chain\n" : ""));
+        writeFile("ux0:data/twilight-vita/sequence_state.txt", "0");
+        checkRejected(run("--vita-clocks=system")); assert(state.errorNext == chain);
+        assert(run("--vita-clocks=system") == 7 && state.exitAfter == 90 && !state.exitNext);
+    }
     writeFile("ux0:data/twilight-vita/sequence.txt", "only: --vita-clocks=bad");
     writeFile("ux0:data/twilight-vita/sequence_state.txt", "0");
     checkRejected(run("--vita-clocks=system"));
@@ -950,6 +980,8 @@ int main() {
            state.text.at("screen_path") == "ux0:data/twilight-vita/sequence.txt");
     std::filesystem::remove("ux0:data/twilight-vita/sequence.txt");
     std::filesystem::remove("ux0:data/twilight-vita/sequence_state.txt");
+    checkRejected(run("--stage R_SP01,4,2,0 --vita-build=pgo")); // only a sequence's run can ask for a build
+    assert(state.started.empty() && !state.errorNext);
     checkRejected(run("--stage R_SP01,4,2,0 --vita-ticks=sometimes"));
     assert(state.text.at("screen_title") == "Problem in args.txt" &&
            state.text.at("screen_path") == "ux0:data/twilight-vita/args.txt" &&

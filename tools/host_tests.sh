@@ -115,6 +115,24 @@ ${CXX:-g++} -std=c++20 -O1 -g -Wall -Wextra -Werror -fsanitize=address,undefined
 ${CXX:-g++} -std=c++20 -O1 -g -Wall -Wextra -Werror -fsanitize=address,undefined -I "$repo/tests/fake_perf" \
   -I "$repo/platform/vita" "$repo/tests/cpu_counters_test.cpp" -o "$out/cpu_counters_test"
 "$out/cpu_counters_test"
+# How a test run ends ("quit", the time limit, a chain), and the counts of a profile-guided build on their way
+# from the console's file to the compiler's (tools/vita_pgo.sh).
+for source in tests/run_end_test.cpp platform/vita/runtime/input_script.cpp platform/vita/runtime/run_control.cpp; do
+  ${CXX:-g++} -std=c++20 -O1 -g -Wall -Wextra -Werror -fsanitize=address,undefined -fno-sanitize=vptr -DTWV_PGO_COUNTS=1 \
+    -DTARGET_PC=1 -I "$repo/tests/fake_run" -I "$repo/platform/vita" -isystem "$repo/external/dusklight/extern/aurora/include" \
+    -c "$repo/$source" -o "$out/run-end-$(basename "$source" .cpp).o" & started+=("$!")
+done
+finish_jobs
+${CXX:-g++} -fsanitize=address,undefined "$out"/run-end-*.o -o "$out/run_end_test"
+mkdir -p "$out/run-end"
+"$out/run_end_test" "$out/run-end"
+${CXX:-g++} -std=c++20 -O1 -g -Wall -Wextra -Werror -fsanitize=address,undefined -I "$repo/tests/fake_run" \
+  -I "$repo/platform/vita" "$repo/tests/profile_counts_test.cpp" "$repo/platform/vita/runtime/profile_counts.cpp" \
+  -o "$out/profile_counts_test"
+"$out/profile_counts_test" "$out/profile-counts"
+bash "$repo/tests/pgo_merge_test.sh" "$out/profile-counts/profile_counts.bin"
+# The console's logs, read by the tour report.
+python3 "$repo/tests/bench_report_test.py"
 python3 "$repo/tools/copy_stream_test_fixture.py" --output-dir "$out/copy-stream"
 ${CXX:-g++} -std=c++20 -O1 -g -Wall -Wextra -Werror -fsanitize=address,undefined -DTARGET_VITA=1 \
   -I "$out/copy-stream" "$repo/tests/copy_stream_test.cpp" -o "$out/copy_stream_test"

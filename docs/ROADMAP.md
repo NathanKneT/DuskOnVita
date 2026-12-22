@@ -33,8 +33,15 @@ default stays faithful.
 - The log writes the texture pool and who holds it at every area change
   (`tools/vita_memory_report.py`), and every step of the shader compiler's recovery.
 
-## Planned for 0.10
+## Written for 0.10, to be measured on the console
 
+- **The busy places.** Eighteen exact savings for the main thread, the GX worker and the sound thread, each
+  with its own switch, all off until a console session shows what each one is worth
+  (`docs/PERFORMANCE.md`): the hidden game steps, the skeletons and the crowd of Castle Town, grass and
+  flowers, the materials' matrices, the vertex decoder, the pipeline lookup, the sound mixer. A
+  profile-guided build of the whole game (`tools/vita_pgo.sh`) is measured in the same session.
+- **The stops in the fights of Hyrule Field** (0.2 to 0.7 seconds, console log of 15 Dec): a warning written
+  to the memory card at every step. It is written once now; to be seen on the console.
 - **The minimap in play, drawn once and kept.** Drawn on the CPU every frame, as the map screens
   are, it cost too much on the console (27 Nov): Hyrule Field went from 30 to 7 FPS and Ordon
   village from 30 to 15.5, so 0.9.1 and 0.9.2 ship without it. Written, not measured yet: the
@@ -43,13 +50,16 @@ default stays faithful.
   and only the rows that changed, or whose colours did, are coloured again
   (`--vita-fast-map-cache`, patch `dusklight/0090`). It is a setting (Minimap), off by default. Next: its cost on the console, in
   Hyrule Field and the villages, standing and walking.
+- **The third core.** The console refuses core 3 to applications (`0x80028025`, an illegal CPU affinity
+  mask) unless the CapUnlocker kernel plugin is installed. For players with that plugin,
+  `--vita-audio-core=3` puts the sound there. Not tried on a console that has it yet.
+
+## Planned next
+
 - **The extended memory mode.** `ATTRIBUTE2=12` in the `param.sfo` was granted on a PS Vita 1000:
   178 MiB of free main memory at start instead of 69 (+109 MiB), video memory unchanged, the game
   running normally. Nothing uses the extra memory yet; it goes in with something that needs it (a
   larger heap; the minimap's cache turned out to need well under 1 MiB), and the other applications close when the game starts.
-- **The third core.** The GXM submission thread asks for core 3 and gets core 2: the console refuses
-  core 3 to applications (`0x80028025`, an illegal CPU affinity mask) unless the CapUnlocker kernel
-  plugin is installed. Moving the submission or the sound there is for players with that plugin.
 - **vitaGL updated** (59 commits past the pinned one; the fallback renderer only).
 - **The rest of the kernel-object leak.** Two more tables behind the game's threads
   (`GetQueueCvMap`, `GetThreadDataMap` in Dusklight's `OSThread.cpp`) still keep entries that are
@@ -66,9 +76,6 @@ default stays faithful.
   ever used again: a module whose stop ran but whose unload failed is kept in use, repeated unload
   failures use up the heap reloads, and past both caps a stage that runs short is retried with
   back-off for the rest of the session.
-- **Settings in a test sequence:** a `sequence.txt` run ignores `vita_settings.json` at start, but a
-  change made on the settings page during that run then saves the file from the defaults, losing the
-  player's own settings. The page should not save in a sequence run.
 
 ## Done on 14 Nov 2026
 

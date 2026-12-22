@@ -3,15 +3,18 @@
 // ux0:data/twilight-vita/sequence.txt exists, each launch takes its next run
 // (the index lives in sequence_state.txt) instead of args.txt. One run per
 // line, "label: args" or just "args"; blank lines and '#' comments are skipped.
-// After the last run, launches fall back to args.txt. A line that says only
-// "chain" makes every run that ends itself (--vita-exit-after) start the next
+// After the last run, launches fall back to args.txt; a list with another text
+// starts at its first run. A line that says only "chain" makes every run that
+// ends itself (--vita-exit-after, or the input script's "quit") start the next
 // one, so one launch goes through the whole list.
 // A test package can hold a second build of the game, NAME.bin beside eboot.bin
 // (built with -DTWV_BUILD_NAME=NAME). "--vita-build=NAME" in a run asks for it:
 // eboot.bin starts that build (main_vita.cpp), which reads the same line again.
 // SDK-free.
 #include <cstddef>
+#include <cstdint>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
 
 namespace twv::vita {
@@ -28,11 +31,21 @@ struct SequenceRun {
     bool next() const noexcept { return chain && index + 1 < count; }
 };
 
+// "chain" in capitals or not, with or without ':', alone or before a '#' comment.
+inline bool is_chain_line(const char* line) noexcept {
+    for (const char* c = "chain"; *c; ++c, ++line)
+        if ((*line | 0x20) != *c) return false;
+    line += *line == ':';
+    line += std::strspn(line, " \t");
+    return !*line || *line == '#';
+}
+
 // Splits `text` in place. True when run `index` exists (count and chain are always set).
 inline bool select_sequence_run(char* text, unsigned index, SequenceRun& out) noexcept {
     out = SequenceRun{};
     out.index = index;
     bool found = false;
+    if (std::strncmp(text, "\xEF\xBB\xBF", 3) == 0) text += 3; // an editor's UTF-8 mark
     for (char* p = text; p && *p;) {
         char* line = p;
         p = std::strchr(p, '\n');
@@ -41,7 +54,7 @@ inline bool select_sequence_run(char* text, unsigned index, SequenceRun& out) no
         while (n && (line[n - 1] == '\r' || line[n - 1] == ' ' || line[n - 1] == '\t')) line[--n] = 0;
         while (*line == ' ' || *line == '\t') ++line;
         if (!*line || *line == '#') continue;
-        if (std::strcmp(line, "chain") == 0) {
+        if (is_chain_line(line)) {
             out.chain = true;
             continue;
         }
@@ -85,13 +98,30 @@ inline int take_build_name(char* args, char (&name)[BuildNameSize]) noexcept {
     return found;
 }
 
-// sequence_state.txt holds "INDEX NAME" while that run's build is being started. True for this name:
-// the build that reads it was started for the run, so it does not start another.
+// sequence_state.txt: "INDEX #CHECK", or "INDEX NAME #CHECK" while that run's build is being started.
+// CHECK tells one list from another; a position written by hand can leave it out.
+constexpr std::size_t SequenceStateSize = 48;
+inline std::uint32_t sequence_check(const char* list) noexcept {
+    std::uint32_t hash = 2166136261u;
+    for (; *list; ++list) hash = (hash ^ static_cast<unsigned char>(*list)) * 16777619u;
+    return hash;
+}
+inline void format_sequence_state(char (&out)[SequenceStateSize], unsigned index, const char* name,
+                                  std::uint32_t check) noexcept {
+    std::snprintf(out, sizeof out, "%u%s%s #%08x\n", index, *name ? " " : "", name, static_cast<unsigned>(check));
+}
+// True when `state` was written for another list: its position means nothing in this one.
+inline bool sequence_state_is_older(const char* state, std::uint32_t check) noexcept {
+    const char* mark = std::strchr(state, '#');
+    return mark && std::strtoul(mark + 1, nullptr, 16) != check;
+}
+
+// True for this name: the build that reads it was started for the run, so it does not start another.
 inline bool sequence_build_started(const char* state, const char* name) noexcept {
     const char* p = state + std::strspn(state, "0123456789");
     if (p == state || *p++ != ' ') return false;
     const std::size_t n = std::strlen(name);
-    return std::strncmp(p, name, n) == 0 && (p[n] == 0 || p[n] == '\n' || p[n] == '\r');
+    return std::strncmp(p, name, n) == 0 && (p[n] == 0 || p[n] == ' ' || p[n] == '\n' || p[n] == '\r');
 }
 
 // Decimal index from sequence_state.txt; missing or malformed means 0.

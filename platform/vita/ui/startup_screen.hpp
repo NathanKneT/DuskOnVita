@@ -13,7 +13,9 @@ namespace twv::vita {
 // Shows the message, writes receipts (startup_screen, startup_screen_title, startup_screen_display),
 // waits until every button is released and one is pressed (startup_screen_buttons), then ends the
 // process with `code`. Without a usable display buffer it exits at once (the receipts say so).
-[[noreturn]] void startupErrorExit(const MessageText& text, int code);
+// `nextRun` (a chained test sequence, runtime/run_sequence.hpp): without a button for 20 s, the
+// application starts again for the sequence's next run.
+[[noreturn]] void startupErrorExit(const MessageText& text, int code, bool nextRun = false);
 
 // A screen the player reads and leaves: shows the message until a button is pressed (one held
 // since launch does not count, nor one in the first 1.5 s) or `seconds` have passed, then blanks

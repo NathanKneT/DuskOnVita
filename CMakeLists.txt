@@ -70,7 +70,7 @@ add_compile_options(-fno-short-enums -ffunction-sections -fdata-sections)
 add_link_options(-Wl,--no-enum-size-warning -Wl,--gc-sections)
 
 # Profile-guided build (tools/vita_pgo.sh, docs/PERFORMANCE.md). GENERATE counts how often every
-# branch runs and writes the counts at the end of an input script; USE compiles with those counts:
+# branch runs and writes the counts at the end of a test run; USE compiles with those counts:
 # hot code together and laid out for the common path, cold code small and out of the way. Like
 # TWV_OPT it changes no floating-point result. Code the counted runs never reached keeps the plain
 # TWV_OPT treatment (-fprofile-partial-training) instead of being compiled for size.
@@ -88,10 +88,23 @@ elseif (TWV_PGO STREQUAL "USE")
     if (NOT _twv_counts)
         message(FATAL_ERROR "TWV_PGO=USE: no .gcda in ${TWV_PGO_DIR} (tools/vita_pgo.sh merge makes them)")
     endif ()
-    # Threads share counters without locks (-fprofile-correction), and a function whose source
-    # changed since the counted build is compiled without counts.
+    # Nothing else tells the build system that the counts changed: with their hash in the options,
+    # new counts compile everything again.
+    set(_twv_hashes "")
+    foreach (_twv_file IN LISTS _twv_counts)
+        file(SHA256 "${_twv_file}" _twv_hash)
+        string(APPEND _twv_hashes "${_twv_hash}")
+    endforeach ()
+    string(SHA256 _twv_hash "${_twv_hashes}")
+    string(SUBSTRING "${_twv_hash}" 0 16 _twv_hash)
+    list(LENGTH _twv_counts _twv_units)
+    message(STATUS "TWV_PGO=USE: counts of ${_twv_units} units, ${_twv_hash}")
+    # Threads share counters without locks (-fprofile-correction). A function whose branches are no
+    # longer those of the counted build is compiled without counts; one that kept its shape takes the
+    # old ones, which can only cost speed.
     add_compile_options(-fprofile-use=${TWV_PGO_DIR} -fprofile-prefix-path=${CMAKE_BINARY_DIR}
-            -fprofile-partial-training -fprofile-correction -Wno-missing-profile -Wno-coverage-mismatch)
+            -fprofile-partial-training -fprofile-correction -Wno-missing-profile -Wno-coverage-mismatch
+            -DTWV_PGO_COUNTS_HASH=0x${_twv_hash})
 elseif (NOT TWV_PGO STREQUAL "OFF")
     message(FATAL_ERROR "TWV_PGO must be OFF, GENERATE or USE (got '${TWV_PGO}')")
 endif ()

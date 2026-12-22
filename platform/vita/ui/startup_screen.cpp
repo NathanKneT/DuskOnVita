@@ -1,6 +1,7 @@
 // SDK domain: start-up screens on the display (startup_screen.hpp). The CPU draws; sceDisplay shows.
 #include "ui/startup_screen.hpp"
 
+#include "runtime/run_control.hpp"
 #include "runtime/telemetry.hpp"
 
 #include <psp2/ctrl.h>
@@ -26,7 +27,7 @@ namespace {
 
 constexpr uint32_t ScreenBytes = ui::ScreenWidth * ui::ScreenHeight * 4;
 constexpr const char* CreditWho = TWV_CREDIT_WHO(TWV_DISPLAY_VERSION); // ui/credit.hpp
-constexpr uint64_t RedrawUs = 100000, GraceUs = 1500000;
+constexpr uint64_t RedrawUs = 100000, GraceUs = 1500000, NextRunUs = 20000000;
 
 int show(void* base) {
     SceDisplayFrameBuf fb{};
@@ -103,12 +104,14 @@ struct Noted {
 
 }  // namespace
 
-void startupErrorExit(const MessageText& text, int code) {
+void startupErrorExit(const MessageText& text, int code, bool nextRun) {
+    const auto startNext = [] { telemetryEvent("run_next_failed", runControlStart("app0:eboot.bin")); };
     telemetryText("startup_screen", text.kind);
     telemetryText("startup_screen_title", text.message.title);
     void* base = error_buffer();
     if (!base) {
         telemetryText("startup_screen_unavailable", "no display buffer; exiting without a screen");
+        if (nextRun) startNext();
         telemetrySync();
         sceKernelExitProcess(code);
         for (;;) sceKernelDelayThread(1000000);
@@ -122,8 +125,9 @@ void startupErrorExit(const MessageText& text, int code) {
     // A button held since launch does not count, nor one pressed in the first 1.5 s.
     while (buttons() || processTimeUs() - shownAt < GraceUs) sceKernelDelayThread(16000);
     uint32_t pressed = 0;
-    while (!(pressed = buttons())) sceKernelDelayThread(16000);
+    while (!(pressed = buttons()) && !(nextRun && processTimeUs() - shownAt >= NextRunUs)) sceKernelDelayThread(16000);
     telemetryEvent("startup_screen_buttons", pressed);
+    if (!pressed) startNext();
     telemetrySync();
     sceKernelExitProcess(code);
     for (;;) sceKernelDelayThread(1000000);

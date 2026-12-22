@@ -68,6 +68,7 @@ unsigned openPhase = 0, set = 0, frames = 0;
 unsigned long long workerLastUs = 0;
 
 int select(SceUID thread) {
+    scePerfArmPmonStop(thread); // running with the set before, or not yet: refused then
     int result = scePerfArmPmonReset(thread);
     for (unsigned i = 0; i < Counters && result >= 0; ++i) result = scePerfArmPmonSelectEvent(thread, i, events[set][i].code);
     return result < 0 ? result : scePerfArmPmonStart(thread);
@@ -78,7 +79,7 @@ int read(SceUID thread, Reading& r) {
     return result;
 }
 // The counters are 32 bits wide and go round: the difference is right as long as a phase stays under
-// 4 G events, nine seconds of cycles.
+// 4 G events, which is 4.8 s at two instructions per cycle.
 void add(Sum& sum, const Reading& from, const Reading& to, unsigned long long us) {
     sum.us += us;
     ++sum.calls;

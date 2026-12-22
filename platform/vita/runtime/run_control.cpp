@@ -1,6 +1,9 @@
 // SDK side of --vita-exit-after (run_control.hpp).
 #include "run_control.hpp"
 #include "telemetry.hpp"
+#if TWV_PGO_COUNTS
+#include "profile_counts.hpp"
+#endif
 
 #include <psp2/appmgr.h>
 #include <psp2/kernel/processmgr.h>
@@ -51,6 +54,9 @@ void runControlFrame() {
     telemetryEvent("run_exit_player_seen", gPlayerUs != 0);
     telemetryEvent("run_exit_us", static_cast<long long>(now));
     telemetryEvent("run_exit_next", gNext);
+#if TWV_PGO_COUNTS
+    profileCountsWrite(); // unless the input script's end did
+#endif
     telemetrySync();
     if (gNext) {
         telemetryEvent("run_next_failed", runControlStart("app0:eboot.bin"));

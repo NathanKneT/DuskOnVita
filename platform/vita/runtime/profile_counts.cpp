@@ -13,8 +13,10 @@
 
 #include <psp2/io/fcntl.h>
 
+#include <atomic>
 #include <cstddef>
 #include <cstdint>
+#include <cstdio>
 #include <cstring>
 
 struct gcov_info;
@@ -144,14 +146,37 @@ void __gcov_merge_ior(gcov_type*, unsigned) {}
 void __gcov_merge_time_profile(gcov_type*, unsigned) {}
 }
 
+namespace {
+char path[64] = "";
+std::atomic<bool> begun{false};
+}
+
 namespace twv::vita {
-bool profileCountsWrite(const char* path) {
+void profileCountsBegin(unsigned sequenceRun) {
+    if (sequenceRun)
+        std::snprintf(path, sizeof path, "ux0:data/twilight-vita/profile_counts-%u.bin", sequenceRun);
+    else
+        std::snprintf(path, sizeof path, "ux0:data/twilight-vita/profile_counts.bin");
+    sceIoRemove(path);
+}
+
+void profileCountsWrite() {
+    if (!path[0] || begun.exchange(true)) return;
     Stream s;
     s.file = sceIoOpen(path, SCE_O_WRONLY | SCE_O_CREAT | SCE_O_TRUNC, 0666);
-    if (s.file < 0) return false;
+    if (s.file < 0) {
+        telemetryEvent("profile_counts_written", s.file);
+        return;
+    }
     unsigned units = 0;
     for (auto* info = __start_twv_gcov; info != __stop_twv_gcov; ++info, ++units)
         __gcov_info_to_gcda(*info, filename, dump, allocate, &s);
+    // The end mark: a file without it, or of another size, was cut short.
+    const struct {
+        char name[8];
+        std::uint32_t units, bytes;
+    } end = {{'T', 'W', 'V', 'C', 'O', 'U', 'N', 'T'}, units, static_cast<std::uint32_t>(s.bytes + s.used)};
+    dump(&end, sizeof end, &s);
     flush(s);
     if (sceIoClose(s.file) < 0) s.ok = false;
     telemetryEvent("profile_counts_units", units);
@@ -159,6 +184,5 @@ bool profileCountsWrite(const char* path) {
     telemetryEvent("profile_counts_values", poolUsed);
     telemetryEvent("profile_counts_written", s.ok);
     telemetryFlush();
-    return s.ok;
 }
 }

@@ -7,6 +7,9 @@
 #include "runtime/gpu_options.hpp"
 #include "runtime/clock_policy.hpp"
 #include "runtime/run_control.hpp"
+#if TWV_PGO_COUNTS
+#include "runtime/profile_counts.hpp"
+#endif
 #include "runtime/run_sequence.hpp"
 #include "runtime/fast_shadow_collect.hpp"
 #include "runtime/startup_check.hpp"
@@ -182,13 +185,14 @@ twv::vita::MessageText startupText;
 const char* argsSource = nullptr; // "args.txt", "sequence.txt", or null: built-in options
 const char* argsToken = nullptr;  // the option being read, when one is
 const char* argsProblem = "start-up options rejected";
+bool argsNext = false; // a chained sequence: its next run starts by itself after the screen
 void argsError(const char* text) {
     twv::vita::telemetryText("args_error", text);
     argsProblem = text;
 }
 [[noreturn]] void argsExit() {
     twv::vita::arguments_message(startupText, argsSource, argsProblem, argsToken);
-    twv::vita::startupErrorExit(startupText, 2);
+    twv::vita::startupErrorExit(startupText, 2, argsNext);
 }
 
 // The image the disc search chose: its disc header, then FST and file extents, read through its
@@ -387,6 +391,7 @@ int main(int, char**) {
     // its last run has been launched.
     static char sequenceText[twv::vita::SequenceFileLimit + 1];
     bool haveArgs = false, fromSequence = false, sequenceNext = false;
+    [[maybe_unused]] unsigned sequenceRun = 0; // from 1; 0 outside a sequence. The counting build names its file by it
     if (FILE* file = std::fopen(twv::vita::SequenceFile, "rb")) {
         argsSource = "sequence.txt";
         const auto n = std::fread(sequenceText, 1, sizeof sequenceText - 1, file);
@@ -397,15 +402,29 @@ int main(int, char**) {
             argsExit();
         }
         sequenceText[n] = 0;
-        char state[32] = {};
+        const std::uint32_t check = twv::vita::sequence_check(sequenceText);
+        char state[twv::vita::SequenceStateSize] = {};
         if (FILE* stateFile = std::fopen(twv::vita::SequenceStateFile, "rb")) {
             state[std::fread(state, 1, sizeof state - 1, stateFile)] = 0;
             std::fclose(stateFile);
         }
+        if (twv::vita::sequence_state_is_older(state, check)) {
+            twv::vita::telemetryText("sequence_state_older", state);
+            state[0] = 0;
+        }
+        const auto save = [check](unsigned next, const char* name) {
+            char text[twv::vita::SequenceStateSize];
+            twv::vita::format_sequence_state(text, next, name, check);
+            FILE* stateFile = std::fopen(twv::vita::SequenceStateFile, "wb");
+            if (!stateFile) return false;
+            const bool written = std::fputs(text, stateFile) >= 0;
+            return std::fclose(stateFile) == 0 && written;
+        };
         const unsigned index = twv::vita::parse_sequence_state(state);
         twv::vita::SequenceRun run;
         if (twv::vita::select_sequence_run(sequenceText, index, run)) {
             if (std::strlen(run.args) >= sizeof extra) {
+                argsNext = save(index + 1, "") && run.next();
                 argsError("sequence run exceeds 511 bytes");
                 argsExit();
             }
@@ -416,36 +435,36 @@ int main(int, char**) {
             const int asked = twv::vita::take_build_name(extra, build);
             const bool another = asked > 0 && std::strcmp(build, TWV_BUILD_NAME) != 0;
             const bool started = another && twv::vita::sequence_build_started(state, build);
-            // Advance before starting, so a crash moves on at the next launch.
-            const auto save = [](unsigned next, const char* name) {
-                FILE* stateFile = std::fopen(twv::vita::SequenceStateFile, "wb");
-                if (!stateFile) return false;
-                const bool written = std::fprintf(stateFile, "%u%s%s\n", next, *name ? " " : "", name) > 0;
-                return std::fclose(stateFile) == 0 && written;
-            };
             if (another && !started && save(index, build)) {
                 char path[32];
                 std::snprintf(path, sizeof path, "app0:%s.bin", build);
                 twv::vita::telemetryText("sequence_build", path);
                 twv::vita::telemetryEvent("sequence_build_failed", twv::vita::runControlStart(path));
             }
+            // Advance before starting, so a crash moves on at the next launch. Without the saved position
+            // the next start would be this run again, and so on.
             const bool saved = save(index + 1, "");
+            sequenceNext = argsNext = sequenceNext && saved;
             if (asked < 0 || another) {
-                argsError(asked < 0 ? "--vita-build needs one build's name" : "the build this run asks for did not start");
+                argsError(asked < 0 ? "--vita-build needs one build's name" :
+                          started ? "the build this run asks for did not get to this run" :
+                                    "the build this run asks for did not start");
                 argsExit();
             }
+            sequenceRun = index + 1;
             twv::vita::telemetryText("sequence_label", run.label);
             twv::vita::telemetryText("build_name", TWV_BUILD_NAME);
             twv::vita::telemetryEvent("sequence_index", index);
             twv::vita::telemetryEvent("sequence_count", run.count);
             twv::vita::telemetryEvent("sequence_state_saved", saved);
-            // Without the saved position the next start would be this run again, and so on.
-            sequenceNext = sequenceNext && saved;
         } else {
             twv::vita::telemetryEvent("sequence_complete", run.count);
             argsSource = nullptr;
         }
     }
+#if TWV_PGO_COUNTS
+    twv::vita::profileCountsBegin(sequenceRun);
+#endif
     if (!haveArgs) {
         if (FILE* file = std::fopen("ux0:data/twilight-vita/args.txt", "rb")) {
             argsSource = "args.txt";
@@ -463,6 +482,10 @@ int main(int, char**) {
     // Port-owned option: 1 consumed, 0 not ours (a game argument), -1 rejected (the receipt is
     // written; the caller exits). Typed options and the play profile go through the same path.
     const auto portOption = [&](const char* token) -> int {
+        if (std::strncmp(token, "--vita-build", sizeof "--vita-build" - 1) == 0) {
+            argsError("--vita-build=NAME belongs in sequence.txt"); // taken out of a run's line above
+            return -1;
+        }
         const int clockOption = clockOptions.consume(token);
         if (clockOption < 0) {
             argsError("clock mode invalid or selected more than once; use --vita-clocks=system|legacy444");
@@ -1276,10 +1299,9 @@ int main(int, char**) {
     selectClocks(clockOptions);
     if (rendererOptions.gxThread)
         twv::vita::telemetryEvent("gx_thread_main_affinity_result", twv_vita_gx_thread_pin_main());
-    if (exitAfter.selected) {
-        twv::vita::runControlExitAfter(exitAfter.seconds, sequenceNext);
-        twv::vita::telemetryEvent("run_exit_after_requested_s", exitAfter.seconds);
-    }
+    // The input script's "quit" ends a run without a time limit too.
+    twv::vita::runControlExitAfter(exitAfter.seconds, sequenceNext);
+    if (exitAfter.selected) twv::vita::telemetryEvent("run_exit_after_requested_s", exitAfter.seconds);
     // The settings page shows what is in force and writes the player's changes back to the file.
     if (twv::vita::settingsConfigure) {
         twv::vita::VitaSettings inForce = stored;

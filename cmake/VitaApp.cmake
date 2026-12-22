@@ -41,11 +41,12 @@ set_property(SOURCE platform/vita/gfx_vgl/bundle_options.cpp APPEND PROPERTY
 set_property(SOURCE platform/vita/gfx_vgl/gx_fast_control.cpp APPEND PROPERTY
     COMPILE_DEFINITIONS TWV_VITA_GX_FAST_DECODE=$<BOOL:${TWV_VITA_GX_FAST_DECODE}>)
 if (TWV_PGO STREQUAL "GENERATE")
-    # The counts' run-time half, itself not counted; the input script writes them when it ends.
+    # The counts' run-time half, itself not counted; the input script's end or the run's writes them.
     target_sources(twv_vita_runtime PRIVATE platform/vita/runtime/profile_counts.cpp)
     set_property(SOURCE platform/vita/runtime/profile_counts.cpp APPEND PROPERTY
             COMPILE_OPTIONS -fno-profile-generate -fno-profile-arcs -fno-profile-values)
-    set_property(SOURCE platform/vita/runtime/input_script.cpp APPEND PROPERTY COMPILE_DEFINITIONS TWV_PGO_COUNTS=1)
+    set_property(SOURCE platform/vita/main_vita.cpp platform/vita/runtime/run_control.cpp
+            platform/vita/runtime/input_script.cpp APPEND PROPERTY COMPILE_DEFINITIONS TWV_PGO_COUNTS=1)
     target_link_libraries(twv_vita_runtime PUBLIC gcov) # __gcov_info_to_gcda
 endif ()
 target_include_directories(twv_vita_runtime PUBLIC platform/vita)

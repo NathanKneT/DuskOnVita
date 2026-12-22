@@ -108,7 +108,7 @@ extern "C" void twv_vita_benchmark_pad(PADStatus* status) {
     if(!step) {
         active=false;
 #if TWV_PGO_COUNTS
-        twv::vita::profileCountsWrite("ux0:data/twilight-vita/profile_counts.bin");
+        twv::vita::profileCountsWrite();
 #endif
         twv::vita::telemetryEvent("input_script_done",reads);
         return;
