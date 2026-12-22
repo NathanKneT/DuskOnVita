@@ -69,13 +69,14 @@ float real() {
   if (rng() % 4) f = float(int(b)) / 65536.0f; // else any bits: infinities, NaN, subnormals
   return f;
 }
+float unit() {return float(below(256)) / 255.0f;}
 GXColor color() {return {u8(bits()), u8(bits()), u8(bits()), u8(bits())};}
 
 void call() {
   float m[16];
   for (float& f : m) f = real();
   const auto stage = GXTevStageID(below(16));
-  switch (below(51)) {
+  switch (below(59)) {
   case 0: GXSetTevColorIn(stage, GXTevColorArg(below(16)), GXTevColorArg(below(16)), GXTevColorArg(below(16)), GXTevColorArg(below(16))); break;
   case 1: GXSetTevAlphaIn(stage, GXTevAlphaArg(below(8)), GXTevAlphaArg(below(8)), GXTevAlphaArg(below(8)), GXTevAlphaArg(below(8))); break;
   case 2: GXSetTevColorOp(stage, GXTevOp(below(2)), GXTevBias(below(3)), GXTevScale(below(4)), below(2), GXTevRegID(below(4))); break;
@@ -150,6 +151,14 @@ void call() {
     break;
   }
   case 50: GXSetScissor(u32(below(600)), u32(below(400)), u32(1 + below(640)), u32(1 + below(480))); break;
+  case 51: GXPosition3s8(s8(bits()), s8(bits()), s8(bits())); break;
+  case 52: GXPosition2u16(u16(bits()), u16(bits())); break;
+  case 53: GXPosition2u8(u8(bits()), u8(bits())); break;
+  case 54: GXPosition2s8(s8(bits()), s8(bits())); break;
+  case 55: GXNormal3s8(s8(bits()), s8(bits()), s8(bits())); break;
+  case 56: GXColor4f32(unit(), unit(), unit(), unit()); break;
+  case 57: GXTexCoord2u16(u16(bits()), u16(bits())); break;
+  case 58: GXTexCoord2s8(s8(bits()), s8(bits())); break;
   }
 }
 void out(const void* data, std::size_t n) {

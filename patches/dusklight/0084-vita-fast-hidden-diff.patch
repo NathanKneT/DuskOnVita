@@ -7,7 +7,8 @@ runs as before, material animations included. A list left unwritten is marked un
 writes it; every place that calls a shape packet's own list (the material and shape packets, the
 mirror's and the invisible models' packets) counts a mark it meets as a mismatch and, on, writes that
 list first. Verify writes every list and only marks. A tick after which a menu takes its picture of the screen is
-painted, so it counts as shown (dMw_isCapturePending, as in 0045). One thing does change: Aurora's texture
+painted, so it counts as shown (dMw_isCapturePending, as in 0045). So does every tick where there is a
+mirror: it draws the models that entered it in both ticks. One thing does change: Aurora's texture
 scale table, which a diff fills too, is not filled in those ticks. A few materials copy it into their
 lists; this port's renderer does not use the value.
 
@@ -55,7 +56,7 @@ lists; this port's renderer does not use the value.
  #include "JSystem/J3DGraphAnimator/J3DShapeTable.h"
  #include "JSystem/J3DGraphBase/J3DMaterial.h"
  #include "JSystem/J3DGraphBase/J3DShapeMtx.h"
-@@ -410,6 +413,36 @@ void J3DModel::calcDiffTexMtx() {
+@@ -410,6 +413,38 @@ void J3DModel::calcDiffTexMtx() {
  extern "C" {
  u32 twv_gd_model_serial = 0;
  }
@@ -65,8 +66,10 @@ lists; this port's renderer does not use the value.
 +// so on, a diff in a tick that another tick follows writes nothing. The lists not written (verify:
 +// the ones that would not have been) are marked until a shown tick writes them; every place that
 +// calls such a list counts, and on, writes, any it still finds marked (twv_list_used, J3DPacket.h).
++// Not where there is a mirror: it draws the models of both ticks (dMirror_packet_c::mModels).
 +extern "C" int twv_vita_fast_actor_mode(int which);
 +extern "C" void twv_vita_fast_actor_count(int which, int fast, int mismatch);
++extern "C" bool twv_mirror_present(); // d_com_static.cpp
 +bool dMw_isCapturePending(); // the frame is painted after this tick (m_Do_main.cpp)
 +static constexpr int TwvFastHiddenDiff = 13; // platform/vita/runtime/fast_actors.hpp FastHiddenDiff
 +
@@ -75,7 +78,7 @@ lists; this port's renderer does not use the value.
 +    if (mode == 0) {
 +        return false;
 +    }
-+    const bool unseen = dusk::game_clock::vita_tick_has_successor() && !dMw_isCapturePending();
++    const bool unseen = dusk::game_clock::vita_tick_has_successor() && !dMw_isCapturePending() && !twv_mirror_present();
 +    for (u16 i = 0; i < matNum; i++) {
 +        J3DShapePacket* const packet = model->getMatPacket(i)->mpInitShapePacket;
 +        if (unseen) {
@@ -92,7 +95,7 @@ lists; this port's renderer does not use the value.
  #endif
  
  void J3DModel::diff() {
-@@ -418,6 +451,11 @@ void J3DModel::diff() {
+@@ -418,6 +453,11 @@ void J3DModel::diff() {
      ++twv_gd_model_serial;
  #endif
      u16 matNum = mModelData->getMaterialNum();
@@ -181,6 +184,22 @@ lists; this port's renderer does not use the value.
                  shapePacket->getDisplayListObj()->callDL();
              }
  
+--- a/src/d/d_com_static.cpp
++++ b/src/d/d_com_static.cpp
+@@ -404,6 +404,13 @@ int daMirror_c::entry(J3DModel* param_0) {
+     return (m_myObj->*(daMirror_c::m_entryModel))(param_0);
+ }
+ 
++#if TARGET_VITA
++// Vita (patches/dusklight/0084): a mirror keeps the models of every tick since the last picture.
++extern "C" bool twv_mirror_present() {
++    return daMirror_c::m_myObj != NULL;
++}
++#endif
++
+ bool daMirror_c::remove() {
+     if (m_myObj == NULL) {
+         return false;
 --- a/src/m_Do/m_Do_ext.cpp
 +++ b/src/m_Do/m_Do_ext.cpp
 @@ -2304,6 +2304,9 @@ void mDoExt_invJntPacket::draw() {
