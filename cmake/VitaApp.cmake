@@ -37,6 +37,14 @@ set_property(SOURCE platform/vita/gfx_vgl/bundle_options.cpp APPEND PROPERTY
     COMPILE_DEFINITIONS TWV_VITA_RENDER_BUNDLE=$<BOOL:${TWV_VITA_RENDER_BUNDLE}>)
 set_property(SOURCE platform/vita/gfx_vgl/gx_fast_control.cpp APPEND PROPERTY
     COMPILE_DEFINITIONS TWV_VITA_GX_FAST_DECODE=$<BOOL:${TWV_VITA_GX_FAST_DECODE}>)
+if (TWV_PGO STREQUAL "GENERATE")
+    # The counts' run-time half, itself not counted; the input script writes them when it ends.
+    target_sources(twv_vita_runtime PRIVATE platform/vita/runtime/profile_counts.cpp)
+    set_property(SOURCE platform/vita/runtime/profile_counts.cpp APPEND PROPERTY
+            COMPILE_OPTIONS -fno-profile-generate -fno-profile-arcs -fno-profile-values)
+    set_property(SOURCE platform/vita/runtime/input_script.cpp APPEND PROPERTY COMPILE_DEFINITIONS TWV_PGO_COUNTS=1)
+    target_link_libraries(twv_vita_runtime PUBLIC gcov) # __gcov_info_to_gcda
+endif ()
 target_include_directories(twv_vita_runtime PUBLIC platform/vita)
 target_compile_options(twv_vita_runtime PRIVATE -fshort-enums)
 # abort() goes through fault_receipts.cpp first, from every object and archive.

@@ -4,6 +4,9 @@
 // script; once the script ends, the real pad is read untouched again.
 #include "input_script.hpp"
 #include "telemetry.hpp"
+#if TWV_PGO_COUNTS
+#include "profile_counts.hpp"
+#endif
 #include "d/d_com_inf_game.h"
 #include "d/d_item.h"
 #include <dolphin/pad.h>
@@ -103,6 +106,9 @@ extern "C" void twv_vita_benchmark_pad(PADStatus* status) {
     }
     if(!step) {
         active=false;
+#if TWV_PGO_COUNTS
+        twv::vita::profileCountsWrite("ux0:data/twilight-vita/profile_counts.bin");
+#endif
         twv::vita::telemetryEvent("input_script_done",reads);
         return;
     }

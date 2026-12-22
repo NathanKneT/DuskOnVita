@@ -69,6 +69,34 @@ set(CMAKE_POSITION_INDEPENDENT_CODE OFF)
 add_compile_options(-fno-short-enums -ffunction-sections -fdata-sections)
 add_link_options(-Wl,--no-enum-size-warning -Wl,--gc-sections)
 
+# Profile-guided build (tools/vita_pgo.sh, docs/PERFORMANCE.md). GENERATE counts how often every
+# branch runs and writes the counts at the end of an input script; USE compiles with those counts:
+# hot code together and laid out for the common path, cold code small and out of the way. Like
+# TWV_OPT it changes no floating-point result. Code the counted runs never reached keeps the plain
+# TWV_OPT treatment (-fprofile-partial-training) instead of being compiled for size.
+set(TWV_PGO "OFF" CACHE STRING "Profile-guided optimisation: OFF, GENERATE or USE")
+set_property(CACHE TWV_PGO PROPERTY STRINGS OFF GENERATE USE)
+set(TWV_PGO_DIR "${CMAKE_SOURCE_DIR}/../pgo" CACHE PATH "Merged counts (.gcda) for TWV_PGO=USE")
+get_filename_component(TWV_PGO_DIR "${TWV_PGO_DIR}" ABSOLUTE)
+if (TWV_PGO STREQUAL "GENERATE")
+    add_compile_options(-fprofile-generate=${TWV_PGO_DIR} -fprofile-prefix-path=${CMAKE_BINARY_DIR}
+            -fprofile-info-section=twv_gcov -fprofile-update=single)
+    # Nobody debugs this build, and its debug information names wrapped functions the link drops.
+    add_link_options(-Wl,--strip-debug)
+elseif (TWV_PGO STREQUAL "USE")
+    file(GLOB _twv_counts "${TWV_PGO_DIR}/*.gcda")
+    if (NOT _twv_counts)
+        message(FATAL_ERROR "TWV_PGO=USE: no .gcda in ${TWV_PGO_DIR} (tools/vita_pgo.sh merge makes them)")
+    endif ()
+    # Threads share counters without locks (-fprofile-correction), and a function whose source
+    # changed since the counted build is compiled without counts.
+    add_compile_options(-fprofile-use=${TWV_PGO_DIR} -fprofile-prefix-path=${CMAKE_BINARY_DIR}
+            -fprofile-partial-training -fprofile-correction -Wno-missing-profile -Wno-coverage-mismatch)
+elseif (NOT TWV_PGO STREQUAL "OFF")
+    message(FATAL_ERROR "TWV_PGO must be OFF, GENERATE or USE (got '${TWV_PGO}')")
+endif ()
+message(STATUS "TWV_PGO=${TWV_PGO}")
+
 include(cmake/TwvDeps.cmake)
 include(cmake/DusklightSources.cmake)
 
