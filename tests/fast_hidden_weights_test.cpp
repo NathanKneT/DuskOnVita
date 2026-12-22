@@ -25,6 +25,7 @@ extern "C" {
 extern int twv_fast_mtx_mode; // the patched mtx.c's
 unsigned char twv_j3d_probe_mode = 0;
 }
+s16 twv_calc_last_joint = -1; // J3DJoint.cpp's (patches/dusklight/0097): every calc is a whole one
 namespace {
 int mode = 0, envelopes = 0;
 bool successor = false;

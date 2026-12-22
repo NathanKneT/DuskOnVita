@@ -964,14 +964,15 @@ ${CXX:-g++} -fsanitize=address -no-pie -Wl,--gc-sections -Wl,--unresolved-symbol
 # nobody sees leaves out (runtime/kept_places.hpp): the skinned models' weighted matrices
 # (patches/dusklight/0093, --vita-fast-hidden-weights; the mixes themselves are 0037, 0053 and 0096), and the
 # ribbons of the ropes and the hair (patches/dusklight/0094, --vita-fast-hidden-lines). Then the joints
-# (patches/dusklight/0095, --vita-fast-joints) and the matrix product and copy (patches/aurora/0022 and 0035).
+# (patches/dusklight/0095, --vita-fast-joints) and the matrix product and copy (patches/aurora/0022 and 0035),
+# and the people whose joints are made when they are drawn (patches/dusklight/0097, --vita-fast-crowd).
 hidden="$out/hidden"
 game="$repo/external/dusklight"
 hidden_flags="-O1 -ffp-contract=off -fsanitize=address,undefined -fno-sanitize=alignment,vptr,enum -D__ARM_NEON
   -I $game/extern/borealis/include $(python3 "$repo/tools/patched_game_files.py" "$repo" "$hidden" \
   src/m_Do/m_Do_ext.cpp include/m_Do/m_Do_ext.h src/dusk/game_clock.h libs/JSystem/src/J3DGraphAnimator \
   libs/JSystem/include/JSystem/J3DGraph{Animator,Base} extern/aurora/lib/dolphin/mtx)"
-for file in "$repo"/tests/fast_{hidden_weights,hidden_lines,joints}_test.cpp "$hidden/src/m_Do/m_Do_ext.cpp" \
+for file in "$repo"/tests/fast_{hidden_weights,hidden_lines,joints,crowd}_test.cpp "$hidden/src/m_Do/m_Do_ext.cpp" \
   "$hidden"/libs/JSystem/src/J3DGraphAnimator/J3D{MtxBuffer,Model,Joint,JointTree}.cpp \
   "$hidden"/extern/aurora/lib/dolphin/mtx/{mtx,mtxvec,vec,quat}.c "$game"/src/SSystem/SComponent/c_{xyz,math,m3d}.cpp \
   "$game"/libs/JSystem/src/{J3DGraphBase/J3DTransform,JMath/JMATrigonometric,JMath/JMath}.cpp; do
@@ -990,10 +991,12 @@ finish_jobs
   ${CXX:-g++} fast_hidden_weights_test.o J3D{MtxBuffer,Model}.o "${link[@]}" -o "$out/fast_hidden_weights_test"
   ${CXX:-g++} fast_hidden_lines_test.o m_Do_ext.o "${link[@]}" -o "$out/fast_hidden_lines_test"
   ${CXX:-g++} fast_joints_test.o m_Do_ext.o J3D{Joint,JointTree}.o JMath.o "${link[@]}" -o "$out/fast_joints_test"
+  ${CXX:-g++} fast_crowd_test.o m_Do_ext.o J3D{MtxBuffer,Model,Joint,JointTree}.o JMath.o "${link[@]}" -o "$out/fast_crowd_test"
 )
 "$out/fast_hidden_weights_test" & started+=("$!")
 "$out/fast_hidden_lines_test" & started+=("$!")
 "$out/fast_joints_test" & started+=("$!")
+"$out/fast_crowd_test" & started+=("$!")
 finish_jobs
 # The GX functions' commands with one move of the FIFO's write position (patches/aurora/0032): the same
 # calls through Dusklight's sources and through the patched ones print the same bytes.

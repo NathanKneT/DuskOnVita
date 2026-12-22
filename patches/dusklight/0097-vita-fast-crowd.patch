@@ -1,0 +1,384 @@
+Vita: --vita-fast-crowd=off|on|verify (switch "crowd" of platform/vita/runtime/fast_actors.hpp). In the
+streets of Castle Town about ninety people walk, sit and talk, and every game tick calculates the whole
+skeleton of each, 19 to 21 joints, once for a passer and twice for the others. Of those it does not draw
+the game reads joints 1 to 3 only, the way to the head (where their eyes are, and where they look), and it
+draws about four: on the console, 15 Dec, 12.4 ms of each tick went into skeletons that nobody drew.
+
+On, their calc stops at the head. The other joints and the weighted matrices are made when the person is
+drawn (entryDL), or when another animation starts, because its fade begins from the last pose. What they
+are made from is the same by then, except the animation's frame, which is kept: the base matrix is set only
+before a calc, and the joints' callbacks add constants. Nothing is left while a fade runs, nor for a model
+whose calc does more than joints and weights. Every matrix the game reads is the same, bit for bit. Verify
+calculates everything as before, then the first joints alone, and at the draw all of them again, and compares.
+
+--- a/include/m_Do/m_Do_ext.h
++++ b/include/m_Do/m_Do_ext.h
+@@ -431,6 +431,15 @@ public:
+     void updateDL();
+     void entryDL();
+     void modelCalc();
++#if TARGET_VITA
++    void modelCalcHead(u16 head, bool again = false); // m_Do_ext.cpp (patches/dusklight/0097)
++    void finishCalc() {
++        if (mTwvLeft != 0) {
++            twvFinishCalc();
++        }
++    }
++    void twvFinishCalc();
++#endif
+     void getTransform(u16, J3DTransformInfo*);
+     void stopZelAnime();
+ 
+@@ -458,6 +467,9 @@ private:
+     /* 0x50 */ void* mpBas;
+     /* 0x54 */ bool mTranslate;
+     /* 0x55 */ bool mMorfNone;
++#if TARGET_VITA
++    /* 0x56 */ u8 mTwvLeft; // in a byte the class left free: joints wait for finishCalc()
++#endif
+ };
+ 
+ class mDoExt_McaMorf2 : public mDoExt_morf_c {
+--- a/libs/JSystem/src/J3DGraphAnimator/J3DJoint.cpp
++++ b/libs/JSystem/src/J3DGraphAnimator/J3DJoint.cpp
+@@ -286,6 +286,40 @@ static void twvWalk(J3DJoint* joint) {
+ }
+ #endif
+ 
++#if TARGET_VITA
++// Vita (patches/dusklight/0097, --vita-fast-crowd): the last joint that the calc of a model makes, each joint down to it
++// being the first child of the one before (m_Do_ext.cpp checks it); -1, every joint.
++s16 twv_calc_last_joint = -1;
++
++// The same steps as the walk for these joints. A callback is not told that a joint is done (1): the crowd's does
++// nothing then.
++void twvWalkToLastJoint(J3DJoint* joint) {
++    Mtx rootMtx;
++    MTXCopy(J3DSys::mCurrentMtx, rootMtx);
++    const Vec current = J3DSys::mCurrentS;
++    const Vec parent = J3DSys::mParentS;
++    J3DMtxCalc* const before = joint->getCurrentMtxCalc();
++    for (;;) {
++        if (joint->getMtxCalc() != NULL) {
++            joint->setCurrentMtxCalc(joint->getMtxCalc());
++        }
++        J3DMtxCalc::setJoint(joint);
++        joint->getCurrentMtxCalc()->calc();
++        if (joint->getCallBack() != NULL) {
++            joint->getCallBack()(joint, 0);
++        }
++        if (joint->getJntNo() == twv_calc_last_joint) {
++            break;
++        }
++        joint = joint->getChild();
++    }
++    joint->setCurrentMtxCalc(before);
++    MTXCopy(rootMtx, J3DSys::mCurrentMtx);
++    J3DSys::mCurrentS = current;
++    J3DSys::mParentS = parent;
++}
++#endif
++
+ void J3DJoint::recursiveCalc() {
+ #if TARGET_VITA
+     if (twv_fast_joints_mode == 1) { // called for a model's root only
+--- a/libs/JSystem/src/J3DGraphAnimator/J3DJointTree.cpp
++++ b/libs/JSystem/src/J3DGraphAnimator/J3DJointTree.cpp
+@@ -98,6 +98,11 @@ void J3DJointTree::findImportantMtxIndex() {
+     }
+ }
+ 
++#if TARGET_VITA
++extern s16 twv_calc_last_joint; // J3DJoint.cpp (patches/dusklight/0097)
++void twvWalkToLastJoint(J3DJoint* root);
++#endif
++
+ void J3DJointTree::calc(J3DMtxBuffer* pMtxBuffer, Vec const& scale, f32 const (&mtx)[3][4]) {
+     J3D_ASSERT_NULLPTR(217, pMtxBuffer != NULL);
+     getBasicMtxCalc()->init(scale, mtx);
+@@ -108,6 +113,12 @@ void J3DJointTree::calc(J3DMtxBuffer* pMtxBuffer, Vec const& scale, f32 const (&
+         return;
+ 
+     root->setCurrentMtxCalc(getBasicMtxCalc());
++#if TARGET_VITA
++    if (twv_calc_last_joint >= 0) {
++        twvWalkToLastJoint(root);
++        return;
++    }
++#endif
+     root->recursiveCalc();
+ }
+ 
+--- a/libs/JSystem/src/J3DGraphAnimator/J3DModel.cpp
++++ b/libs/JSystem/src/J3DGraphAnimator/J3DModel.cpp
+@@ -538,7 +538,16 @@ void J3DModel::calcAnmMtx() {
+     }
+ }
+ 
++#if TARGET_VITA
++extern s16 twv_calc_last_joint; // J3DJoint.cpp (patches/dusklight/0097)
++#endif
++
+ void J3DModel::calcWeightEnvelopeMtx() {
++#if TARGET_VITA
++    if (twv_calc_last_joint >= 0) {
++        return; // made with the other joints
++    }
++#endif
+     if (getModelData()->getWEvlpMtxNum() != 0 && !checkFlag(J3DMdlFlag_EnableLOD)) {
+         if (!getModelData()->checkFlag(0x100)) {
+ #if TARGET_VITA
+--- a/src/d/actor/d_a_npc_cdn3.cpp
++++ b/src/d/actor/d_a_npc_cdn3.cpp
+@@ -1318,11 +1318,19 @@ void daNpcCdn3_c::setMtx() {
+     mDoMtx_stack_c::YrotM(shape_angle.y);
+     mpMorf->getModel()->setBaseTRMtx(mDoMtx_stack_c::get());
+     field_0xa9c = 0;
++#if TARGET_VITA
++    mpMorf->modelCalcHead(3); // setAttention reads the head, lookat joints 1 to 3 (patches/dusklight/0097)
++#else
+     mpMorf->modelCalc();
++#endif
+     setAttention(m_type);
+     lookat();
+     field_0xa9c = 1;
++#if TARGET_VITA
++    mpMorf->modelCalcHead(3, true); // field_0xa9c is read by nobody
++#else
+     mpMorf->modelCalc();
++#endif
+     setAttention(m_type);
+ }
+ 
+--- a/src/d/actor/d_a_npc_passer.cpp
++++ b/src/d/actor/d_a_npc_passer.cpp
+@@ -763,7 +763,11 @@ void daNpcPasser_c::setBaseMtx() {
+     mDoMtx_stack_c::transS(current.pos.x, mPosY, current.pos.z);
+     mDoMtx_stack_c::YrotM(shape_angle.y);
+     mpMorf->getModel()->setBaseTRMtx(mDoMtx_stack_c::get());
++#if TARGET_VITA
++    mpMorf->modelCalcHead(3); // setAttention reads the head (patches/dusklight/0097)
++#else
+     mpMorf->modelCalc();
++#endif
+     setAttention(m_type);
+ }
+ 
+--- a/src/m_Do/m_Do_ext.cpp
++++ b/src/m_Do/m_Do_ext.cpp
+@@ -1457,6 +1457,7 @@ void twvMakeQuat(J3DTransformInfo* info, Quaternion* quat) {
+ }  // namespace
+ 
+ Quaternion* mDoExt_McaMorfSO::getOldQuaternion() {
++    finishCalc();
+     if (mpTransformInfo != NULL && mpQuat != NULL && mpModel != NULL) {
+         for (int i = mpModel->getModelData()->getJointNum() - 1; i >= 0; i--) {
+             twvMakeQuat(&mpTransformInfo[i], &mpQuat[i]);
+@@ -1660,6 +1661,9 @@ mDoExt_McaMorfSO::mDoExt_McaMorfSO(J3DModelData* param_0, mDoExt_McaMorfCallBack
+                                    Z2Creature* param_8, u32 i_modelFlag, u32 i_differedDlistFlag) {
+     mTranslate = false;
+     mMorfNone = false;
++#if TARGET_VITA
++    mTwvLeft = 0;
++#endif
+     create(param_0, param_1, param_2, param_3, param_4, param_5, param_6, param_7, param_8,
+            i_modelFlag, i_differedDlistFlag);
+ }
+@@ -1865,6 +1869,9 @@ void mDoExt_McaMorfSO::calc() {
+ 
+ void mDoExt_McaMorfSO::setAnm(J3DAnmTransform* i_anm, int i_attr, f32 i_morf, f32 i_rate,
+                               f32 i_start, f32 i_end) {
++#if TARGET_VITA
++    finishCalc(); // a fade starts from every joint of the last calc
++#endif
+     mpAnm = i_anm;
+     setStartFrame(i_start);
+ 
+@@ -1922,6 +1929,9 @@ int mDoExt_McaMorfSO::play(u32 param_0, s8 param_1) {
+ }
+ 
+ void mDoExt_McaMorfSO::updateDL() {
++#if TARGET_VITA
++    finishCalc();
++#endif
+     if (mpModel != NULL) {
+         if (mpAnm != NULL) {
+             mpAnm->setFrame(mFrameCtrl.getFrame());
+@@ -1934,12 +1944,177 @@ void mDoExt_McaMorfSO::updateDL() {
+ }
+ 
+ void mDoExt_McaMorfSO::entryDL() {
++#if TARGET_VITA
++    finishCalc();
++#endif
+     if (mpModel != NULL) {
+         mDoExt_modelEntryDL(mpModel);
+     }
+ }
+ 
++#if TARGET_VITA
++// Vita (patches/dusklight/0097): --vita-fast-crowd=off|on|verify, the switch "crowd" of
++// platform/vita/runtime/fast_actors.hpp. Of the people in the streets of Castle Town the game reads the first joints,
++// down to the head, at every tick, and the others when it draws one; and it draws a few of the eighty there. So
++// modelCalcHead(head) calculates joints 0 to head, and leaves the others and the weighted matrices for the draw
++// (entryDL) or the next animation, whose fade starts from the last pose. Nothing they are made from changes until
++// then but the frame, which is kept in the last joint's place in mpTransformInfo. While a fade runs, which steps at
++// every calc, nothing is left. again: the calc that follows another one with nothing changed in between.
++// Verify calculates everything as before, then the first joints alone, and at the draw all of them again from the
++// kept frame, and compares.
++extern s16 twv_calc_last_joint; // J3DJoint.cpp
++extern "C" int twv_vita_fast_actor_mode(int which);
++#if defined(__arm__)
++static_assert(sizeof(mDoExt_McaMorfSO) == 0x58);
++#endif
++namespace {
++constexpr int TwvFastCrowd = 22; // platform/vita/runtime/fast_actors.hpp FastCrowd
++constexpr int TwvMostJoints = 64;
++
++// Verify only: a calc's joints, and the frames of the calcs that "on" would have left.
++struct TwvPose {
++    Mtx matrix[TwvMostJoints];
++    J3DTransformInfo info[TwvMostJoints];
++    u8 scaleFlag[TwvMostJoints];
++};
++struct TwvLeftFrame {
++    const void* morf;
++    f32 frame;
++} s_twvLeftFrames[256];
++TwvLeftFrame& twvLeftFrame(const void* morf) {
++    return s_twvLeftFrames[(reinterpret_cast<uintptr_t>(morf) >> 4) % 251];
++}
++
++void twvTakePose(J3DModel* model, const J3DTransformInfo* info, int joints, TwvPose* out) {
++    for (int i = 0; i < joints; i++) {
++        MTXCopy(model->getAnmMtx(i), out->matrix[i]);
++        out->info[i] = info[i];
++        out->scaleFlag[i] = model->getMtxBuffer()->getScaleFlag(i);
++    }
++}
++
++bool twvPoseDiffers(J3DModel* model, const J3DTransformInfo* info, int joints, const TwvPose& before) {
++    for (int i = 0; i < joints; i++) {
++        const J3DTransformInfo& was = before.info[i];
++        if (memcmp(model->getAnmMtx(i), before.matrix[i], sizeof(Mtx)) != 0 ||
++            memcmp(&info[i].mScale, &was.mScale, sizeof was.mScale) != 0 ||
++            memcmp(&info[i].mRotation, &was.mRotation, 6) != 0 ||
++            memcmp(&info[i].mTranslate, &was.mTranslate, sizeof was.mTranslate) != 0 ||
++            model->getMtxBuffer()->getScaleFlag(i) != before.scaleFlag[i])
++        {
++            return true;
++        }
++    }
++    return false;
++}
++
++// Joints 0 to head are each the first child of the one before, and calc() makes joints and weighted matrices only.
++bool twvMayLeave(J3DModel* model, u16 head) {
++    J3DJoint* joint = model->getModelData()->getJointTree().getRootNode();
++    if (joint == NULL || joint->getJntNo() != 0) {
++        return false;
++    }
++    if (model->mSkinDeform != NULL || model->mDeformData != NULL || model->mVtxColorCalc != NULL ||
++        model->mUnkCalc1 != NULL || model->mUnkCalc2 != NULL || model->mCalcCallBack != NULL)
++    {
++        return false;
++    }
++    for (int i = 1; i <= head; i++) {
++        joint = joint->getChild();
++        if (joint == NULL || joint->getJntNo() != i) {
++            return false;
++        }
++    }
++    const int joints = model->getModelData()->getJointNum();
++    return joints > head + 1 && joints <= TwvMostJoints;
++}
++}  // namespace
++
++void mDoExt_McaMorfSO::modelCalcHead(u16 head, bool again) {
++    const int mode = twv_vita_fast_actor_mode(TwvFastCrowd);
++    if (again && mTwvLeft != 0 && mode == 1) {
++        return;
++    }
++    if (mode == 0 || mpModel == NULL || mpAnm == NULL || mpTransformInfo == NULL || mpQuat == NULL ||
++        mCurMorf < 1.0f || mpCallback1 != NULL || mpCallback2 != NULL || !twvMayLeave(mpModel, head))
++    {
++        modelCalc();
++        return;
++    }
++
++    const f32 frame = mFrameCtrl.getFrame();
++    const int joints = mpModel->getModelData()->getJointNum();
++    static TwvPose s_pose;
++    if (mode == 2) {
++        const bool same = again && mTwvLeft != 0;
++        if (same) {
++            twvTakePose(mpModel, mpTransformInfo, joints, &s_pose);
++        }
++        mTwvLeft = 0;
++        modelCalc();
++        bool differs = same && twvPoseDiffers(mpModel, mpTransformInfo, joints, s_pose);
++        twvTakePose(mpModel, mpTransformInfo, joints, &s_pose);
++        twv_calc_last_joint = s16(head);
++        mpModel->calc();
++        twv_calc_last_joint = -1;
++        differs = differs || twvPoseDiffers(mpModel, mpTransformInfo, joints, s_pose);
++        twv_vita_fast_actor_count(TwvFastCrowd, 0, differs);
++        twvLeftFrame(this) = {this, frame};
++        mTwvLeft = 2;
++        return;
++    }
++
++    mpAnm->setFrame(frame);
++    mpModel->getModelData()->getJointNodePointer(0)->setMtxCalc(this);
++    twv_calc_last_joint = s16(head);
++    mpModel->calc();
++    twv_calc_last_joint = -1;
++    mpTransformInfo[joints - 1].mTranslate.x = frame;
++    mTwvLeft = 1;
++    twv_vita_fast_actor_count(TwvFastCrowd, 1, -1);
++}
++
++void mDoExt_McaMorfSO::twvFinishCalc() {
++    const bool verify = mTwvLeft == 2;
++    mTwvLeft = 0;
++    const int joints = mpModel->getModelData()->getJointNum();
++    f32 frame = mpTransformInfo[joints - 1].mTranslate.x;
++    static TwvPose s_pose;
++    if (verify) {
++        if (twvLeftFrame(this).morf != this) { // another one took its place
++            return;
++        }
++        frame = twvLeftFrame(this).frame;
++        twvTakePose(mpModel, mpTransformInfo, joints, &s_pose);
++    }
++    // The animation and the joints are shared by everybody who has this body, and the callbacks use the matrix stack:
++    // those go back to what the last calc left there.
++    J3DJoint* const root = mpModel->getModelData()->getJointNodePointer(0);
++    J3DMtxCalc* const calc = root->getMtxCalc();
++    const f32 sharedFrame = mpAnm->getFrame();
++    const f32 morf = mCurMorf;
++    Mtx stack;
++    MTXCopy(mDoMtx_stack_c::now, stack);
++    mCurMorf = 1.0f;
++    mpAnm->setFrame(frame);
++    root->setMtxCalc(this);
++    mpModel->calc();
++    root->setMtxCalc(calc);
++    mpAnm->setFrame(sharedFrame);
++    mCurMorf = morf;
++    MTXCopy(stack, mDoMtx_stack_c::now);
++    twv_vita_fast_actor_count(TwvFastCrowd, verify ? 0 : 2,
++                              verify ? twvPoseDiffers(mpModel, mpTransformInfo, joints, s_pose) : -1);
++}
++#endif
++
+ void mDoExt_McaMorfSO::modelCalc() {
++#if TARGET_VITA
++    if (mTwvLeft == 1 && mCurMorf < 1.0f) {
++        twvFinishCalc(); // a fade that began without setAnm()
++    }
++    mTwvLeft = 0;
++#endif
+     TWV_OFFSCREEN_CALC(twv_replay_mcaso)
+     if (mpModel != NULL) {
+         if (mpAnm != NULL) {
