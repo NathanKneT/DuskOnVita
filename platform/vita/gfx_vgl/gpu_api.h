@@ -156,6 +156,7 @@ constexpr uint32_t TwvGpuFeatureSubmitThread=262144u; // draws are handed to a t
 constexpr uint32_t TwvGpuFeatureSubmitVerify=524288u; // with it: each draw is waited for before the worker continues (no overlap)
 constexpr uint32_t TwvGpuFeatureDrawMerge=1048576u; // neighbouring quad/list draws with the same state and adjoining vertices become one draw
 constexpr uint32_t TwvGpuFeatureDrawMergeVerify=2097152u; // with it: decided and counted, every draw still sent on its own
+constexpr uint32_t TwvGpuFeatureSharedScales=4194304u; // attribute scales in a uniform, not in the vertex shader's text
 uint32_t twv_gpu_features(void);
 uint32_t twv_gpu_split_scenes(void);              // 0 without the split
 // GPU memory for cached geometry that the backend retires only after the GPU is done with it

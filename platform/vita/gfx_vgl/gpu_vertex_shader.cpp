@@ -113,13 +113,22 @@ std::string gpu_vertex_shader(const Pipeline& p,unsigned lightCount) {
        "uniform float4 light_color[{0}]{1},uniform float4 light_cos[{0}]{1},uniform float4 light_dist[{0}]{1},"
        "uniform float4 light_masks[8]{1}",lightCount,b1);
     if(p.gpuTexgen && p.texgenVectors)s+=fmt::format(",uniform float4 texgen_rows[{}]",p.texgenVectors);
+    const bool shared=(twv_gpu_features()&TwvGpuFeatureSharedScales)!=0;
+    if(shared)s+=fmt::format("/*G2{{*/,uniform float4 attr_scale[{}]/*}}G2*/",
+                             attr_scale_vectors(uint32_t(p.info.sampledTexCoords.to_ulong())));
     s+=") {Out o;";
     // G2 packed formats (GXM): integer inputs arrive unscaled; multiply by the GX shift, an exact
     // power of two written with all its digits, so every value equals the F32 path's exactly.
     // The statements sit between /*G2{*/ and /*}G2*/: the draw digest hashes the source without
-    // them (the G1 text of the same program).
+    // them (the G1 text of the same program). --vita-gxm-shared-scales (GXM): the powers of two come
+    // in attr_scale, so the text no longer depends on the formats and shifts of the model's arrays.
     std::string scales;
     const auto scale=[&](unsigned slot,const std::string& name) {
+        if(shared) {
+            const unsigned i=attr_scale_index(slot);
+            scales+=fmt::format("{0}={0}*attr_scale[{1}].{2};",name,i/4,component[i%4]);
+            return;
+        }
         const auto format=p.packed.format[slot];
         if(format==TwvFormatF32 || format==TwvFormatU8N || p.packed.frac[slot]<=0)return;
         scales+=fmt::format("{0}={0}*{1:.17g};",name,std::ldexp(1.0,-int(p.packed.frac[slot])));

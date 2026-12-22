@@ -118,6 +118,13 @@ int main() {
                dv.features==(GpuOptions::FeatureDrawMerge|GpuOptions::FeatureDrawMergeVerify));
         GpuOptions dn;assert(dn.consume("--vita-gxm-draw-merge=off")==1 && dn.features==0 && dn.any());
         assert(GpuOptions{}.consume("--vita-gxm-draw-merge=yes")==-1 && GpuOptions{}.consume("--vita-gxm-draw-merge")==0);
+        // Shared scales: GXM only, once, never a renderer choice; there is nothing to verify at run time.
+        GpuOptions ss;
+        assert(ss.consume("--vita-gxm-shared-scales=on")==1 && ss.features==GpuOptions::FeatureSharedScales && ss.any());
+        assert(!ss.any_choice() && !ss.consistent() && ss.consume("--vita-gxm-shared-scales=off")==-1);
+        assert(ss.consume("--vita-gpu=gxm")==1 && ss.consistent());
+        GpuOptions sn;assert(sn.consume("--vita-gxm-shared-scales=off")==1 && sn.features==0 && sn.any());
+        assert(GpuOptions{}.consume("--vita-gxm-shared-scales=verify")==-1 && GpuOptions{}.consume("--vita-gxm-shared-scales")==0);
         // The draw split is a diagnostic: GXM only, once, never a choice.
         GpuOptions ds;
         assert(ds.consume("--vita-gxm-draw-split=on")==1 && ds.features==GpuOptions::FeatureDrawSplit && ds.any());

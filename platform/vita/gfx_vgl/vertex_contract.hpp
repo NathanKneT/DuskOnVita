@@ -132,6 +132,26 @@ inline bool pack_attribute(uint8_t* dst,uint8_t format,unsigned count,int frac,c
     return true;
 }
 
+// --vita-gxm-shared-scales: attr_scale[], the powers of two the vertex shader multiplies its integer
+// attributes by, four to a vector: position, normal, texture coordinates 0 to 7. An attribute that
+// came as F32, or without a fixed-point shift, has 1.
+constexpr unsigned AttrScaleSlots[]={0,11,3,4,5,6,7,8,9,10};
+constexpr unsigned AttrScaleVectors=3;
+constexpr unsigned attr_scale_index(unsigned slot) {return slot==0?0:slot==11?1:slot-1;} // tc0 is slot 3
+// The vectors a shader with these texture coordinates declares.
+constexpr unsigned attr_scale_vectors(uint32_t texMask) {
+    unsigned last=1;
+    for(unsigned tc=0;tc<8;++tc)if(texMask&(1u<<tc))last=2+tc;
+    return last/4+1;
+}
+inline void attr_scales(float* out,const int8_t* fracs,unsigned vectors) noexcept {
+    for(unsigned i=0;i<vectors*4;++i) {
+        const int frac=i<10?fracs[AttrScaleSlots[i]]:0;
+        const uint32_t bits=uint32_t(127-(frac>0?frac:0))<<23; // 2^-frac
+        std::memcpy(out+i,&bits,4);
+    }
+}
+
 template<class Matrix>
 void pack_matrix_rows(float* dst,const Matrix& matrix) {
     for(unsigned k=0;k<4;++k) {

@@ -19,6 +19,9 @@ First visits
   Ordon.
 - A faster way for the shader compiler to get its memory is in, off until it is measured on the console
   (`--vita-shader-compiler-heap=pool`).
+- There can be fewer shaders to compile: materials that differ only by the scale of their coordinates
+  share one, with the same picture (`--vita-gxm-shared-scales`). Over the emulator's tour of the heaviest
+  places, 239 instead of 366. Off until it is measured on the console too.
 
 Fixed
 - The fights in Hyrule Field stopped for 0.2 to 0.7 seconds again and again: at every step the game

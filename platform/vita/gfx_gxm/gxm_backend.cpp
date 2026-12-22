@@ -18,6 +18,7 @@
 #include "gfx_vgl/staging_policy.hpp"
 #include "gfx_vgl/texture_upload.hpp"
 #include "gfx_vgl/texture_upload_api.h"
+#include "gfx_vgl/vertex_contract.hpp"
 #include "gxm_compiler_heap.hpp"
 #include "gxm_compiler_policy.hpp"
 #include "gxm_compiler_pool.hpp"
@@ -798,7 +799,8 @@ struct Program {
     uint32_t references=0;
     std::pair<std::string,std::string> key;
     std::array<UniformRef,4> uniforms{};         // proj_rows, regs, konst, fog
-    std::array<UniformRef,11> vertexUniforms{};  // pn_pos .. texgen_rows
+    std::array<UniformRef,12> vertexUniforms{};  // pn_pos .. texgen_rows, attr_scale
+    unsigned scaleVectors=0; // --vita-gxm-shared-scales: the vectors of attr_scale, 0 without it
     std::array<int,8> textureIndex{{-1,-1,-1,-1,-1,-1,-1,-1}};
     std::vector<Attribute> attributes;
     std::vector<uint8_t> vertexDefaults,fragmentDefaults;
@@ -808,7 +810,7 @@ struct Program {
     // --vita-gxm-uniform-direct: byte offset of each default-buffer uniform in its stage's buffer and
     // the floats it holds (uniforms, then vertexUniforms), checked against sceGxmSetUniformDataF when
     // the program was described; direct is false when any of them did not check.
-    std::array<int32_t,15> directAt{};std::array<uint32_t,15> directFloats{};bool direct=false;
+    std::array<int32_t,16> directAt{};std::array<uint32_t,16> directFloats{};bool direct=false;
     // G3 uniform split: vertex uniform buffer 1 (empty when the program has none), the lighting
     // values its bytes were built from, and this frame's copy of it in the ring.
     std::vector<uint8_t> buffer1;
@@ -884,8 +886,10 @@ bool describe_program(Program& p) {
     const char* names[]={"proj_rows","regs","konst","fog"};
     for(int i=0;i<4;++i)p.uniforms[i]=find_uniform(p,names[i]);
     const char* vertexNames[]={"pn_pos","pn_nrm","light_pos","light_dir","light_color",
-        "light_cos","light_dist","channel_mat","channel_amb","light_masks","texgen_rows"};
-    for(int i=0;i<11;++i)p.vertexUniforms[i]=find_uniform(p,vertexNames[i]);
+        "light_cos","light_dist","channel_mat","channel_amb","light_masks","texgen_rows","attr_scale"};
+    for(int i=0;i<12;++i)p.vertexUniforms[i]=find_uniform(p,vertexNames[i]);
+    if(const auto* scale=p.vertexUniforms[11].param)
+        p.scaleVectors=std::min<unsigned>(sceGxmProgramParameterGetArraySize(scale),twv::vgl::AttrScaleVectors);
     for(int i=0;i<8;++i) {
         char name[16];std::snprintf(name,sizeof name,"tex%d",i);
         const auto* param=sceGxmProgramFindParameterByName(p.fs->program(),name);
@@ -935,7 +939,7 @@ bool describe_program(Program& p) {
     }
     if(twv_gpu_features()&TwvGpuFeatureUniformDirect) {
         p.direct=true;
-        for(unsigned i=0;i<15 && p.direct;++i) {
+        for(unsigned i=0;i<16 && p.direct;++i) {
             const UniformRef& u=i<4?p.uniforms[i]:p.vertexUniforms[i-4];
             if(!u.param || u.buffer1)continue;
             p.direct=direct_layout(u,u.fragment?p.fragmentDefaults.size():p.vertexDefaults.size(),p.directAt[i],
@@ -1372,6 +1376,7 @@ int gxm_init() {
     uniformDirect=(twv_gpu_features()&TwvGpuFeatureUniformDirect)!=0;
     uniformDirectVerify=uniformDirect && (twv_gpu_features()&TwvGpuFeatureUniformDirectVerify)!=0;
     if(uniformDirect)twv::vita::telemetryEvent("gxm_uniform_direct",uniformDirectVerify?2:1);
+    if(twv_gpu_features()&TwvGpuFeatureSharedScales)twv::vita::telemetryEvent("gxm_shared_scales",1);
     uniformSplit=(twv_gpu_features()&TwvGpuFeatureUniformSplit)!=0;
     uniformSplitVerify=uniformSplit && (twv_gpu_features()&TwvGpuFeatureUniformSplitVerify)!=0;
     if(uniformSplit)twv::vita::telemetryEvent("gxm_uniform_split",uniformSplitVerify?2:1);
@@ -1895,7 +1900,7 @@ void gxm_draw(const TwvVitaDrawState* s,const void* v,uint32_t count,const uint1
         reservedVertexProgram=nullptr;reservedFragmentProgram=nullptr;++directDraws;
     } else if(uniformDirect && !p.direct)++directFallbackDraws;
     // One uniform's vectors: into the reserved buffer (direct), or into the program's copy as before.
-    // index: 0..3 uniforms, 4..14 vertexUniforms (Program::directAt).
+    // index: 0..3 uniforms, 4..15 vertexUniforms (Program::directAt).
     const auto put=[&](unsigned index,const UniformRef& u,int count,const float* values) {
         if(!u.param || count<=0)return;
         if(direct && !u.buffer1) {
@@ -1925,6 +1930,11 @@ void gxm_draw(const TwvVitaDrawState* s,const void* v,uint32_t count,const uint1
         const int counts[]={int(s->pn_vectors),int(s->pn_vectors),n,n,n,n,n,4,4,8};
         for(int i=0;i<10;++i)if(!p.vertexUniforms[i].buffer1)put(4+unsigned(i),p.vertexUniforms[i],counts[i],values[i]);
         if(s->texgen_vectors)put(14,p.vertexUniforms[10],int(s->texgen_vectors),s->texgen_rows);
+        if(p.scaleVectors) {
+            float scales[twv::vgl::AttrScaleVectors*4];
+            twv::vgl::attr_scales(scales,s->vertex_fracs,p.scaleVectors);
+            put(15,p.vertexUniforms[11],int(p.scaleVectors),scales);
+        }
         if(!p.buffer1.empty() && !buffer1_bind(p,*s,p.vertexUniforms.data(),counts,values))return;
     }
     if(!direct && !p.vertexDefaults.empty()) {
@@ -2055,7 +2065,8 @@ const TwvGpuBackend gxmBackend{
     TwvGpuFeatureUniformSplit|TwvGpuFeatureUniformSplitVerify|TwvGpuFeatureFragmentSplit|TwvGpuFeatureFragmentSplitVerify|
     TwvGpuFeatureUniformDirect|TwvGpuFeatureUniformDirectVerify|TwvGpuFeatureDrawSplit|
     TwvGpuFeatureSubmitThread|TwvGpuFeatureSubmitVerify|
-    TwvGpuFeatureDrawMerge|TwvGpuFeatureDrawMergeVerify}; // the merge is in the dispatch layer, offered with GXM
+    TwvGpuFeatureDrawMerge|TwvGpuFeatureDrawMergeVerify|  // the merge is in the dispatch layer, offered with GXM
+    TwvGpuFeatureSharedScales};
 } // namespace
 extern "C" const TwvGpuBackend* twv_gpu_backend_gxm(void) {return &gxmBackend;}
 // Settings page (ui/settings_screen.hpp): the FPS counter on or off, at any time (kept for gxm_init

@@ -78,6 +78,12 @@ ${CXX:-g++} -std=c++20 -O1 -g -Wall -Wextra -Werror -DFMT_HEADER_ONLY -fsanitize
   -I "$work/deps/fmt/include" -I "$out/fragment-cg" \
   "$repo/tests/fragment_texcoord_test.cpp" -o "$out/fragment_texcoord_test"
 "$out/fragment_texcoord_test"
+# --vita-gxm-shared-scales: the same generator, its text with the scales put back.
+${CXX:-g++} -std=c++20 -O1 -g -Wall -Wextra -Werror -DFMT_HEADER_ONLY -fsanitize=address,undefined \
+  -I "$repo/platform/vita" -I "$repo/external/dusklight/extern/aurora/include" \
+  -I "$work/deps/fmt/include" -I "$out/fragment-cg" \
+  "$repo/tests/shared_scales_test.cpp" -o "$out/shared_scales_test"
+"$out/shared_scales_test"
 python3 "$repo/tools/fragment_texcoord_test_fixture.py" --output-dir "$out/fragment-cg-v59" \
   --vita-source-commit bb52f1cf0b0f336c2db1e1da0d3283573da5ac45
 ${CXX:-g++} -std=c++20 -O1 -g -Wall -Wextra -Werror -DFMT_HEADER_ONLY -fsanitize=address,undefined \
