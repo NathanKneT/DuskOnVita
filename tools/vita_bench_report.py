@@ -9,6 +9,8 @@ the player present, --settle seconds after the player first appeared, and no sha
 in the window (compiles are counted apart). Bench v2 runs stand still, then follow a scripted walk:
 "idle" is [settle, walk start), "walk" is [walk start, end). The walk starts at the input script's
 first step-1 receipt (input_script_step = 1); without one, --walk-start seconds after the player.
+A script that goes on to other places ("warp") gives one idle and one walk row per place: there the
+walk starts at the first step after Link has appeared.
 
 Verdict per phase, from per-frame means (ms):
 - main thread = game execute + painter, minus the wait for the GX worker when the frame overlap is on
@@ -361,22 +363,45 @@ def phase(boot, settle, start_s, end_s):
     return max(results, key=lambda r: r['windows']), first
 
 
-def walk_start_s(boot, player_first_ms, default):
+def walk_start_s(boot, player_first_ms, default, place=0):
     """Seconds after the player appears at which the input script's walk began: the first
-    input_script_step receipt with value 1 (bench scripts hold still in step 0), else the default."""
+    input_script_step receipt with value 1 (bench scripts hold still in step 0), else the default.
+    In a later place of a tour, the first step after the player appeared there."""
     if player_first_ms is None:
         return default
     for _, r in boot['records']:
-        if r.get('event') == 'input_script_step' and r.get('value') == 1:
+        if r.get('event') != 'input_script_step':
+            continue
+        if r.get('ms', 0) >= player_first_ms if place else r.get('value') == 1:
             return max(0.0, (r.get('ms', 0) - player_first_ms) / 1000.0)
     return default
 
 
+def split_tour(boot):
+    """The run as one per place: a "warp" of the input script loads another, which begins at the first
+    probe without the player after it. Each has the receipts from before the first player (label,
+    switches), then its own."""
+    records, cuts, warped = boot['records'], [], False
+    head = next((i for i, (_, r) in enumerate(records) if r.get('event') == 'player_exists' and r.get('value')),
+                len(records))
+    for i, (_, r) in enumerate(records):
+        if r.get('event') == 'input_script_warp' and i > head:
+            warped = True
+        elif warped and r.get('event') == 'player_exists' and not r.get('value'):
+            cuts.append(i - 1 if records[i - 1][1].get('event') == 'stage_name' else i)
+            warped = False
+    if not cuts:
+        return [boot]
+    ends = cuts[1:] + [len(records)]
+    return [{**boot, 'records': records[:cuts[0]]}] + [
+        {**boot, 'records': records[:head] + records[a:b]} for a, b in zip(cuts, ends)]
+
+
 def bench(lines, settle, walk_start):
     rows = []
-    for boot in rr.split_boots(lines):
+    for place, boot in ((i, part) for run in rr.split_boots(lines) for i, part in enumerate(split_tour(run))):
         whole = rr.summarize(boot, settle)[0]
-        walk = walk_start_s(boot, whole.get('player_first_ms'), walk_start)
+        walk = walk_start_s(boot, whole.get('player_first_ms'), walk_start, place)
         for name, (lo, hi) in (('idle', (settle, walk)), ('walk', (walk, None))):
             run, first = phase(boot, lo, lo, hi)
             if run is None:

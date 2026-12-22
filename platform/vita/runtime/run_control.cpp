@@ -13,6 +13,7 @@ namespace {
 unsigned gExitAfterS = 0;
 bool gNext = false;
 std::atomic<int> gPlayerSeen{0};
+std::atomic<bool> gEnd{false};
 std::uint64_t gPlayerUs = 0;
 constexpr std::uint64_t NoPlayerGraceS = 240;
 }
@@ -24,6 +25,8 @@ void runControlExitAfter(unsigned seconds, bool next) {
 }
 bool runControlPlayerSeen() { return gPlayerSeen.load(std::memory_order_relaxed) != 0; }
 
+void runControlEnd() { gEnd.store(true, std::memory_order_relaxed); }
+
 int runControlStart(const char* executable) {
     telemetryFlush();
     telemetrySync();
@@ -34,7 +37,8 @@ int runControlStart(const char* executable) {
 }
 
 void runControlFrame() {
-    if (!gExitAfterS) return;
+    const bool end = gEnd.load(std::memory_order_relaxed);
+    if (!gExitAfterS && !end) return;
     const std::uint64_t now = processTimeUs();
     if (!gPlayerUs && gPlayerSeen.load(std::memory_order_relaxed)) {
         gPlayerUs = now ? now : 1;
@@ -42,7 +46,7 @@ void runControlFrame() {
     }
     const std::uint64_t limit = std::uint64_t(gExitAfterS) * 1000000ull;
     const bool due = gPlayerUs ? now - gPlayerUs >= limit : now >= limit + NoPlayerGraceS * 1000000ull;
-    if (!due) return;
+    if (!due && !end) return;
     telemetryEvent("run_exit_after_s", gExitAfterS);
     telemetryEvent("run_exit_player_seen", gPlayerUs != 0);
     telemetryEvent("run_exit_us", static_cast<long long>(now));

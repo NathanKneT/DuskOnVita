@@ -12,6 +12,8 @@
 //   darkclear N            one read, no input: marks twilight N (0 Faron, 1 Eldin, 2 Lanayru, 3) cleared
 //                          in the running save (dComIfGs_onDarkClearLV), so the next stage loads in
 //                          the light world; a test fixture for tours, never in a player's script
+//   quit                   (one pad read, no input) ends the run as --vita-exit-after does, a sequence's
+//                          next run started if it says "chain" (runtime/run_sequence.hpp)
 //   loop                   back to the first step; the run then ends only by --vita-exit-after
 //   page open              (one pad read, no input) asks for the settings page, as its gesture does
 //   page gesture           (one pad read, no input) puts two fingers on the rear pad, held still: the
@@ -79,7 +81,7 @@ constexpr uint32_t ScriptPageUp=1u<<0,ScriptPageDown=1u<<1,ScriptPageLeft=1u<<2,
 // Steps a pad read consumes ("page open", "page gesture"); the other page steps are the page's.
 constexpr bool script_pad_page_step(uint32_t page) noexcept {return page==ScriptPageOpen || page==ScriptPageGesture;}
 
-constexpr uint8_t StepPad=0,StepWarp=1,StepLoop=2,StepDarkClear=3,StepLive=4,StepShot=5,StepGive=6,StepEquip=7,StepTp=8,StepFilm=9,StepForm=10,StepEvent=11,StepWear=12;
+constexpr uint8_t StepPad=0,StepWarp=1,StepLoop=2,StepDarkClear=3,StepLive=4,StepShot=5,StepGive=6,StepEquip=7,StepTp=8,StepFilm=9,StepForm=10,StepEvent=11,StepWear=12,StepQuit=13;
 struct InputStep {uint32_t reads=0,buttons=0;int x=0,y=0;uint8_t kind=StepPad;char stage[8]{};int room=0,point=0,layer=0;
                   uint32_t page=0;};
 
@@ -206,9 +208,9 @@ private:
             if(k!=3 || !integer(fields[0],ends[0],-1000000,1000000,x) || !integer(fields[1],ends[1],-1000000,1000000,y) ||
                !integer(fields[2],ends[2],-1000000,1000000,z))return false;
             s.kind=StepTp;s.reads=1;s.room=int(x);s.point=int(y);s.layer=int(z);
-        } else if(n==4 && (std::strncmp(p,"live",4)==0 || std::strncmp(p,"shot",4)==0)) {
+        } else if(n==4 && (std::strncmp(p,"live",4)==0 || std::strncmp(p,"shot",4)==0 || std::strncmp(p,"quit",4)==0)) {
             if(k!=0)return false;
-            s.kind=*p=='l'?StepLive:StepShot;s.reads=1;
+            s.kind=*p=='l'?StepLive:*p=='s'?StepShot:StepQuit;s.reads=1;
         } else if(n==4 && std::strncmp(p,"warp",4)==0) {
             // Stage names are at most 7 characters (dStage_nextStage_c); room and layer are s8, point s16.
             long room=0,point=0,layer=0;

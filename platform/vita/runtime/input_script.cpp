@@ -3,6 +3,7 @@
 // Built with the game's int-enum ABI (dolphin PADStatus). Inactive unless main_vita.cpp loaded a
 // script; once the script ends, the real pad is read untouched again.
 #include "input_script.hpp"
+#include "run_control.hpp"
 #include "telemetry.hpp"
 #if TWV_PGO_COUNTS
 #include "profile_counts.hpp"
@@ -127,6 +128,9 @@ extern "C" void twv_vita_benchmark_pad(PADStatus* status) {
     } else if(step->kind==twv::vita::StepLive) {
         live=true;
         twv::vita::telemetryEvent("input_script_live",reads);
+    } else if(step->kind==twv::vita::StepQuit) {
+        twv::vita::telemetryEvent("input_script_quit",reads);
+        twv::vita::runControlEnd();
     } else if(step->kind==twv::vita::StepShot) {
         if(twv_vita_capture_request)twv_vita_capture_request(++shots);
     } else if(step->kind==twv::vita::StepFilm) {

@@ -6,6 +6,8 @@ namespace twv::vita {
 // next: the application starts again instead, for the sequence's next run
 // (run_sequence.hpp, "chain"); if the system refuses, it exits as without it.
 void runControlExitAfter(unsigned seconds, bool next);
+// Any thread: the run ends at the next presented frame, whatever its --vita-exit-after.
+void runControlEnd();
 // Once per presented frame, on the render thread.
 void runControlFrame();
 // The application starts again from one of its executables ("app0:eboot.bin"). Receipts are written

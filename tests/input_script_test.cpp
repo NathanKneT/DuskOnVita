@@ -14,7 +14,11 @@ static void live_steps() {
     assert(s.steps[2].kind == twv::vita::StepLive && s.steps[2].reads == 1);
     assert(s.next() && s.next() && s.next()->kind == twv::vita::StepShot && s.next()->kind == twv::vita::StepLive && !s.next());
     assert(s.parse("stick 0 100 30\nhold A 2\nshot\nwait 3\n") && s.count == 4);
-    for (const char* bad : {"live 2\n", "shot now\n", "liv\n"}) assert(!s.parse(bad));
+    assert(s.parse("wait 2\nquit\n") && s.count == 2);
+    s.next(); s.next();
+    const auto* quit = s.next();
+    assert(quit && quit->kind == twv::vita::StepQuit && !quit->buttons && !quit->page && !s.next());
+    for (const char* bad : {"live 2\n", "shot now\n", "liv\n", "quit 1\n", "quit now\n", "qui\n"}) assert(!s.parse(bad));
     // Buttons with the stick, and the three fixtures for trying a passage.
     assert(s.parse("press A 0 100 3\npress A+B -50 60 2\ngive 72\nequip 1 4\ntp -100 250 3000\n") && s.count == 5);
     assert(s.steps[0].buttons == twv::vita::ScriptButtonA && s.steps[0].y == 100 && s.steps[0].reads == 3);
