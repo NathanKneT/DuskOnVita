@@ -1,0 +1,78 @@
+Vita: two searches that the loading of a place repeats give the same answers with fewer steps.
+- Before it gives a file of an archive X.arc, the game looks whether a mod has put another one in a directory X of the
+  disc: a search among the disc's names for every resource, 1397 of them in /res/Object. The disc has no such directory
+  for any of its 1883 archives. One search per archive says so now (again when the mods change), and the paths of the
+  archive's files are no longer written out for it.
+- Every actor of a place is looked up by its name among 917, from the first one. A table made at the first look-up
+  gives the same entry (platform/vita/runtime/name_index.hpp, tests/loading_lookups_test.cpp).
+
+--- a/libs/JSystem/include/JSystem/JKernel/JKRArchive.h
++++ b/libs/JSystem/include/JSystem/JKernel/JKRArchive.h
+@@ -235,6 +235,10 @@ protected:
+     mutable std::string mArcOverlaysPath;
+     mutable std::unordered_map<u32, std::string> mIdxToPathMap;
+     mutable bool mArcOverlaysPathResolved = false;
++#if TARGET_VITA
++    mutable bool mArcOverlaysPresent = false;  // is there a directory mArcOverlaysPath?
++    mutable u64 mArcOverlaysAsked = 0;         // ...as of sArcOverlayGeneration, plus one; 0: not asked yet
++#endif
+ 
+     bool buildArcOverlaysPath() const;
+     void buildIndexToPathMap(u32 dirIndex, const std::string& currentPath) const;
+--- a/libs/JSystem/src/JKernel/JKRArchivePri.cpp
++++ b/libs/JSystem/src/JKernel/JKRArchivePri.cpp
+@@ -357,6 +357,20 @@ bool JKRArchive::getOverlayPath(SDIFileEntry* entry, std::string& path) const {
+         return false;
+     }
+ 
++#if TARGET_VITA
++    // A mod's file for a resource of X.arc is X/<its path>: without a directory X there is none. The disc has no such
++    // directory. One search among its names per archive, instead of one per resource (the 1397 names of /res/Object
++    // for an object's), and the paths of the archive's files are not written out.
++    const u64 generation = sArcOverlayGeneration.load(std::memory_order_acquire) + 1;
++    if (mArcOverlaysAsked != generation) {
++        mArcOverlaysPresent = DVDConvertPathToEntrynum(mArcOverlaysPath.c_str()) >= 0;
++        mArcOverlaysAsked = generation;
++    }
++    if (!mArcOverlaysPresent) {
++        return false;
++    }
++#endif
++
+     if (mIdxToPathMap.empty()) {
+         buildIndexToPathMap(0, std::string{&mStringTable[mNodes[0].name_offset]} + "/");
+     }
+--- a/src/d/d_stage.cpp
++++ b/src/d/d_stage.cpp
+@@ -27,6 +27,9 @@
+ #include "dusk/mods/svc/actor.hpp"
+ #include "dusk/mods/svc/stage.hpp"
+ #include "helpers/string.hpp"
++#if TARGET_VITA
++#include "runtime/name_index.hpp"
++#endif
+ 
+ #include <fmt/ranges.h>
+ #endif
+@@ -1535,12 +1538,21 @@ dStage_objectNameInf* dStage_searchName(char const* objName) {
+ 
+     dStage_objectNameInf* obj = l_objectName;
+ 
++#if TARGET_VITA
++    // Every actor of a place is looked up here when the place is loaded: the same entry, without the walk.
++    static twv::vita::NameIndex<dStage_objectNameInf, ARRAY_SIZEU(l_objectName)> index;
++    obj = index.find(l_objectName, objName);
++    if (obj != NULL) {
++        return obj;
++    }
++#else
+     for (u32 i = 0; i < ARRAY_SIZEU(l_objectName); i++) {
+         if (!strcmp(obj->name, objName)) {
+             return obj;
+         }
+         obj++;
+     }
++#endif
+ 
+     OS_REPORT("オブジェクト名無し！！<%s>\n", objName);
+     return NULL;

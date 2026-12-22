@@ -37,6 +37,8 @@ Loading
   asked. It can be read as the game asks for it (`--vita-disc-reads=direct`, patch `aurora/0038`), and the
   game's compressed files unpacked by larger copies (`--vita-fast-unpack=on`, patch `dusklight/0103`), with
   the same bytes. Both off until they are measured on the console.
+- Two searches that an area change repeats for each file and each actor take fewer steps (patch
+  `dusklight/0105`).
 - The shaders compiled on an earlier visit can be read from one file at the start, instead of a file each at
   their first use in a session, which takes the console 7 to 9 ms a shader (`--vita-shader-cache=pack`). Off
   until it is measured.

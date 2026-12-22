@@ -368,6 +368,15 @@ for neon in "" "-D__ARM_NEON -I $repo/tests/fake_neon"; do
     -I "$repo/platform/vita" "$repo/tests/fast_unpack_test.cpp" -o "$out/fast_unpack_test"
   "$out/fast_unpack_test"
 done
+# What only the Vita build would notice: the include folder of a game file that reads one of the port's headers.
+python3 "$repo/tools/patch_includes_check.py"
+# The searches of a load (patches/dusklight/0105): an actor's entry by its name, a mod's file of an archive.
+python3 "$repo/tools/patched_game_files.py" "$repo" "$out/lookups" libs/JSystem/src/JKernel/JKRArchivePri.cpp \
+  libs/JSystem/include/JSystem/JKernel/JKRArchive.h > /dev/null
+python3 "$repo/tools/loading_lookups_fixture.py" "$out" "$out/lookups"
+${CXX:-g++} -std=c++20 -O2 -g -Wall -Wextra -Werror -fsanitize=address,undefined -fno-sanitize-recover=all \
+  -DTARGET_VITA=1 -I "$repo/platform/vita" -I "$out" "$repo/tests/loading_lookups_test.cpp" -o "$out/loading_lookups_test"
+"$out/loading_lookups_test"
 # Language and confirm button (runtime/player_settings.hpp), with the input script's CROSS/CIRCLE.
 ${CXX:-g++} -std=c++20 -O1 -g -Wall -Wextra -Werror -fsanitize=address,undefined \
   -I "$repo/platform/vita" "$repo/tests/player_settings_test.cpp" -o "$out/player_settings_test"
