@@ -1,0 +1,40 @@
+Vita: a draw reads whether a texture was invalidated instead of taking the counts.
+
+apply_pending_invalidations() runs once or twice for each draw, and exchanged two 64-bit atomics with 0 each time:
+four memory barriers and two exclusive stores, some 400 times a frame, for about 17 invalidations. It reads the two
+counts first now, and does as before when one is not 0. The counts are 32 bits wide, so that a read is one load.
+
+--- a/lib/gx/texture.cpp
++++ b/lib/gx/texture.cpp
+@@ -132,8 +132,13 @@
+ uint64_t s_contentCacheBudgetBytes = texture::ContentCacheBudgetBytes;
+ uint64_t s_frameCount = 0;
+ uint64_t s_bindGeneration = 1;
+-std::atomic<uint64_t> s_pendingInvalidations = 0;
+-std::atomic<uint64_t> s_pendingCacheClears = 0;
++#if defined(__vita__)
++using PendingCount = std::atomic<uint32_t>; // patches/aurora/0039: read with one plain load
++#else
++using PendingCount = std::atomic<uint64_t>;
++#endif
++PendingCount s_pendingInvalidations = 0;
++PendingCount s_pendingCacheClears = 0;
+ TextureStats s_stats;
+ #if defined(__vita__)
+ uint64_t s_storageKept = 0, s_storageRetried = 0;
+@@ -169,6 +174,15 @@
+ }
+ 
+ void apply_pending_invalidations() noexcept {
++#if defined(__vita__)
++  // Vita (patches/aurora/0039): every draw asks, once or twice, and there is something to apply a few
++  // times per frame. Two loads say that there is nothing, instead of two exchanges with four memory
++  // barriers. What was invalidated before a draw was queued is seen here: the queue orders the two.
++  if (s_pendingCacheClears.load(std::memory_order_relaxed) == 0 &&
++      s_pendingInvalidations.load(std::memory_order_relaxed) == 0) {
++    return;
++  }
++#endif
+   const uint64_t pendingCacheClears = s_pendingCacheClears.exchange(0, std::memory_order_acq_rel);
+   const uint64_t pendingInvalidations = s_pendingInvalidations.exchange(0, std::memory_order_acq_rel);
+   if (pendingCacheClears != 0) {
