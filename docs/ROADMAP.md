@@ -40,8 +40,8 @@ default stays faithful.
   village from 30 to 15.5, so 0.9.1 and 0.9.2 ship without it. Written, not measured yet: the
   outline and the rooms are sent once and kept as an 8-bit picture until the room, the floor, a
   switch or the view changes; each frame only draws the doors, the icons and Link's cursor over it,
-  and only the rows that changed get their colours again (`--vita-fast-map-cache`, patch
-  `dusklight/0090`). It is a setting (Minimap), off by default. Next: its cost on the console, in
+  and only the rows that changed, or whose colours did, are coloured again
+  (`--vita-fast-map-cache`, patch `dusklight/0090`). It is a setting (Minimap), off by default. Next: its cost on the console, in
   Hyrule Field and the villages, standing and walking.
 - **The extended memory mode.** `ATTRIBUTE2=12` in the `param.sfo` was granted on a PS Vita 1000:
   178 MiB of free main memory at start instead of 69 (+109 MiB), video memory unchanged, the game
@@ -53,8 +53,8 @@ default stays faithful.
 - **vitaGL updated** (59 commits past the pinned one; the fallback renderer only).
 - **The rest of the kernel-object leak.** Two more tables behind the game's threads
   (`GetQueueCvMap`, `GetThreadDataMap` in Dusklight's `OSThread.cpp`) still keep entries that are
-  never released, except a joined thread's join queue; they grow far more slowly (the log counts
-  them at every area change). Objects in memory from `fallback_alloc` (malloc when a game heap is
+  never released, except a joined thread's join queue. The log counts them at every area change,
+  and they did not grow in the console runs so far (0 and 6 entries after 40 changes). Objects in memory from `fallback_alloc` (malloc when a game heap is
   full) are not covered either. The longer-term fix is the design without such tables: the
   GameCube's own mutex, condition and message algorithms under one lock, with sleeping and waking
   threads (as SwitchWaker's OS layer does), so no host object stands for a guest one.

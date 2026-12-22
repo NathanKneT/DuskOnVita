@@ -13,7 +13,13 @@ Minimap
   picture as a full redraw (patch `dusklight/0090`, `--vita-fast-map-cache`). Its cost is not
   measured on the console yet.
 
+Fixed
+- Changing a setting during a `sequence.txt` test run no longer resets the other settings.
+- A settings file that could not be written to the end no longer loses the settings.
+
 Other
+- Six more savings for the villages are in, all off until they are measured on the console
+  (`docs/PERFORMANCE.md`).
 - The map screens write their texture again only when their picture changed.
 - A texture whose whole picture is replaced is no longer copied first.
 - The log writes what the map passes cost while one is drawn (`gfx_map_pass_window`,

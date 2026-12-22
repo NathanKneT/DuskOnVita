@@ -160,7 +160,8 @@ frontend, FIFO, command processor and register state run unchanged and hand fini
   depends on (`runtime/map_key.hpp`) and, when they are the previous pass's, sends a debug marker
   instead of the path. The renderer starts from the picture it kept at that point (`map_cache.hpp`)
   and draws the doors, icons and cursors that follow. `tests/map_key_test.cpp` runs that map code
-  against a full redraw, and checks that leaving a value out of the key gives a wrong picture.
+  against a full redraw, and checks that leaving a group of values out of the key gives a wrong picture;
+  `tests/map_pass_test.cpp` runs the renderer's side.
 
 ### GXM backend
 
