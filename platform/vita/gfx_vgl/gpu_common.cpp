@@ -148,6 +148,7 @@ void profile_receipts(const TwvGpuBackend& backend,uint64_t now) {
          (unsigned)audio.renderHist[2],(unsigned)audio.renderHist[3],(unsigned)audio.renderHist[4],(unsigned)audio.renderHist[5],
          (unsigned)audio.renderHist[6],(unsigned)audio.renderHist[7]);
      twv::vita::telemetryText("audio_render_hist_ms_2_4_6_8_period_13_16_more",hist);}
+    twv::vita::telemetryEvent("log_lines_kept_back",twv::vita::logRepeats());
     twv::vita::telemetryFlush();
 }
 void memory_receipts() {

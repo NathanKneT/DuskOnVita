@@ -49,5 +49,7 @@ unsigned quietReceiptFrames();
 std::uint64_t processTimeUs();
 // std::terminate handler that records the exception (fault_receipts.cpp).
 void installFaultReceipts();
+// Lines of the game's log that came back too often to be written (patches/dusklight/0098; fault_receipts.cpp).
+unsigned logRepeats();
 
 }

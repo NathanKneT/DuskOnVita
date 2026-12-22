@@ -14,6 +14,10 @@ Minimap
   measured on the console yet.
 
 Fixed
+- The fights in Hyrule Field stopped for 0.2 to 0.7 seconds again and again: at every step the game
+  wrote the same warning to its log on the memory card, and waited for the card each time. It writes
+  it once now, and any other line that repeats only a few times (patch `dusklight/0098`). Not checked
+  on the console yet.
 - Changing a setting during a `sequence.txt` test run no longer resets the other settings.
 - The settings are no longer lost when the console refuses to open or to replace their file.
 

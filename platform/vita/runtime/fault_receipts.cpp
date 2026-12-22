@@ -8,6 +8,7 @@
 
 #include <psp2/kernel/clib.h>
 
+#include <atomic>
 #include <cstdio>
 #include <exception>
 #include <typeinfo>
@@ -52,6 +53,22 @@ extern "C" void twv_vita_error_text(const char* text, unsigned size) {
     std::snprintf(line, sizeof line, "%.*s", static_cast<int>(size < 470 ? size : 470), text);
     twv::vita::telemetryText("game_error", line);
 }
+
+// Its warnings the same way, once the repeats are kept back (patches/dusklight/0098): the log file no longer waits
+// for the card at each of them, so these are what is left of the last ones after a crash.
+extern "C" void twv_vita_warning_text(const char* text, unsigned size) {
+    static unsigned kept = 0;
+    if (kept >= 96 || !text) return;
+    ++kept;
+    char line[480];
+    std::snprintf(line, sizeof line, "%.*s", static_cast<int>(size < 470 ? size : 470), text);
+    twv::vita::telemetryText("game_warning", line);
+}
+
+// Warnings and errors that were not written because they had been already (same patch), for the regular receipts.
+static std::atomic<unsigned> sLogRepeats{0};
+extern "C" void twv_vita_log_repeat(void) { sLogRepeats.fetch_add(1, std::memory_order_relaxed); }
+unsigned twv::vita::logRepeats() { return sLogRepeats.load(std::memory_order_relaxed); }
 
 // Test only (patches/dusklight/0078): which actor is about to execute (phase 0) or draw (1). With a
 // file named "breadcrumb" in the data folder each one is printed, so the last line before a fault

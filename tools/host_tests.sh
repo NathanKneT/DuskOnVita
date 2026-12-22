@@ -998,6 +998,22 @@ finish_jobs
 "$out/fast_joints_test" & started+=("$!")
 "$out/fast_crowd_test" & started+=("$!")
 finish_jobs
+# The game's log on the memory card (patches/dusklight/0098): a line that comes back at every step is written a
+# few times only. The game's own logging and collision files, with borealis' logger.
+log="$out/log"
+log_flags="-O1 -fsanitize=address,undefined -fno-sanitize=alignment,vptr -DFMT_HEADER_ONLY -isystem $work/deps/fmt/include
+  -isystem $work/deps/cxxopts/include -I $game/src -I $game/extern/borealis/include $(python3 "$repo/tools/patched_game_files.py" \
+  "$repo" "$log" src/dusk/logging.cpp src/SSystem/SComponent/c_{cc_d,math}.cpp)"
+for file in "$repo/tests/log_repeats_test.cpp" "$log/src/dusk/logging.cpp" "$log"/src/SSystem/SComponent/c_{cc_d,math}.cpp \
+  "$game"/src/SSystem/SComponent/c_{m3d_g_aab,xyz,m3d}.cpp "$game/extern/borealis/src/log.cpp"; do
+  # shellcheck disable=SC2086 # separate words
+  ${CXX:-g++} -std=gnu++20 -fpermissive -fno-access-control -include dolphin/types.h -include global.h \
+    -include tracy/Tracy.hpp $log_flags -c "$file" -o "$log/$(basename "$file" .cpp).o" & started+=("$!")
+done
+finish_jobs
+${CXX:-g++} -fsanitize=address,undefined -no-pie -Wl,--gc-sections -Wl,--unresolved-symbols=ignore-all "$log"/*.o \
+  -o "$out/log_repeats_test"
+"$out/log_repeats_test" "$out/log-folder"
 # The GX functions' commands with one move of the FIFO's write position (patches/aurora/0032): the same
 # calls through Dusklight's sources and through the patched ones print the same bytes.
 for side in original patched; do

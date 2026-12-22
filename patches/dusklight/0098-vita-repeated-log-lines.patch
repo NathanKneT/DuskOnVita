@@ -1,0 +1,200 @@
+Vita: a warning that comes back at every step no longer stops the game. Each line of the game's log is
+written to the memory card by the thread that says it, and that thread waits for the card. In a fight in
+Hyrule Field a collider at the far edge of the area is out of range at every step (cCcD_DivideArea), with one
+warning each time: on the console, 15 Dec, one picture in thirty of those fights took 0.2 to 0.7 s.
+
+These warnings (and U_GetAtanTable's) are said once a run; the values are clamped as before. Any other warning
+or error that repeats is written the first four times, then each time its count doubles, with the count. A
+warning no longer flushes the file: the platform keeps the first ones of a run as receipts instead
+(twv_vita_warning_text, platform/vita/runtime/fault_receipts.cpp). Errors and fatal messages still do.
+
+--- a/src/SSystem/SComponent/c_cc_d.cpp
++++ b/src/SSystem/SComponent/c_cc_d.cpp
+@@ -57,6 +57,21 @@ static const u32 l_base[32] = {
+     0x01FFFFFF, 0x03FFFFFF, 0x07FFFFFF, 0x0FFFFFFF, 0x1FFFFFFF, 0x3FFFFFFF, 0x7FFFFFFF, 0xFFFFFFFF,
+ };
+ 
++#if TARGET_VITA
++// Vita (patches/dusklight/0098): once a run each. A collider at the far edge of the area is out of range at every step
++// of a fight, and each line was a write to the memory card that the game waited for.
++#define TWV_WARN_RANGE(...)          \
++    do {                             \
++        static bool said = false;    \
++        if (!said) {                 \
++            said = true;             \
++            DuskLog.warn(__VA_ARGS__); \
++        }                            \
++    } while (0)
++#else
++#define TWV_WARN_RANGE(...) DuskLog.warn(__VA_ARGS__)
++#endif
++
+ void cCcD_DivideArea::CalcDivideInfo(cCcD_DivideInfo* pDivideInfo, const cM3dGAab& aab,
+                                      u32 param_2) {
+     if (param_2 != 0) {
+@@ -71,10 +86,10 @@ void cCcD_DivideArea::CalcDivideInfo(cCcD_DivideInfo* pDivideInfo, const cM3dGAa
+             // Unlike var1, var3 being greater than 31 isn't logged because it is every frame and the original code accounted for that.
+             // This goes for yDiv and zDiv as well.
+             if (var1 < 0 || var1 > 31) {
+-                DuskLog.warn("CalcDivideInfo: xDiv var1 out of range: {}", var1);
++                TWV_WARN_RANGE("CalcDivideInfo: xDiv var1 out of range: {}", var1);
+             }
+             if (var3 < 0) {
+-                DuskLog.warn("CalcDivideInfo: xDiv var3 out of range: {}", var3);
++                TWV_WARN_RANGE("CalcDivideInfo: xDiv var3 out of range: {}", var3);
+             }
+             var1 = var1 < 0 ? 0 : var1 > 31 ? 31 : var1;
+             var3 = var3 < 0 ? 0 : var3 > 31 ? 31 : var3;
+@@ -100,10 +115,10 @@ void cCcD_DivideArea::CalcDivideInfo(cCcD_DivideInfo* pDivideInfo, const cM3dGAa
+             // When the Epona taming minigame starts as Wolf Link, yDiv var1 can be 32.
+             // When the Epona taming minigame ends, yDiv var1 and var3 can both be INT_MIN.
+             if (var1 < 0 || var1 > 31) {
+-                DuskLog.warn("CalcDivideInfo: yDiv var1 out of range: {}", var1);
++                TWV_WARN_RANGE("CalcDivideInfo: yDiv var1 out of range: {}", var1);
+             }
+             if (var3 < 0) {
+-                DuskLog.warn("CalcDivideInfo: yDiv var3 out of range: {}", var3);
++                TWV_WARN_RANGE("CalcDivideInfo: yDiv var3 out of range: {}", var3);
+             }
+             var1 = var1 < 0 ? 0 : var1 > 31 ? 31 : var1;
+             var3 = var3 < 0 ? 0 : var3 > 31 ? 31 : var3;
+@@ -127,10 +142,10 @@ void cCcD_DivideArea::CalcDivideInfo(cCcD_DivideInfo* pDivideInfo, const cM3dGAa
+             s32 var3 = mInvScaledZDiff * (aab.GetMaxP()->z - GetMinP()->z);
+ #if TARGET_PC
+             if (var1 < 0 || var1 > 31) {
+-                DuskLog.warn("CalcDivideInfo: zDiv var1 out of range: {}", var1);
++                TWV_WARN_RANGE("CalcDivideInfo: zDiv var1 out of range: {}", var1);
+             }
+             if (var3 < 0) {
+-                DuskLog.warn("CalcDivideInfo: zDiv var3 out of range: {}", var3);
++                TWV_WARN_RANGE("CalcDivideInfo: zDiv var3 out of range: {}", var3);
+             }
+             var1 = var1 < 0 ? 0 : var1 > 31 ? 31 : var1;
+             var3 = var3 < 0 ? 0 : var3 > 31 ? 31 : var3;
+--- a/src/SSystem/SComponent/c_math.cpp
++++ b/src/SSystem/SComponent/c_math.cpp
+@@ -116,6 +116,10 @@ u16 U_GetAtanTable(f32 f0, f32 f1) {
+ #if TARGET_PC
+     // When Wolf Link is playing a Human Link animation, idx can be INT_MIN every frame
+     if (idx < 0 || idx > 0x400) {
++#if TARGET_VITA
++        static unsigned said = 0; // once a run (patches/dusklight/0098)
++        if (said++ == 0)
++#endif
+         DuskLog.warn("U_GetAtanTable: idx out of range: {}", idx);
+     }
+     idx = idx < 0 ? 0 : idx > 0x400 ? 0x400 : idx;
+--- a/src/dusk/logging.cpp
++++ b/src/dusk/logging.cpp
+@@ -4,6 +4,10 @@
+ 
+ #include <string_view>
+ 
++#if TARGET_VITA
++#include <mutex>
++#endif
++
+ bool StubLogEnabled = true;
+ 
+ using namespace std::literals::string_view_literals;
+@@ -11,6 +15,8 @@ using namespace std::literals::string_view_literals;
+ #if TARGET_VITA
+ extern "C" void twv_vita_fatal_text(const char* text, unsigned size) __attribute__((weak));
+ extern "C" void twv_vita_error_text(const char* text, unsigned size) __attribute__((weak));
++extern "C" void twv_vita_warning_text(const char* text, unsigned size) __attribute__((weak));
++extern "C" void twv_vita_log_repeat(void) __attribute__((weak));
+ #endif
+ 
+ namespace {
+@@ -32,14 +38,81 @@ bool is_for_stub_log(const std::string_view message) {
+     return false;
+ }
+ 
++#if TARGET_VITA
++// Vita (patches/dusklight/0098): a warning or an error that comes back at every step of the game is written the first
++// four times, then each time its count doubles, with the count. The log file is on the memory card and the thread that
++// writes a line waits for it: in the fights of Hyrule Field one repeated warning stopped the game for up to a second.
++constexpr std::string_view kTimesSoFar = " times so far)"sv;
++
++// How many times this line was seen, numbers in it left out (its values and addresses change).
++unsigned times_seen(const borealis::log::Message& message) {
++    struct Line {
++        unsigned key = 0;
++        unsigned seen = 0;
++    };
++    static Line lines[64];
++    static unsigned next = 0;
++    static std::mutex mutex;
++
++    unsigned key = 2166136261u;
++    const auto add = [&key](const char c) { key = (key ^ static_cast<unsigned char>(c)) * 16777619u; };
++    add(static_cast<char>(message.level));
++    for (const char c : message.module) {
++        add(c);
++    }
++    for (const char c : message.text) {
++        const bool number = (c >= '0' && c <= '9') || (c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F') || c == 'x' ||
++                            c == '-' || c == '.';
++        if (!number) {
++            add(c);
++        }
++    }
++
++    std::lock_guard lock(mutex);
++    for (Line& line : lines) {
++        if (line.seen != 0 && line.key == key) {
++            return ++line.seen;
++        }
++    }
++    lines[next] = {key, 1};
++    next = (next + 1) % 64;
++    return 1;
++}
++
++// true: the line was dealt with here.
++bool keep_back_repeats(const borealis::log::Message& message) {
++    if (message.level < borealis::LogLevel::Warning || message.text.ends_with(kTimesSoFar)) {
++        return false;
++    }
++    const unsigned seen = times_seen(message);
++    if (seen <= 4) {
++        return false;
++    }
++    if (twv_vita_log_repeat) {
++        twv_vita_log_repeat();
++    }
++    if ((seen & (seen - 1)) == 0) {
++        borealis::log::detail::write(
++            message.level, message.module, fmt::format("{} ({}{}", message.text, seen, kTimesSoFar));
++    }
++    return true;
++}
++#endif
++
+ bool divert_stub_messages(const borealis::log::Message& message) {
+     ZoneScoped;
+ #if TARGET_VITA
++    if (keep_back_repeats(message)) {
++        return true;
++    }
+     // Vita (patches/dusklight/0074): an error line is also handed to the platform, which keeps the
+     // first ones of a run as receipts (what the game says before it stops is a run of error lines).
+     if (message.level >= borealis::LogLevel::Error && twv_vita_error_text) {
+         twv_vita_error_text(message.text.data(), static_cast<unsigned>(message.text.size()));
+     }
++    if (message.level == borealis::LogLevel::Warning && twv_vita_warning_text) {
++        twv_vita_warning_text(message.text.data(), static_cast<unsigned>(message.text.size()));
++    }
+ #endif
+     if (!StubLogEnabled || !is_for_stub_log(message.text)) {
+         return false;
+@@ -57,6 +130,9 @@ void dusk::InitializeLogging(
+     // a line or two for every process the game creates (about 3,600 lines in two minutes of stage
+     // loads). Info keeps the build, the configuration, every warning, error and fatal message.
+     options.level = borealis::LogLevel::Info;
++    // A warning does not make its thread wait for the card (patches/dusklight/0098): it is written with the lines after
++    // it, and the platform keeps it as a receipt (twv_vita_warning_text above).
++    options.flushOn = borealis::LogLevel::Error;
+     // The text of a fatal message also goes to the platform (twilight-vita:
+     // platform/vita/runtime/fault_receipts.cpp), which records it beside the abort it leads to.
+     options.onFatal = [](std::string_view text) {
