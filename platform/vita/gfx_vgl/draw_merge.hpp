@@ -1,13 +1,13 @@
 #pragma once
 // --vita-gxm-draw-merge=off|on|verify (GXM backend; gfx_vgl/gpu_dispatch.cpp). The game draws many
 // quads and triangle lists one packet at a time with nothing changed between them (HUD glyphs,
-// rows of identical quads): section 18 of counted 126 such draws per
-// frame in Ordon centre. With the switch on, the dispatch layer holds each quad or triangle-list
-// draw back until the next call. If that call is a draw of the same kind whose draw state is the
-// same byte for byte, whose sampler-unit requests are the same, and whose vertices start exactly
-// where the held draw's vertices end, the held draw simply grows by those vertices: the backend
-// then draws the same triangles, from the same bytes, in the same order, in one call instead of
-// two. Any other call first sends the held draw on, so the backend sees every call in the order
+// rows of identical quads): 126 such draws per frame were counted in Ordon centre. With the switch
+// on, the dispatch layer holds each quad or triangle-list draw back until the next call. If that
+// call is a draw of the same kind whose draw state is the same byte for byte, whose sampler-unit
+// requests are the same, and whose vertices start exactly where the held draw's vertices end, the
+// held draw simply grows by those vertices: the backend then draws the same triangles, from the
+// same bytes, in the same order, in one call instead of two. Any other call first sends the held
+// draw on, so the backend sees every call in the order
 // it was made. verify: the same hold and the same decisions, counted, but every draw is still
 // sent on its own (a picture that differs between on and verify is a merge fault; one that
 // differs between verify and off is a fault of the hold itself).
