@@ -111,6 +111,7 @@ uint64_t stageCompiles=0,stageDiskHits=0,stageDiskRejects=0,stageMemoryHits=0,st
 uint64_t stageGxpBytes=0; // GXP bytes the stage map holds (kept for the whole session, warm-up included)
 uint64_t programCacheHits=0,uniquePrograms=0,vertexVariants=0,fragmentVariants=0,genericAttributeVariants=0;
 uint64_t uniformReserveFailures=0,missingTextureBinds=0,textureAllocFailures=0,textureCopies=0,textureCopyBytes=0;
+uint32_t textureWritesLost=0; // no room for the new storage: the texture kept its old texels
 uint64_t ringFailures=0,drawsSkipped=0,clears=0;
 uint64_t residentAllocs=0,residentFailures=0,residentReleases=0,primitiveDraws[4]{},packedVariants=0;
 
@@ -1903,12 +1904,14 @@ void gxm_texture_write(uint32_t id,uint32_t level,uint32_t width,uint32_t height
         // A frame in flight (or the one being built) reads the current storage: never rewrite
         // it in place (Vita3K can also keep stale copies of in-place rewrites). Copy-on-write.
         Texture copy=*t;
-        if(!allocate_texture_memory(copy))return;
-        std::memcpy(texture_data(copy),texture_data(*t),t->bytes);
+        if(!allocate_texture_memory(copy)){++textureWritesLost;return;}
+        // Texture memory is slow to read: not when the write below replaces every texel.
+        const bool whole=twv::gxm::rewrites_whole_texture(t->width,t->height,t->levels,level,width,height);
+        if(!whole)std::memcpy(texture_data(copy),texture_data(*t),t->bytes);
         sceGxmTextureSetData(&copy.gxm,texture_data(copy));
         retiredTextureMemory.retire({t->offset,t->bytes},t->lastUse);
         copy.lastUse=0;*t=copy;
-        ++textureCopies;textureCopyBytes+=t->bytes;
+        ++textureCopies;if(!whole)textureCopyBytes+=t->bytes;
     }
     write_level(*t,level,width,height,static_cast<const unsigned char*>(rgba));
 }
@@ -2019,6 +2022,8 @@ extern "C" void twv_gxm_semaphore_probe_failed(int error) {
 // failed stage either (shader_stage_pool.hpp), and asking it again would recompile a bad source for
 // hundreds of ms each time, so its pipelines are tried once, as before.
 extern "C" int twv_gxm_program_retryable(void) {return ready && programRetryable;}
+// Texture writes given up so far because the pool had no room for the new storage (gxm_texture_write).
+extern "C" uint32_t twv_gxm_texture_writes_lost(void) {return textureWritesLost;}
 extern "C" uint32_t twv_gxm_texture_bytes(uint32_t id) {
     const Texture* t=find_texture(id);
     return t?t->bytes:0;

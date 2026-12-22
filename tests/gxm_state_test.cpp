@@ -71,6 +71,10 @@ static void state() {
     assert(texture_bytes(64,32,1)==64*32*4 && texture_bytes(6,4,1)==8*4*4);
     assert(texture_bytes(64,32,5)==(64*32+32*16+16*8+8*4+8*2)*4);
     m=mip_level(48,48,1);assert(m.offset==64*64*4 && m.stride==32); // rounded up, as vitaGL
+    // Only a write of the one level at its full size leaves nothing of the old texels.
+    assert(rewrites_whole_texture(262,262,1,0,262,262));
+    assert(!rewrites_whole_texture(262,262,1,0,262,261) && !rewrites_whole_texture(262,262,1,0,256,262));
+    assert(!rewrites_whole_texture(64,64,2,0,64,64) && !rewrites_whole_texture(64,64,2,1,32,32));
 }
 
 static void memory() {

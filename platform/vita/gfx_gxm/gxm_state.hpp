@@ -124,4 +124,9 @@ constexpr uint32_t texture_bytes(uint32_t width,uint32_t height,uint32_t levels)
     const auto last=mip_level(width,height,levels-1);
     return last.offset+last.stride*last.height*4u;
 }
+// A write of this size to this level replaces every texel the texture has.
+constexpr bool rewrites_whole_texture(uint32_t textureWidth,uint32_t textureHeight,uint32_t levels,
+                                      uint32_t level,uint32_t width,uint32_t height) {
+    return levels==1 && level==0 && width==textureWidth && height==textureHeight;
+}
 }
