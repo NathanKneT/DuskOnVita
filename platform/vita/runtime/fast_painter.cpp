@@ -1,6 +1,7 @@
 // --vita-fast-<name> (fast_painter.hpp). The selection happens on the game thread before game_main;
 // the frame hook runs on the game thread after each painter.
 #include "runtime/fast_painter.hpp"
+#include "runtime/fast_mist.hpp"
 #include "runtime/fast_shape_mtx.hpp"
 #include "runtime/map_key.hpp"
 #include "runtime/telemetry.hpp"
@@ -106,6 +107,8 @@ uint32_t sLeaves[4]; // patches/dusklight/0082: blocks, original calls, verified
 uint32_t sLeavesReported = 0;
 uint32_t sHud[4]; // patches/dusklight/0086: written once, original calls, verified, mismatches
 uint32_t sHudReported = 0;
+uint32_t sMist[4]; // patches/dusklight/0106: quads of the first layer, of the second, verified, mismatches
+uint32_t sMistReported = 0;
 uint32_t sShapeMtx[3]; // patches/dusklight/0088: groups as one command, their matrix pairs, groups left to the original
 uint32_t sShapeMtxReported = 0;
 uint32_t shape_mtx_differ() {
@@ -160,6 +163,14 @@ void receipts() {
         twv::vita::telemetryEvent("fast_hud_verified", sHud[2]);
         twv::vita::telemetryEvent("fast_hud_mismatches", sHud[3]);
         sHudReported = sHud[3];
+    }
+    if (sModes[twv::vita::FastMist] != twv::vita::FastOff && (sMist[0] || sMist[2])) { // only where there is mist
+        twv::vita::telemetryEvent("fast_mist_mode", sModes[twv::vita::FastMist]);
+        twv::vita::telemetryEvent("fast_mist_first_quads", sMist[0]);
+        twv::vita::telemetryEvent("fast_mist_second_quads", sMist[1]);
+        twv::vita::telemetryEvent("fast_mist_verified", sMist[2]);
+        twv::vita::telemetryEvent("fast_mist_mismatches", sMist[3]);
+        sMistReported = sMist[3];
     }
     if (sModes[twv::vita::FastUnseenMap] != twv::vita::FastOff) {
         twv::vita::telemetryEvent("fast_unseen_map_mode", sModes[twv::vita::FastUnseenMap]);
@@ -281,6 +292,13 @@ extern "C" int twv_vita_fast_hud(void) {return sModes[twv::vita::FastHud];}
 extern "C" void twv_vita_fast_hud_note(int what) {
     if (what >= 0 && what < 4) ++sHud[what];
 }
+// patches/dusklight/0106: the mist switch, and one layer drawn (quads) or compared with the game's own.
+extern "C" int twv_vita_fast_mist(void) {return sModes[twv::vita::FastMist];}
+extern "C" void twv_vita_fast_mist_note(int layer, uint32_t quads, uint32_t verified, uint32_t mismatches) {
+    sMist[layer ? 1 : 0] += quads;
+    sMist[2] += verified;
+    sMist[3] += mismatches;
+}
 // patches/dusklight/0088: the shape-mtx switch and one group's matrix pairs (0: the original calls kept).
 extern "C" int twv_vita_fast_shape_mtx(void) {return sModes[twv::vita::FastShapeMtx];}
 extern "C" void twv_vita_fast_shape_mtx_note(unsigned pairs) {
@@ -345,7 +363,7 @@ extern "C" int twv_vita_minimap_select(int on) {
 
 extern "C" void twv_vita_fast_painter_frame(void) {
     bool now = ++sFrames % ReceiptFrames == 0 || sLeaves[3] != sLeavesReported ||
-               sHud[3] != sHudReported;
+               sHud[3] != sHudReported || sMist[3] != sMistReported;
     // A lost wakeup or a static list mismatch reports at once (verify), not only with the group.
     if (!now && twv_gx_fast_wake_stats && sModes[twv::vita::FastGxWake] == twv::vita::FastVerify) {
         uint32_t c[5] = {};

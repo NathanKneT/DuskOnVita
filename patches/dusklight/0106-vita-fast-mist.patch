@@ -1,0 +1,409 @@
+Vita: --vita-fast-mist=off|on|verify (platform/vita/runtime/fast_mist.hpp, switch "mist" of
+fast_painter.hpp). The dark mist of the Palace of Twilight is up to 2,000 particles drawn one quad per draw,
+the odd ones a second time with two TEV register colours of their own. On the console (23 Dec 2026, the
+entrance hall) the list they are in took 14.8 ms of the game thread's 45 per frame, and the second layer made
+some 550 of the GX worker's 815 draws. On, one walk of the particles prepares both layers, and each is one
+draw whose quads are written into the FIFO in blocks (aurora 0031): the first layer's bytes are the game's,
+the second layer's colours are in its vertices. Verify draws the original way and compares every quad.
+
+--- a/src/d/d_kankyo_rain.cpp
++++ b/src/d/d_kankyo_rain.cpp
+@@ -19,6 +19,11 @@
+ #include "dusk/interp/samples.h"
+ #include "dusk/interp/user_interface.h"
+ #include "dusk/version.hpp"
++#if TARGET_VITA
++#include "dusk/settings.h"
++#include "runtime/fast_mist.hpp"
++#include <cstdlib>
++#endif
+ 
+ namespace {
+ dusk::interp::Samples<cXyz> s_rain;
+@@ -6317,6 +6322,307 @@
+     for (int i = 0; i < evil_packet->mEffectNum; i++) {}
+ }
+ 
++#if TARGET_VITA
++// Vita (patches/dusklight/0106): --vita-fast-mist=off|on|verify, both layers of the mist from one walk of
++// its particles, each in one draw. The arithmetic is platform/vita/runtime/fast_mist.hpp's.
++static f32 dKyr_near_bosslight_check(cXyz pos);
++
++namespace {
++namespace mist = twv::vita::mist;
++
++mist::Kept sTwvMistKept; // what the second layer draws from
++
++u32 twvMistColour(const GXColor& c) {
++    return mist::colour(c.r, c.g, c.b, c.a);
++}
++
++// On: the quads go into the FIFO, a block of them at a time.
++struct TwvMistFifo {
++    static constexpr u32 BlockQuads = 32;
++    const u32 bytes; // a quad's
++    u8* begin = nullptr;
++    u8* at = nullptr;
++    u8* end = nullptr;
++    bool open = false;
++    u32 quads = 0;
++    u8 spare[BlockQuads * mist::SecondBytes]; // the block while the FIFO has no room for one
++
++    explicit TwvMistFifo(u32 quadBytes) : bytes(quadBytes) {}
++    void send() {
++        if (begin == spare) { // the original calls, which make room
++            for (const u8* word = spare; word != at; word += 4) {
++                u32 value;
++                std::memcpy(&value, word, 4);
++                GXParam1u32(__builtin_bswap32(value));
++            }
++        } else if (at != begin) {
++            GXCommitVtxBlock(at - begin);
++        }
++        begin = at = end = nullptr;
++    }
++    void close() {
++        send();
++        if (open) {
++            GXEnd();
++        }
++        open = false;
++    }
++    u8* next() {
++        if (at == end) {
++            send();
++            if (!open) {
++                GXBegin(GX_QUADS, GX_VTXFMT0, GX_AUTO);
++                open = true;
++            }
++            u8* room = GXReserveVtxBlock(BlockQuads * bytes);
++            begin = at = room != nullptr ? room : spare;
++            end = begin + BlockQuads * bytes;
++        }
++        ++quads;
++        u8* quad = at;
++        at += bytes;
++        return quad;
++    }
++};
++
++struct TwvMistFirstFifo : TwvMistFifo {
++    u32 lit = 0;
++    bool set = false;
++
++    TwvMistFirstFifo() : TwvMistFifo(mist::FirstBytes) {}
++    u8* add(int, f32, u32 colour) {
++        if (!set || colour != lit) { // the glow of a boss's lights; nothing else changes it
++            close();
++            const GXColor reg1 = {u8(colour), u8(colour >> 8), u8(colour >> 16), u8(colour >> 24)};
++            GXSetTevColor(GX_TEVREG1, reg1);
++            lit = colour;
++            set = true;
++        }
++        return next();
++    }
++    void keep(f32& glow, f32 now) {
++        if (glow != now) {
++            glow = now;
++        }
++    }
++};
++
++struct TwvMistSecondFifo : TwvMistFifo {
++    u32 last[2] = {};
++
++    TwvMistSecondFifo() : TwvMistFifo(mist::SecondBytes) {}
++    u8* add(int, u32 reg1, u32 reg0) {
++        last[0] = reg0;
++        last[1] = reg1;
++        return next();
++    }
++};
++
++// Verify: the quads are kept here, and the game's own code, which draws, is compared with them.
++struct TwvMistRecord {
++    struct Quad {
++        u8 vertices[mist::SecondBytes];
++        int index;
++        u32 reg0, reg1;
++        f32 glow;
++    };
++    Quad* quad = nullptr;
++    int count = 0;
++    int next = 0;
++    u32 wrong = 0;
++
++    bool start() {
++        if (quad == nullptr) {
++            quad = static_cast<Quad*>(std::malloc(sizeof(Quad) * mist::MaxParticles));
++        }
++        count = next = 0;
++        wrong = 0;
++        return quad != nullptr;
++    }
++    u8* add(int index, f32 glow, u32 reg1) { // the first layer
++        quad[count].index = index;
++        quad[count].glow = glow;
++        quad[count].reg1 = reg1;
++        return quad[count++].vertices;
++    }
++    void keep(f32&, f32) {}
++    u8* add(int index, u32 reg1, u32 reg0) { // the second
++        quad[count].index = index;
++        quad[count].reg0 = reg0;
++        quad[count].reg1 = reg1;
++        return quad[count++].vertices;
++    }
++    // The game has just written this particle's quad.
++    void check(int layer, int index, const EF_EVIL_EFF& effect, const GXColor& reg0, const GXColor& reg1) {
++        const u8* sent = GXReserveVtxBlock(0);
++        if (quad == nullptr) {
++            return;
++        }
++        if (sent == nullptr || next == count || quad[next].index != index) {
++            ++wrong;
++            return;
++        }
++        const Quad& mine = quad[next++];
++        bool same = mine.reg1 == twvMistColour(reg1);
++        if (layer == 0) {
++            same = same && std::memcmp(sent - mist::FirstBytes, mine.vertices, mist::FirstBytes) == 0 &&
++                   std::memcmp(&mine.glow, &effect.field_0x2c, 4) == 0;
++        } else {
++            same = same && mine.reg0 == twvMistColour(reg0);
++            for (int v = 0; v < 4; ++v) {
++                const u8* theirs = sent - 4 * 16 + v * 16; // no colour in them
++                const u8* ours = mine.vertices + v * 24;
++                same = same && std::memcmp(theirs, ours, 12) == 0 && std::memcmp(ours + 12, &mine.reg0, 4) == 0 &&
++                       std::memcmp(ours + 16, &mine.reg1, 4) == 0 && std::memcmp(theirs + 12, ours + 20, 4) == 0;
++            }
++        }
++        wrong += !same;
++    }
++    void end(int layer) {
++        if (quad != nullptr) {
++            twv_vita_fast_mist_note(layer, 0, count, wrong + u32(count - next));
++        }
++    }
++} sTwvMistRecord;
++
++// mDoLib_project's view and viewport, and the edges the mist tests its answer against.
++void twvMistScreen(mist::Screen& screen) {
++    screen.cull = dComIfGd_getView()->fovy > 40.0f;
++    const Mtx44& m = *dComIfGd_getProjViewMtx();
++    const bool mirror = dusk::getSettings().game.enableMirrorMode;
++    for (int c = 0; c < 4; ++c) {
++        screen.across[c] = mirror ? -m[0][c] : m[0][c];
++        screen.down[c] = m[1][c];
++        screen.depth[c] = m[3][c];
++    }
++    const view_port_class* port = dComIfGd_getViewport();
++    if (port->x_orig != 0.0f) {
++        screen.xOffset = (0.5f * ((2.0f * port->x_orig) + port->width)) - (int)(FB_WIDTH / 2);
++        screen.xSize = FB_WIDTH;
++    } else {
++        screen.xOffset = mDoGph_gInf_c::getMinXF();
++        screen.xSize = mDoGph_gInf_c::getWidthF();
++    }
++    if (port->y_orig != 0.0f) {
++        screen.yOffset = (0.5f * ((2.0f * port->y_orig) + port->height)) - (int)(FB_HEIGHT / 2);
++        screen.ySize = FB_HEIGHT;
++    } else {
++        screen.yOffset = port->y_orig;
++        screen.ySize = port->height;
++    }
++    screen.xMin = mDoGph_gInf_c::getSafeMinXF() - 80.0f;
++    screen.xMax = mDoGph_gInf_c::getSafeMinXF() + mDoGph_gInf_c::getSafeWidthF() + 80.0f;
++}
++
++// dKyr_evil_draw's loop: drawn (on), or recorded for its comparison (verify).
++void twvMistFirst(int mode, const Mtx camMtx, f32 wave) {
++    const cXyz& eye = ((camera_class*)dComIfGp_getCamera(0))->view.lookat.eye;
++    daPy_py_c* player = (daPy_py_c*)dComIfGp_getPlayer(0);
++    const bool lantern = player != NULL && player->getKandelaarFlamePos() != NULL;
++
++    mist::First f;
++    twvMistScreen(f.screen);
++    f.eye[0] = eye.x;
++    f.eye[1] = eye.y;
++    f.eye[2] = eye.z;
++    f.wave = wave;
++    f.entrance = dComIfGp_roomControl_getStayNo() == 0;
++    f.wolf = daPy_py_c::checkNowWolfPowerUp();
++    f.bossLights = false;
++    for (int i = 0; i < 6; ++i) {
++        f.bossLights = f.bossLights || g_env_light.field_0x0c18[i].field_0x26 == 1;
++    }
++    f.glow[0] = lantern ? 120.0f : 80.0f;
++    f.glow[1] = lantern ? 140.0f : 130.0f;
++    f.glow[2] = lantern ? 165.0f : 155.0f;
++
++    const auto glowOf = [](int i, f32 x, f32 y, f32 z, f32 glow) {
++        const f32 dist = dKyr_near_bosslight_check(cXyz(x, y, z));
++        f32 target = 0.0f;
++        if (dist < 5000.0f) {
++            const f32 close = (1.0f - (dist / 5000.0f));
++            target = 0.1f + (0.9f * close * fabsf(cM_ssin(g_Counter.mCounter0 * ((i & 7) + 601))));
++        }
++        dusk::vdt::present_addCalc(&glow, target, 0.5f, 0.1f, 0.01f);
++        return glow;
++    };
++    EF_EVIL_EFF* effects = g_env_light.mpEvilPacket->mEffect;
++    const mist::Corners corners(camMtx);
++    if (mode == 1) {
++        TwvMistFirstFifo out;
++        mist::first(f, corners, effects, g_env_light.field_0x1054, sTwvMistKept, out, glowOf);
++        out.close();
++        twv_vita_fast_mist_note(0, out.quads, 0, 0);
++    } else if (sTwvMistRecord.start()) {
++        mist::first(f, corners, effects, g_env_light.field_0x1054, sTwvMistKept, sTwvMistRecord, glowOf);
++    }
++}
++
++// dKyr_evil_draw2's loop. Its GX state is set; drawn from here, the two register colours are the vertices'
++// instead, and the registers are left as the game leaves them.
++void twvMistSecond(int mode, const Mtx camMtx) {
++    const bool entrance = dComIfGp_roomControl_getStayNo() == 0;
++    int end = mist::MaxParticles;
++    if (strcmp(dComIfGp_getStartStageName(), "D_MN08") == 0 && dComIfGp_roomControl_getStayNo() == 1 &&
++        ((camera_class*)dComIfGp_getCamera(0))->view.lookat.eye.x >= -5000.0f)
++    {
++        end = 1600;
++    }
++    const auto sine = [](u16 angle) { return cM_ssin(angle); };
++    const mist::Corners corners(camMtx);
++    if (mode != 1) {
++        if (sTwvMistRecord.start()) {
++            mist::second(sTwvMistKept, end, entrance, corners, sTwvMistRecord, sine);
++        }
++        return;
++    }
++    if (sTwvMistKept.count == 0) {
++        return;
++    }
++    GXCompCnt count;
++    GXCompType type;
++    u8 shift;
++    GXGetVtxAttrFmt(GX_VTXFMT0, GX_VA_CLR1, &count, &type, &shift);
++    GXSetVtxAttrFmt(GX_VTXFMT0, GX_VA_CLR1, GX_CLR_RGBA, GX_RGBA8, 0); // the first layer set GX_VA_CLR0's
++    GXSetVtxDesc(GX_VA_CLR0, GX_DIRECT);
++    GXSetVtxDesc(GX_VA_CLR1, GX_DIRECT);
++    GXSetNumChans(2); // both channels pass the vertices' colours on since reinitGX
++    GXSetNumTevStages(2);
++    // The register expression, mix(register 1, register 0, texture), with register 1 from a stage of its own.
++    GXSetTevOrder(GX_TEVSTAGE0, GX_TEXCOORD_NULL, GX_TEXMAP_NULL, GX_COLOR1A1);
++    GXSetTevColorIn(GX_TEVSTAGE0, GX_CC_ZERO, GX_CC_ZERO, GX_CC_ZERO, GX_CC_RASC);
++    GXSetTevAlphaIn(GX_TEVSTAGE0, GX_CA_ZERO, GX_CA_ZERO, GX_CA_ZERO, GX_CA_ZERO);
++    GXSetTevOrder(GX_TEVSTAGE1, GX_TEXCOORD0, GX_TEXMAP0, GX_COLOR0A0);
++    GXSetTevColorIn(GX_TEVSTAGE1, GX_CC_CPREV, GX_CC_RASC, GX_CC_TEXC, GX_CC_ZERO);
++    GXSetTevAlphaIn(GX_TEVSTAGE1, GX_CA_ZERO, GX_CA_ZERO, GX_CA_ZERO, GX_CA_TEXA); // register 0's alpha is 1
++
++    TwvMistSecondFifo out;
++    mist::second(sTwvMistKept, end, entrance, corners, out, sine);
++    out.close();
++    twv_vita_fast_mist_note(1, out.quads, 0, 0);
++
++    GXSetTevOrder(GX_TEVSTAGE1, GX_TEXCOORD_NULL, GX_TEXMAP_NULL, GX_COLOR_NULL);
++    GXSetTevColorIn(GX_TEVSTAGE1, GX_CC_RASC, GX_CC_ZERO, GX_CC_ZERO, GX_CC_ZERO);
++    GXSetTevAlphaIn(GX_TEVSTAGE1, GX_CA_RASA, GX_CA_ZERO, GX_CA_ZERO, GX_CA_ZERO);
++    GXSetTevOrder(GX_TEVSTAGE0, GX_TEXCOORD0, GX_TEXMAP0, GX_COLOR_NULL);
++    GXSetTevColorIn(GX_TEVSTAGE0, GX_CC_C1, GX_CC_C0, GX_CC_TEXC, GX_CC_ZERO);
++    GXSetTevAlphaIn(GX_TEVSTAGE0, GX_CA_ZERO, GX_CA_TEXA, GX_CA_A0, GX_CA_ZERO);
++    GXSetNumTevStages(1);
++    GXSetNumChans(0);
++    GXSetVtxDesc(GX_VA_CLR0, GX_NONE);
++    GXSetVtxDesc(GX_VA_CLR1, GX_NONE);
++    GXSetVtxAttrFmt(GX_VTXFMT0, GX_VA_CLR1, count, type, shift);
++    if (out.quads != 0) {
++        for (int n = 0; n < 2; ++n) {
++            const u32 c = out.last[n];
++            const GXColor last = {u8(c), u8(c >> 8), u8(c >> 16), u8(c >> 24)};
++            GXSetTevColor(n == 0 ? GX_TEVREG0 : GX_TEVREG1, last);
++        }
++    }
++}
++} // namespace
++#endif
++
+ static void dKyr_evil_draw2(Mtx drawMtx, u8** tex) {
+     ZoneScoped;
+     dScnKy_env_light_c* envlight = dKy_getEnvlight();
+@@ -6393,7 +6699,15 @@
+         GXSetClipMode(GX_CLIP_DISABLE);
+         GXSetNumIndStages(0);
+ 
++#if TARGET_VITA
++        const int twvMist = daPy_py_c::checkNowWolfPowerUp() ? 0 : twv_vita_fast_mist();
++        if (twvMist != 0) {
++            twvMistSecond(twvMist, camMtx);
++        }
++        for (int i = 0; i < (twvMist == 1 ? 0 : g_env_light.field_0x1054); i++) {
++#else
+         for (int i = 0; i < g_env_light.field_0x1054; i++) {
++#endif
+             EF_EVIL_EFF* effect = &evil_packet->mEffect[i];
+             camera_class* camera = (camera_class*)dComIfGp_getCamera(0);
+ 
+@@ -6527,6 +6841,11 @@
+                             GXTexCoord2s16(0xFF, 0xFF);
+                             GXPosition3f32(pos[3].x, pos[3].y, pos[3].z);
+                             GXTexCoord2s16(0, 0xFF);
++#if TARGET_VITA
++                            if (twvMist != 0) {
++                                sTwvMistRecord.check(1, i, *effect, color_reg0, color_reg1);
++                            }
++#endif
+                             GXEnd();
+                         }
+                     }
+@@ -6534,6 +6853,11 @@
+             }
+         }
+ 
++#if TARGET_VITA
++        if (twvMist == 2) {
++            sTwvMistRecord.end(1);
++        }
++#endif
+         IF_DUSK(GXPopDebugGroup());
+ 
+         GXSetClipMode(GX_CLIP_ENABLE);
+@@ -6647,7 +6971,15 @@
+ 
+         dComIfG_Ccsp()->PrepareMass();
+ 
++#if TARGET_VITA
++        const int twvMist = twv_vita_fast_mist();
++        if (twvMist != 0) {
++            twvMistFirst(twvMist, camMtx, sp64);
++        }
++        for (int i = 0; i < (twvMist == 1 ? 0 : g_env_light.field_0x1054); i++) {
++#else
+         for (int i = 0; i < g_env_light.field_0x1054; i++) {
++#endif
+             EF_EVIL_EFF* effect = &evil_packet->mEffect[i];
+             camera_class* camera = (camera_class*)dComIfGp_getCamera(0);
+ 
+@@ -6814,12 +7146,22 @@
+                         GXPosition3f32(pos[3].x, pos[3].y, pos[3].z);
+                         IF_DUSK(GXColor4u8(color_reg0.r, color_reg0.g, color_reg0.b, color_reg0.a));
+                         GXTexCoord2s16(0, 0xFF);
++#if TARGET_VITA
++                        if (twvMist != 0) {
++                            sTwvMistRecord.check(0, i, *effect, color_reg0, color_reg1);
++                        }
++#endif
+                         GXEnd();
+                     }
+                 }
+             }
+         }
+ 
++#if TARGET_VITA
++        if (twvMist == 2) {
++            sTwvMistRecord.end(0);
++        }
++#endif
+         IF_DUSK(GXPopDebugGroup());
+ 
+         J3DShape::resetVcdVatCache();

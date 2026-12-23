@@ -1024,6 +1024,28 @@ ${CXX:-g++} -std=gnu++20 -fpermissive -include dolphin/types.h -include global.h
   $leaves_flags -fsanitize=address -I "$out" "$repo/tests/fast_hidden_shadow_test.cpp" -no-pie -Wl,--gc-sections \
   -Wl,--unresolved-symbols=ignore-all -o "$out/fast_hidden_shadow_test"
 "$out/fast_hidden_shadow_test"
+# The dark mist of the Palace of Twilight (patches/dusklight/0106, runtime/fast_mist.hpp, --vita-fast-mist):
+# the game's own file, off, on and in verify, with the C++ form of the arithmetic and with the NEON one.
+mist="$out/mist"
+mist_flags="-O2 $(python3 "$repo/tools/patched_game_files.py" "$repo" "$mist" \
+  src/d/d_kankyo_rain.cpp src/m_Do/m_Do_lib.cpp src/dusk/game_clock.h include/m_Do/m_Do_mtx.h \
+  libs/JSystem/src/J3DGraphBase/J3DSys.cpp extern/aurora/include/dolphin/gx/GX{Vert,Transform}.h)"
+for file in "$mist/src/m_Do/m_Do_lib.cpp" "$mist/libs/JSystem/src/J3DGraphBase/J3DSys.cpp" \
+  "$game"/src/SSystem/SComponent/c_{xyz,lib}.cpp; do
+  # shellcheck disable=SC2086 # separate words
+  ${CXX:-g++} -std=gnu++20 -fpermissive -include dolphin/types.h -include global.h -include tracy/Tracy.hpp \
+    $mist_flags -c "$file" -o "$mist/$(basename "$file" .cpp).o" & started+=("$!")
+done
+# shellcheck disable=SC2086
+${CC:-gcc} $mist_flags -c "$game/extern/aurora/lib/dolphin/mtx/vec.c" -o "$mist/vec.o" & started+=("$!")
+finish_jobs
+for form in "" "-D__ARM_NEON=1 -I $repo/tests/fake_neon"; do
+  # shellcheck disable=SC2086 # separate words
+  ${CXX:-g++} -std=gnu++20 -fpermissive -include dolphin/types.h -include global.h -include tracy/Tracy.hpp \
+    $mist_flags $form "$repo/tests/fast_mist_test.cpp" "$mist"/*.o "$leaves"/{mtx,mtxvec,m_Do_mtx,JMATrigonometric}.o \
+    -no-pie -Wl,--gc-sections -Wl,--unresolved-symbols=ignore-all -o "$out/fast_mist_test"
+  "$out/fast_mist_test"
+done
 # The boxes that a terrain query is compared with (runtime/fast_bg_boxes.hpp, --vita-fast-bg-boxes), as
 # the C++ form and as the NEON one.
 for form in "" "-D__ARM_NEON -I $repo/tests/fake_neon"; do

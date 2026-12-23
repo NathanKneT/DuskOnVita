@@ -515,12 +515,13 @@ int main() {
         }
         for (unsigned option = 0; option < twv::vita::FastPainterOptionCount; ++option) {
             const bool isNew = twv::vita::fastPainterIsNew(option);
-            assert(twv::vita::FastPainterPlay[option] == twv::vita::FastOn);
+            // All on, but the mist, which the console has not measured yet.
+            assert(twv::vita::FastPainterPlay[option] == (option == twv::vita::FastMist ? twv::vita::FastOff : twv::vita::FastOn));
             assert(state.fastPainter[option] == (option == twv::vita::FastHud ? 0 : isNew ? mode :
                                                  twv::vita::FastPainterPlay[option]));
             painters += isNew;
         }
-        assert(actors == 13 && painters == 6);
+        assert(actors == 13 && painters == 7);
     }
     fixedTicks = -1;
     for (const char* bad : {"--vita-fast-new", "--vita-fast-new=", "--vita-fast-new=ON", "--vita-fast-new=1",

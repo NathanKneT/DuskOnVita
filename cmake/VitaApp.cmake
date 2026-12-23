@@ -204,6 +204,9 @@ set_property(SOURCE platform/vita/runtime/visual_skips.cpp APPEND PROPERTY
 # patches/dusklight/0082 (--vita-fast-leaves): the grass and flower blocks, runtime/fast_leaves.hpp.
 set_property(SOURCE "${DUSK_ROOT}/src/d/actor/d_a_grass.cpp" APPEND PROPERTY
     INCLUDE_DIRECTORIES "${CMAKE_SOURCE_DIR}/platform/vita")
+# patches/dusklight/0106 (--vita-fast-mist): runtime/fast_mist.hpp.
+set_property(SOURCE "${DUSK_ROOT}/src/d/d_kankyo_rain.cpp" APPEND PROPERTY
+    INCLUDE_DIRECTORIES "${CMAKE_SOURCE_DIR}/platform/vita")
 # patches/dusklight/0091 (--vita-fast-bg-boxes): runtime/fast_bg_boxes.hpp.
 set_property(SOURCE "${DUSK_ROOT}/src/d/d_bg_s.cpp" APPEND PROPERTY
     INCLUDE_DIRECTORIES "${CMAKE_SOURCE_DIR}/platform/vita")
