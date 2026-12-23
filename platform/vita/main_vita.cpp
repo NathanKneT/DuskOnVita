@@ -153,25 +153,52 @@ constexpr int FastActorPlay[twv::vita::FastActorSwitchCount] = {
     // Kakariko; Ordon 14.0 -> 14.6 FPS standing and 16.0 -> 17.2 walking, Kakariko 17.8 -> 19.1 and
     // 19.2 -> 20.5. Verify compared 430,220 lists in the two places, no difference.
     twv::vita::FastActorOn,  // gd-write
-    twv::vita::FastActorOff, // gd-blocks: off until a console session, as the next eleven
-    twv::vita::FastActorOff, // hidden-diff
-    twv::vita::FastActorOff, // leaves-update
-    twv::vita::FastActorOff, // anim-keys
-    twv::vita::FastActorOff, // hidden-shadow
-    twv::vita::FastActorOff, // bg-boxes
-    twv::vita::FastActorOff, // bg-prisms
-    twv::vita::FastActorOff, // hidden-weights
-    twv::vita::FastActorOff, // hidden-lines
-    twv::vita::FastActorOff, // joints
-    twv::vita::FastActorOff, // crowd
-    twv::vita::FastActorOff, // sound-mix
+    // The next thirteen and the six of FastPainterPlay that came with them (fastPainterIsNew): on since 23 Dec.
+    // Console, all nineteen with the options below, seven places standing and walking, each reference run twice
+    // (0.8 FPS apart at most): Ordon 16.9 -> 26.8 FPS, Kakariko 20.7 -> 27.3, Faron's enemies 11.6 -> 26.4, the
+    // Temple of Time 8.5 -> 28.4, the Palace of Twilight 12.3 -> 17.0; faster in every one. Verify, twelve rooms:
+    // no difference.
+    twv::vita::FastActorOn,  // gd-blocks (dusklight 0083)
+    twv::vita::FastActorOn,  // hidden-diff
+    twv::vita::FastActorOn,  // leaves-update
+    twv::vita::FastActorOn,  // anim-keys
+    twv::vita::FastActorOn,  // hidden-shadow
+    twv::vita::FastActorOn,  // bg-boxes
+    twv::vita::FastActorOn,  // bg-prisms
+    twv::vita::FastActorOn,  // hidden-weights
+    twv::vita::FastActorOn,  // hidden-lines
+    twv::vita::FastActorOn,  // joints
+    twv::vita::FastActorOn,  // crowd
+    twv::vita::FastActorOn,  // sound-mix
+    twv::vita::FastActorOn,  // unpack
 };
-// GXM additions the play profile turns on unless the command line chooses (console, 10 Nov):
+static_assert(FastActorPlay[twv::vita::FastActorSwitchCount - 1] == twv::vita::FastActorOn, "a switch is missing above");
+// GXM additions the play profile turns on, each unless the command line chooses it. Console, 10 Nov:
 // the pipeline memo (with gen-mode and pipeline-info the worker's pipeline step fell from 10.7 to
 // 5.1 ms in Ordon centre, 13.6 to 3.7 in Hyrule Field) and direct default-uniform writes (backend
 // step 24.0 -> 23.1 ms; every program passed the layout check on the console's GXM).
-constexpr const char* PlayPipelineMemo = "--vita-gxm-pipeline-memo=on";
-constexpr const char* PlayUniformDirect = "--vita-gxm-uniform-direct=on";
+// Console, 23 Dec: draw-merge, texgen and shared-scales came with the switches above, the GPU's time the same
+// within 0.3 ms standing; screen-copy made 17 pictures without a failure, 40 ms once at each opening. light-loop
+// stays off: 27 shaders fewer out of 239, for 0.5 to 1.1 ms more of the GPU in every frame.
+struct PlayGxmOption {
+    bool twv::vita::GpuOptions::*typed;
+    const char* token;
+};
+constexpr PlayGxmOption PlayGxmOptions[] = {
+    {&twv::vita::GpuOptions::pipelineMemoSelected, "--vita-gxm-pipeline-memo=on"},
+    {&twv::vita::GpuOptions::uniformDirectSelected, "--vita-gxm-uniform-direct=on"},
+    {&twv::vita::GpuOptions::drawMergeSelected, "--vita-gxm-draw-merge=on"},
+    {&twv::vita::GpuOptions::texgenSelected, "--vita-gxm-texgen=all"},
+    {&twv::vita::GpuOptions::sharedScalesSelected, "--vita-gxm-shared-scales=on"},
+    {&twv::vita::GpuOptions::screenCopySelected, "--vita-gxm-screen-copy=on"},
+};
+// The same for the disc image's reads, the compiled shaders' file and the shader compiler's memory. Console,
+// 23 Dec: the area changes of the seven places took 14.4 s in all instead of 23.0; no compiled shader is read from a
+// file of its own any more (4 to 9 ms each before, 34 ms once at the start now); a compile is 21 to 24 % shorter,
+// with the same program for each of the 191 shaders compiled both ways.
+constexpr int DiscReadsPlay = 1;      // --vita-disc-reads=direct
+constexpr int ShaderCachePlay = 2;    // --vita-shader-cache=pack
+constexpr int CompilerMemoryPlay = 1; // --vita-shader-compiler-heap=pool
 
 // "<prefix><a>" -> choice 0, "<prefix><b>" -> choice 1 (returns 1); another value or a second
 // time -> -1; any other token -> 0.
@@ -1066,12 +1093,11 @@ int main(int, char**) {
             }
     // The profile's GXM additions, each unless the command line chose it (on, off or verify).
     if (playProfile)
-        for (const char* token : {gpuOptions.pipelineMemoSelected ? nullptr : PlayPipelineMemo,
-                                  gpuOptions.uniformDirectSelected ? nullptr : PlayUniformDirect})
-            if (token && portOption(token) != 1) {
+        for (const PlayGxmOption& option : PlayGxmOptions)
+            if (!(gpuOptions.*option.typed) && portOption(option.token) != 1) {
                 argsError("play profile option rejected");
                 argsSource = nullptr;
-                argsToken = token;
+                argsToken = option.token;
                 argsExit();
             }
     // Render size 75 % (720x408, scaled up by the display) unless the command line chose one. Drawn
@@ -1162,8 +1188,10 @@ int main(int, char**) {
                       systemEnter == SysEnterCircle ? ", console circle" : ", console cross") : "");
         telemetryText("confirm_button", text);
     }
-    twv_vita_disc_reads_select(discReadsChoice == 1);
-    if (discReadsChoice >= 0) twv::vita::telemetryText("disc_reads_mode", discReadsChoice ? "direct" : "stdio");
+    const int discReads = discReadsChoice >= 0 ? discReadsChoice : playProfile ? DiscReadsPlay : 0;
+    twv_vita_disc_reads_select(discReads);
+    if (discReadsChoice >= 0) twv::vita::telemetryText("disc_reads_mode", discReads ? "direct" : "stdio");
+    else if (discReads) twv::vita::telemetryText("disc_reads_mode", "direct (default)");
     if (discReadTestMib) {
         // Two passes over the same bytes: 1 MiB requests (whole files) and 32 KiB (small reads).
         static const unsigned chunks[] = {1u << 20, 32u << 10};
@@ -1323,6 +1351,9 @@ int main(int, char**) {
         }
         twv::vita::telemetryEvent("shader_compiler_heap_requested", compilerHeapMib);
     }
+    // Not with a private heap (typed): it is the other way to give the compiler its memory.
+    if (playProfile && compilerMemory < 0 && !compilerHeapMib && twv_gxm_shader_compiler_memory_select)
+        compilerMemory = CompilerMemoryPlay;
     if (compilerMemory >= 0) {
         if (gpuOptions.backend != 1 || !twv_gxm_shader_compiler_memory_select ||
             !twv_gxm_shader_compiler_memory_select(compilerMemory)) {
@@ -1331,6 +1362,7 @@ int main(int, char**) {
         }
         twv::vita::telemetryEvent("shader_compiler_memory_requested", compilerMemory);
     }
+    if (playProfile && shaderCache < 0 && twv_gxm_shader_cache_select) shaderCache = ShaderCachePlay;
     if (shaderCache >= 0) {
         if (gpuOptions.backend != 1 || !twv_gxm_shader_cache_select || !twv_gxm_shader_cache_select(shaderCache)) {
             argsError("--vita-shader-cache needs the GXM backend (--vita-gpu=gxm, the play profile's)");

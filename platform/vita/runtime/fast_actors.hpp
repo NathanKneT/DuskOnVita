@@ -105,7 +105,7 @@ constexpr const char* FastActorSwitchNames[FastActorSwitchCount] = {"obstacle", 
                                                                     "bg-prisms", "hidden-weights",
                                                                     "hidden-lines", "joints", "crowd",
                                                                     "sound-mix", "unpack"};
-// The switches of this version that wait for a console session, for --vita-fast-new (main_vita.cpp).
+// The switches that came with this version, for --vita-fast-new (main_vita.cpp).
 constexpr bool fastActorIsNew(int which) { return which >= FastGdBlocks; }
 
 // "--vita-fast-<name>=off|on|verify" for a known name: 1 (choices[name] set), -1 for another value

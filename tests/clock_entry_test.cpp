@@ -39,9 +39,10 @@ int sceIoDclose(SceUID);
 #undef main
 
 namespace {
-// The GXM additions the play profile turns on unless typed: pipeline memo (1024) and direct
-// default-uniform writes (32768).
-constexpr std::uint32_t PlayGxmAdditions = 1024u + 32768u;
+// The GXM additions the play profile turns on unless typed.
+using GpuBits = twv::vita::GpuOptions;
+constexpr std::uint32_t PlayGxmAdditions = GpuBits::FeaturePipelineMemo + GpuBits::FeatureUniformDirect +
+    GpuBits::FeatureDrawMerge + GpuBits::FeatureTexgenAll + GpuBits::FeatureSharedScales + GpuBits::FeatureScreenCopy;
 struct EntryState {
     std::vector<std::string> calls, nativeCalls, gameArgs;
     std::map<std::string, long long> events;
@@ -441,19 +442,32 @@ int main() {
            state.text.at("fast_shadow_collect_default") == twv::vita::FastShadowCollectNames[FastShadowCollectPlay]);
     assert(state.fastPainter == std::vector<int>(std::begin(twv::vita::FastPainterPlay), std::end(twv::vita::FastPainterPlay)));
     // A typed choice of a GXM addition wins over the profile's: off stays off, verify adds its bit.
-    assert(run("--vita-gxm-pipeline-memo=off") == 7 && state.text.at("play_profile") == "on" &&
-           state.gpuFeatures == 79u + 32768u);
-    assert(run("--vita-gxm-uniform-direct=verify") == 7 && state.text.at("play_profile") == "on" &&
-           state.gpuFeatures == 79u + 1024u + 32768u + 65536u);
-    assert(run("--vita-gxm-uniform-direct=off --vita-gxm-pipeline-memo=on") == 7 && state.gpuFeatures == 79u + 1024u);
-    assert(run("--vita-gxm-shared-scales=on") == 7 && state.text.at("play_profile") == "on" &&
-           state.gpuFeatures == 79u + PlayGxmAdditions + 4194304u);
-    assert(run("--vita-gxm-screen-copy=on") == 7 && state.text.at("play_profile") == "on" &&
-           state.gpuFeatures == 79u + PlayGxmAdditions + 8388608u);
+    const struct { const char* name; const char* on; const char* off; std::uint32_t bit; } additions[] = {
+        {"pipeline-memo", "on", "off", GpuBits::FeaturePipelineMemo},
+        {"uniform-direct", "on", "off", GpuBits::FeatureUniformDirect},
+        {"draw-merge", "on", "off", GpuBits::FeatureDrawMerge},
+        {"texgen", "all", "fit", GpuBits::FeatureTexgenAll},
+        {"shared-scales", "on", "off", GpuBits::FeatureSharedScales},
+        {"screen-copy", "on", "off", GpuBits::FeatureScreenCopy}};
+    std::uint32_t added = 0;
+    for (const auto& addition : additions) {
+        const std::string option = std::string("--vita-gxm-") + addition.name + "=";
+        assert(run((option + addition.on).c_str()) == 7 && state.text.at("play_profile") == "on" &&
+               state.gpuFeatures == 79u + PlayGxmAdditions);
+        assert(run((option + addition.off).c_str()) == 7 && state.text.at("play_profile") == "on" &&
+               state.gpuFeatures == 79u + PlayGxmAdditions - addition.bit);
+        added += addition.bit;
+    }
+    assert(added == PlayGxmAdditions && std::size(additions) == std::size(PlayGxmOptions));
+    assert(run("--vita-gxm-uniform-direct=verify --vita-gxm-draw-merge=verify --vita-gxm-texgen=fit") == 7 &&
+           state.text.at("play_profile") == "on" && state.gpuFeatures == 79u + PlayGxmAdditions +
+           GpuBits::FeatureUniformDirectVerify + GpuBits::FeatureDrawMergeVerify - GpuBits::FeatureTexgenAll);
+    // The light loop is not the profile's, and keeps it.
     assert(run("--vita-gxm-light-loop=on") == 7 && state.text.at("play_profile") == "on" &&
-           state.gpuFeatures == 79u + PlayGxmAdditions + 16777216u);
-    assert(run("--vita-gxm-texgen=all") == 7 && state.text.at("play_profile") == "on" &&
-           state.gpuFeatures == 79u + PlayGxmAdditions + 33554432u);
+           state.gpuFeatures == 79u + PlayGxmAdditions + GpuBits::FeatureLightLoop);
+    // Without the profile none of them is asked for.
+    assert(run("--vita-profile=off") == 7 && !state.gpuFeatures && state.discReads == 0 && state.shaderCache == -1 &&
+           state.compilerMemory == -1);
     // --vita-fast-<name> is not a renderer choice: the implicit profile stays on.
     fixedTicks = -1;
     assert(run("--vita-fast-gx-wake=verify") == 7 && state.text.at("play_profile") == "on");
@@ -495,12 +509,13 @@ int main() {
             const bool isNew = which >= twv::vita::FastGdBlocks;
             assert(state.fastActors.at(which) == (which == twv::vita::FastJoints ? 2 : which == twv::vita::FastSearch ? 0 :
                                                   isNew ? mode : FastActorPlay[which]));
-            // Off without the option means new, but for obstacle, which waits for another reason.
-            assert(isNew == (FastActorPlay[which] == 0 && which != twv::vita::FastObstacle));
+            // On without the option, all but obstacle, which waits for a reason of its own.
+            assert(isNew == twv::vita::fastActorIsNew(which) && FastActorPlay[which] == (which != twv::vita::FastObstacle));
             actors += isNew;
         }
         for (unsigned option = 0; option < twv::vita::FastPainterOptionCount; ++option) {
-            const bool isNew = twv::vita::FastPainterPlay[option] == 0;
+            const bool isNew = twv::vita::fastPainterIsNew(option);
+            assert(twv::vita::FastPainterPlay[option] == twv::vita::FastOn);
             assert(state.fastPainter[option] == (option == twv::vita::FastHud ? 0 : isNew ? mode :
                                                  twv::vita::FastPainterPlay[option]));
             painters += isNew;
@@ -556,6 +571,7 @@ int main() {
     fixedTicks = -1;
     assert(run("--vita-shader-compiler-heap=6") == 7 && state.text.at("play_profile") == "on");
     assert(state.compilerHeap == 6 && state.events.at("shader_compiler_heap_requested") == 6 && state.compilerReload == -1);
+    assert(state.compilerMemory == -1 && !state.events.count("shader_compiler_memory_requested")); // its own memory: no pool
     assert(state.gpuBackend == 1 && state.gpuFeatures == 79u + PlayGxmAdditions && fixedTicks == 2);
     fixedTicks = -1;
     assert(run("--vita-shader-compiler-reload=fail:7 --vita-shader-compiler-heap=4") == 7);
@@ -569,18 +585,19 @@ int main() {
         checkRejected(run(bad));
         assert(state.compilerHeap == -1);
     }
-    // The compiler's pool and the shader cache keep the play profile; not typed, nothing is asked for.
+    // The compiler's pool and the shaders' one file are the play profile's, unless typed.
     fixedTicks = -1;
     assert(run("--vita-shader-compiler-heap=verify --vita-shader-cache=off") == 7 && state.text.at("play_profile") == "on");
     assert(state.compilerMemory == 2 && state.shaderCache == 0 && state.compilerHeap == -1 && fixedTicks == 2);
     assert(state.events.at("shader_compiler_memory_requested") == 2 && state.events.at("shader_cache_requested") == 0);
     assert(state.gpuBackend == 1 && state.gpuFeatures == 79u + PlayGxmAdditions);
     assert(run("--vita-shader-compiler-heap=pool --vita-shader-compiler-reload=3") == 7 && state.compilerMemory == 1 &&
-           state.compilerReload == 3 && state.shaderCache == -1);
+           state.compilerReload == 3 && state.shaderCache == ShaderCachePlay);
     assert(run("--vita-shader-cache=on --vita-shader-compiler-heap=newlib") == 7 && state.compilerMemory == 0 &&
            state.shaderCache == 1);
     assert(run("--vita-shader-cache=pack") == 7 && state.shaderCache == 2 && state.text.at("play_profile") == "on");
-    assert(run(nullptr) == 7 && state.compilerMemory == -1 && state.shaderCache == -1);
+    assert(run(nullptr) == 7 && state.compilerMemory == CompilerMemoryPlay && state.shaderCache == ShaderCachePlay &&
+           state.events.at("shader_compiler_memory_requested") == 1 && state.events.at("shader_cache_requested") == 2);
     for (const char* bad : {"--vita-profile=off --vita-shader-compiler-heap=pool", "--vita-gpu=vgl --vita-shader-cache=off",
                             "--vita-shader-compiler-heap=pool --vita-shader-compiler-heap=6",
                             "--vita-shader-compiler-heap=6 --vita-shader-compiler-heap=pool",
@@ -592,8 +609,8 @@ int main() {
     }
     // Which shaders the game waits for.
     fixedTicks = -1;
-    // The disc image through SDL unless asked otherwise.
-    assert(run(nullptr) == 7 && state.discReads == 0 && !state.text.count("disc_reads_mode"));
+    // The disc image read directly unless asked otherwise.
+    assert(run(nullptr) == 7 && state.discReads == DiscReadsPlay && state.text.at("disc_reads_mode") == "direct (default)");
     assert(run("--vita-disc-reads=direct") == 7 && state.discReads == 1 && state.text.at("disc_reads_mode") == "direct" &&
            state.text.at("play_profile") == "on");
     assert(run("--vita-disc-reads=stdio") == 7 && state.discReads == 0 && state.text.at("disc_reads_mode") == "stdio");

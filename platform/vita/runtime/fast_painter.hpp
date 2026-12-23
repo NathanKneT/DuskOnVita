@@ -126,14 +126,15 @@ constexpr const char* FastPainterOptionNames[FastPainterOptionCount] = {"gx-wake
 // 27,186 volumes joined, 0 mismatches.
 // reg-repeats: on since 13 Nov as well: no mismatch of BP writes or light loads in any console run
 // since 12 Nov.
-// leaves, hud, shape-mtx, decode-words, pipeline-regs, lazy-regs: off until a console session.
+// leaves, hud, shape-mtx, decode-words, pipeline-regs, lazy-regs: on since the console session of 23 Dec
+// (FastActorPlay in main_vita.cpp).
 // map-cache: on, but it only acts on map pictures: the minimap, which the settings page leaves off,
 // and the colours of the map screens. Checked on the host only so far (tests/map_key_test.cpp,
 // tests/map_cache_test.cpp).
 constexpr int FastPainterPlay[FastPainterOptionCount] = {FastOn, FastOn, FastOn, FastOn, FastOn, FastOn,
-                                                         FastOn, FastOn, FastOn, FastOn, FastOn, FastOff,
-                                                         FastOff, FastOn, FastOff, FastOff, FastOff, FastOff};
-// The switches of this version that wait for a console session, for --vita-fast-new (main_vita.cpp).
+                                                         FastOn, FastOn, FastOn, FastOn, FastOn, FastOn,
+                                                         FastOn, FastOn, FastOn, FastOn, FastOn, FastOn};
+// The switches that came with this version, for --vita-fast-new (main_vita.cpp).
 constexpr bool fastPainterIsNew(unsigned option) {
     return option == FastLeaves || option == FastHud || option >= FastShapeMtx;
 }
