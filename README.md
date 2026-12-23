@@ -19,14 +19,15 @@ small stack of patches on top of the pinned upstreams.
 
 - **You can install it and play.** On my PS Vita 1000 it boots from your disc image to the title
   screen, a new game starts, the opening in Ordon plays, and saving works.
-- **It runs close to full speed.** 28 to 30 FPS in six of the seven heavy places I measured on
-  23 Dec, where the original runs at 30. The entrance of the Palace of Twilight is still at 20. The
-  game keeps its normal speed down to 15 FPS; below that, everything slows down with it.
-- **New in 0.9.5 (23 Dec):** the biggest speed-up so far, with the same picture and game state: Ordon
-  village from 17 to 28 FPS, Kakariko from 21 to 29, Faron Woods from 12 to 28, the Temple of Time from
-  9 to 29. Area changes take a third less time, the sound is no longer late in busy places, the fights
-  in Hyrule Field no longer wait for the memory card, the scene stays behind the item wheel and the menus
-  instead of black, and the minimap is there while you play.
+- **It runs at 29 to 30 FPS in the eleven heavy places I measured** on 23 Dec, where the original
+  runs at 30. I haven't measured the rest of the game. It keeps its normal speed down to 15 FPS;
+  below that, everything slows down with it.
+- **New in 0.9.5 (23 Dec):** the biggest speed-up so far, with the same picture and game state:
+  Ordon village from 19 to 30 FPS, Faron Woods from 15 to 30, the Temple of Time from 14 to 30, the
+  entrance of the Palace of Twilight from 12.5 to 29. Area changes take a third less time, the sound
+  is no longer late in busy places, the fights in Hyrule Field no longer wait for the memory card,
+  the scene stays behind the item wheel and the menus instead of black, and the minimap is there
+  while you play.
 - **New in 0.9.2 (15 Dec):** the villages run 4 to 8 % faster (Ordon 15 to 17 FPS, Kakariko
   19 to 20), with the same picture and game state as before: the game's material commands are
   written a value at a time instead of byte by byte. The settings page and the start-up screens
@@ -71,22 +72,26 @@ It's all open so anyone can reproduce it, poke at it and help out.
 
 ## Numbers (on a real PS Vita 1000)
 
-0.9.5 (console, 23 Dec): seven heavy places in one session, drawn at 75 %. FPS with Link standing
-still / walking a scripted route; "before" is the same build with what is new turned off, each
-reference run twice (0.8 FPS apart at most). The minimap was hidden in these runs:
+0.9.5 (console, 23 Dec): eleven heavy places in one session, drawn at 75 %. FPS with Link standing
+still / walking a scripted route. "Before" is the same build with what is new turned off and the
+minimap hidden, 0.9.5 is as it ships, minimap shown:
 
 | Place | Before | 0.9.5 |
 | --- | ---: | ---: |
-| Ordon village centre (`F_SP103,0,23`) | 16.9 / 16.5 | **28.6 / 28.4** |
-| Kakariko (`F_SP109,0,59`) | 20.7 / 20.8 | **28.8 / 28.8** |
-| Faron Woods, with enemies (`F_SP108,5,0`) | 11.6 / 14.4 | **28.4 / 29.0** |
-| Temple of Time, room 5 (`D_MN06,5,0`) | 8.5 / 12.9 | **29.2 / 29.4** |
-| Palace of Twilight, entrance (`D_MN08,0,0`) | 12.3 / 12.3 | **19.9 / 20.0** |
-| Castle Town (`F_SP116,0,0`) | 27.3 / 26.9 | **29.8 / 29.7** |
-| Hyrule Field, with enemies (`F_SP121,3,0`) | 26.7 / 21.6 | **29.5 / 29.5** |
+| Ordon village centre (`F_SP103,0,23`), walking | 18.7 | **30.0** |
+| Kakariko (`F_SP109,0,59`) | 23.7 / 27.8 | **30.0 / 30.0** |
+| Castle Town (`F_SP116,0,0`) | 26.1 / 26.8 | **30.0 / 30.0** |
+| Faron Woods, with enemies (`F_SP108,5,0`) | 12.5 / 15.4 | **30.0 / 30.0** |
+| Hyrule Field, with enemies (`F_SP121,3,0`) | 22.1 / 24.9 | **29.7 / 29.9** |
+| Hyrule Field, full of grass (`F_SP121,12,0`) | 13.2 / 26.7 | **30.0 / 29.8** |
+| Palace of Twilight, entrance (`D_MN08,0,0`) | 12.5 / 12.5 | **28.9 / 29.0** |
+| Temple of Time, room 5 (`D_MN06,5,0`) | 8.6 / 13.8 | **30.0 / 30.0** |
+| Lakebed Temple, room 8 (`D_MN01,8,0`) | 11.9 / 12.9 | **29.3 / 29.5** |
+| Arbiter's Grounds, room 6 (`D_MN10,6,0`) | 19.5 / 25.8 | **29.7 / 29.8** |
+| Snowpeak Ruins, room 9 (`D_MN11,9,0`) | 23.9 / 22.7 | **30.0 / 30.0** |
 
-With the minimap, now the default: 1 to 2 FPS less in the villages, 3.5 in Faron Woods. The rest of that session is in
-[docs/PERFORMANCE.md](docs/PERFORMANCE.md), "Console session of 23 Dec 2026".
+The minimap costs 0.7 FPS at most in these places. The rest of that session, with what limits each place, is in
+[docs/PERFORMANCE.md](docs/PERFORMANCE.md), "Last check of 0.9.5, 23 Dec 2026".
 
 Earlier versions (console, 5, 10 and 11 Nov): six of the busiest places in the game, each loaded
 with `--stage`, drawn at 75 % with the default play profile. FPS standing still / walking:
@@ -136,8 +141,9 @@ With Speed-ups set to Performance (settings page), Ordon village centre ran at 1
 against 12.6 / 13.2 with the same GX worker speed-ups and Original.
 
 The game ticks at a fixed 30 Hz (two ticks per frame at most), so it keeps its real speed down to
-15 FPS. At 75 % the GPU has room to spare (23-27 ms per frame). The limits are the main thread (the
-game's actors and its painter) and the GX worker. How these runs are done:
+15 FPS. At 75 % the GPU takes 10 to 30 ms per frame, of the 33 it has at 30 FPS: it is the limit in Faron
+Woods and in the grass of Hyrule Field. Elsewhere it's the main thread (the game's actors and its
+painter) or the GX worker. How these runs are done:
 [docs/PERFORMANCE.md](docs/PERFORMANCE.md), "Bench of crowded places". A pair is the bench report's
 figure for each phase of the scripted route (`tools/vita_bench_report.py`); a single figure is the
 run average over steady windows (`tools/vita_run_report.py`), which is what
@@ -178,10 +184,10 @@ Where the GX worker's time went in the house on g2c:
 
 | Area | State | Notes |
 | --- | --- | --- |
-| Title screen, new game, the opening in Ordon | ✅ | played on the console (28 Oct); title and file select around 21 FPS, Ordon around 23 |
+| Title screen, new game, the opening in Ordon | ✅ | played on the console (28 Oct, title and file select around 21 FPS then); Ordon village at 30 FPS (23 Dec) |
 | Saves | ✅ | saving and the rolling backups work on the console; the repair check at boot and save import ([docs/ARCHITECTURE.md](docs/ARCHITECTURE.md), "Saves") are checked in the emulator and host tests |
 | Link's house, Ordon, the Faron fight | ✅ | loaded with `--stage` |
-| Castle Town, Kakariko, Hyrule Field | ✅ | 28 to 30 FPS on the console (23 Dec) |
+| Castle Town, Kakariko, Hyrule Field | ✅ | 29.7 to 30 FPS on the console (23 Dec) |
 | Full-width 16:9 picture | ✅ | drawn at 75 % (720x408) and scaled to 960x544; `--vita-gxm-scale=100` for full size |
 | GXM renderer | ✅ | the default; `--vita-profile=off` goes back to vitaGL |
 | Real game speed | ✅ | fixed 30 game ticks per second, held down to 15 FPS |
@@ -307,13 +313,13 @@ port's own to `ux0:data/twilight-vita/vita_settings.json`.
 
 ## Known issues (0.9.5)
 
-- The slowest place measured is the entrance of the Palace of Twilight, 20 FPS. Under 15 FPS the game
-  itself slows down.
+- Only eleven places have been measured, others may be slower. Under 15 FPS the game itself slows
+  down.
 - Link's real-time shadow, water effects, bloom, depth of field and heat haze are not drawn yet.
 - Some textures flicker.
 - The first visit to an area stalls while its shaders compile, about 0.3 s for each new one on the
-  console; a line on the screen says so when it takes a while. Later visits don't stall. After the update
-  to 0.9.5, places you have already seen do it once more. No prepared shader set ships with a release.
+  console; a line on the screen says so when it takes a while. Later visits don't stall. After the
+  update to 0.9.5, places you have already seen do it once more.
 - If the shader compiler still fails on a shader, that shader is not compiled again until the game
   restarts, so what needs it stays undrawn; the log (`runtime.jsonl`) says which and why.
 - A button with nothing on it is faded on the HUD, as in the original, and is hard to see on a

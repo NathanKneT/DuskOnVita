@@ -36,22 +36,24 @@ default stays faithful.
 ## Done for 0.9.5 (23 Dec 2026)
 
 - **The busy places.** Nineteen exact savings for the main thread, the GX worker and the sound thread, texture
-  coordinates on the GPU, draws that join, and a profile-guided build. Ordon village 17 to 28.5 FPS, Kakariko 21 to
-  29, Faron Woods 12 to 28, the Temple of Time 9 to 29, the Palace of Twilight's entrance 12 to 20
-  ([PERFORMANCE.md](PERFORMANCE.md), "Console session of 23 Dec 2026").
+  coordinates on the GPU, draws that join, and a profile-guided build; then the Palace of Twilight's mist in two
+  draws, particles drawn by texture, grass and flowers repeated by the GPU, and late pictures made up for. Eleven
+  heavy places at 29 to 30 FPS; with all of it off, walking: Ordon village 19, Faron Woods 15, the Temple of Time
+  14, the entrance of the Palace of Twilight 12.5 ([PERFORMANCE.md](PERFORMANCE.md), "Last check of 0.9.5, 23 Dec 2026").
 - **Loading.** The disc image read as the game asks for it, larger copies when its files are unpacked, compiled
-  shaders in one file: seven area changes in 14 s instead of 23.
+  shaders in one file: twelve area changes in 21 s instead of 32.
 - **The scene behind the item wheel, the menus and some area changes**, black until now.
 - **The minimap in play, drawn once and kept.** Its outline and rooms are drawn once, until the room, the floor, a
-  switch or the view changes. The settings page can hide it: it costs 1 to 2 FPS in the villages, 3.5 in Faron Woods.
+  switch or the view changes, and the GPU looks up its colours. The settings page can hide it: it costs 0.7 FPS at most.
 - **A cause of the stops in the fights of Hyrule Field** (a warning written to the memory card at every step) and the late
   sound in busy places.
 
 ## Planned next
 
-- **The Palace of Twilight and other places full of effects.** 20 FPS at its entrance on 23 Dec: drawing its dark mist took 15 of
-  the main thread's 45 ms. The mist is two draws now instead of 550, and particles with a texture each are drawn by texture;
-  the next console session says what that gives.
+- **The places nobody has measured yet.** The eleven heavy ones are at 29 to 30 FPS (23 Dec), some with little to
+  spare: of the 33 ms of a frame, the main thread takes 32 at the entrance of the Palace of Twilight and among Hyrule
+  Field's enemies, the GPU 30 in Faron Woods. Ordon seen whole from the middle of the village, the slowest view found
+  so far, has no figure with 0.9.5 yet.
 - **The third core.** The console refuses core 3 to applications (`0x80028025`, an illegal CPU affinity
   mask) unless the CapUnlocker kernel plugin is installed. For players with that plugin,
   `--vita-audio-core=3` puts the sound there. Not tried on a console that has it yet.
@@ -147,15 +149,15 @@ default stays faithful.
 
 | # | Goal | Where it's at | Next step |
 | --- | --- | --- | --- |
-| 1 | A steady 30 FPS in towns and fields | 28 to 30 FPS in Ordon village, Kakariko, Castle Town, Faron Woods, the Temple of Time and Hyrule Field, the Palace of Twilight's entrance at 20 (23 Dec) | The Palace's mist, the fish, the enemies' skeletons, the game steps that aren't shown; then the places nobody has measured yet |
+| 1 | A steady 30 FPS in towns and fields | 29 to 30 FPS in eleven heavy places: Ordon village, Kakariko, Castle Town, Faron Woods, two parts of Hyrule Field, the entrance of the Palace of Twilight and one room in each of four dungeons (23 Dec) | The places nobody has measured yet; then the fish, the enemies' skeletons and the game steps that aren't shown, for some margin |
 | 2 | No shader stutter anywhere | Rare in the bench places once the warm-up file covers them. Without it, a first visit compiles for a long time: 290 shaders, 152 s in all, over 20 rooms on the console (28 Nov), most of it in the first picture of each place, which now says so | Compiles are a fifth to a quarter shorter and there are fewer of them since 0.9.5. Then an entry on the settings page that prepares every area once, on the console and from the player's own disc, by loading the rooms one after the other: a warm-up file can't be given away, since it's derived from the game's materials |
-| 2b | Sound on time everywhere | Done in 0.9.5: no late buffer in the seven places of 23 Dec, with up to 44 voices | Listen for it in long sessions |
+| 2b | Sound on time everywhere | Done in 0.9.5: no late buffer in the eleven places of 23 Dec, with up to 44 voices | Listen for it in long sessions |
 | 3 | Long sessions without crashes | Scripted sessions of 20 to 40 minutes on the console (27 Nov) found and checked the shader compiler fix; the log writes the texture pool, the C heap and the compiler's recovery at every area change | A pass over the spots where other ports crash, then an hour of real play on the console with the memory receipts |
 | 4 | Your disc, your language | ISO, CISO, GCZ; the region, language and Enter button from the disc and the Vita (done, checked in the emulator) | A USA and a Japanese disc on the console |
 | 5 | Settings without editing files | The settings page, presets and Speed-ups are in | The HUD kept sharp while the 3D is scaled; shadow and bloom settings once those effects exist |
 | 6 | Minimap, then shadows and bloom | The map screens are drawn (14 Nov, on the CPU); the minimap is there since 0.9.5, its static part drawn once and kept; shadows and bloom need EFB copies, which aren't in, but for the still picture behind the menus | Copies and off-screen targets on GXM for shadows and bloom, as settings |
 | 7 | Sleep and resume | Not tested | A console checklist: sleep mid-game, in a cutscene and right after saving, and go back and forth to LiveArea; check picture, sound, gyro, touch, speed and the in-game clock |
-| 8 | Measure where it actually hurts | Six bench places | Add a horse ride across the field, some grass, a dungeon; count hitches over 100 ms; run the bench before every release |
+| 8 | Measure where it actually hurts | Eleven places since 0.9.5, some grass and four dungeon rooms among them | Add a horse ride across the field; count hitches over 100 ms; run the bench before every release |
 | 9 | Releases you can trust | First test release with a short install guide | A changelog and the bench table with every release, a short "how to send a crash log" |
 | 10 | Battery mode | The Battery preset: 50 % render size and the console's own clocks | Lower clocks while the game is paused |
 | 11 | Trophies | Not started. Dusklight already keeps a list of achievements | Real system trophies, one per achievement plus a platinum, for players who install the optional NoTrpDrm plugin; nothing unlocks while a cheat is on |

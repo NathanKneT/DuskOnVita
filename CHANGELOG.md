@@ -5,40 +5,46 @@ Dates are the days the work was checked on a PS Vita 1000. Frame rates are conso
 
 ## 0.9.5 (December 2026)
 
-The biggest speed-up so far. Six of the seven heavy places I measure run close to 30 FPS now, with the same
-picture and the same game state. No game data is included.
+The biggest speed-up so far: the eleven heavy places I measured run at 29 to 30 FPS, with the same picture and
+the same game state. No game data is included.
 
 Speed
 - FPS on a PS Vita 1000 (23 Dec), Link standing / walking. "Before" is the same build with what is new
-  turned off, each reference run twice. The minimap was hidden in these runs:
+  turned off and the minimap hidden, 0.9.5 is as it ships, minimap shown:
 
   | Place | Before | 0.9.5 |
   | --- | ---: | ---: |
-  | Ordon village | 16.9 / 16.5 | 28.6 / 28.4 |
-  | Kakariko | 20.7 / 20.8 | 28.8 / 28.8 |
-  | Faron Woods, with enemies | 11.6 / 14.4 | 28.4 / 29.0 |
-  | Temple of Time | 8.5 / 12.9 | 29.2 / 29.4 |
-  | Palace of Twilight, entrance | 12.3 / 12.3 | 19.9 / 20.0 |
-  | Castle Town | 27.3 / 26.9 | 29.8 / 29.7 |
-  | Hyrule Field, with enemies | 26.7 / 21.6 | 29.5 / 29.5 |
+  | Ordon village, walking | 18.7 | 30.0 |
+  | Kakariko | 23.7 / 27.8 | 30.0 / 30.0 |
+  | Castle Town | 26.1 / 26.8 | 30.0 / 30.0 |
+  | Faron Woods, with enemies | 12.5 / 15.4 | 30.0 / 30.0 |
+  | Hyrule Field, with enemies | 22.1 / 24.9 | 29.7 / 29.9 |
+  | Hyrule Field, full of grass | 13.2 / 26.7 | 30.0 / 29.8 |
+  | Palace of Twilight, entrance | 12.5 / 12.5 | 28.9 / 29.0 |
+  | Temple of Time, room 5 | 8.6 / 13.8 | 30.0 / 30.0 |
+  | Lakebed Temple, room 8 | 11.9 / 12.9 | 29.3 / 29.5 |
+  | Arbiter's Grounds, room 6 | 19.5 / 25.8 | 29.7 / 29.8 |
+  | Snowpeak Ruins, room 9 | 23.9 / 22.7 | 30.0 / 30.0 |
 
-- The Temple of Time, Faron Woods and the Palace of Twilight no longer run in slow motion.
+- The Temple of Time, the Lakebed Temple, the Palace of Twilight, Faron Woods and the grass of Hyrule Field no
+  longer run in slow motion.
 - Nineteen exact savings on the game's thread, the renderer's worker and the sound mixer
   ([docs/PERFORMANCE.md](docs/PERFORMANCE.md) lists them). On the console, twelve rooms were computed
   both ways and compared: no difference.
-- New after that session, so not in the table: the dark mist of the Palace of Twilight goes out as two draws
-  instead of 550; the GPU draws one blade of grass or one flower as many times as there are; flames, drops and
-  splashes are drawn by texture instead of one by one; the GPU looks up the minimap's colours.
-- New after it too: a picture that comes late is made up for by the next ones. The delays used to add up until
-  one picture jumped two steps of the game, once or twice a second in the villages, every four seconds in Castle Town.
+- The dark mist of the Palace of Twilight goes out as two draws instead of 550; the GPU draws one blade of grass
+  or one flower as many times as there are; flames, drops and splashes are drawn by texture instead of one by
+  one; the GPU looks up the minimap's colours.
+- A picture that comes late is made up for by the next ones. The delays used to add up until one picture jumped
+  two steps of the game, once or twice a second in the villages, every four seconds in Castle Town. None does
+  there now; at the entrance of the Palace of Twilight, the worst place, 3.5 % of the pictures still do.
 - The GPU computes the texture coordinates of every material. The processor did it for some, vertex by
   vertex in every frame: 13,000 of them in the Temple of Time.
 - The release is a profile-guided build: 5 to 7 % more in the villages, 17 % in the Palace of Twilight.
 
 Loading
-- Area changes take a third less time: seven of them took 23 s together, 14 s now, shader compiles left
+- Area changes take a third less time: twelve of them took 32 s together, 21 s now, shader compiles left
   out. The disc image is read as the game asks for it, not 1 KiB at a time, and unpacked by larger copies.
-- The first picture after a start comes in 2.3 s instead of 3.4.
+- The first picture after a start comes in 2.4 s instead of 3.3.
 - Compiled shaders are kept in one file, read at the start, instead of one file each.
 
 First visits
@@ -50,7 +56,7 @@ Picture
 - The scene stays on the screen, still, behind the item wheel, the menus and some area changes, as on the
   GameCube. It was black.
 - The minimap is shown while you play, as on the GameCube. The settings page can hide it (Display & speed): it
-  costs 1 to 2 FPS in the villages and 3.5 in Faron Woods.
+  costs 0.7 FPS at most in the places above.
 
 Fixed
 - One cause of the short stops in Hyrule Field's fights (0.2 to 0.7 seconds): the game waited for the memory
