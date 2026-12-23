@@ -1,0 +1,105 @@
+Particles with a second texture: laid where the game lays it, and bent where the game bends it.
+
+Some effects have an extra texture (JPALoadExTex): a mask that gives the particle its shape, or an indirect map
+that bends the first texture. Dusklight's particle batch, which draws an emitter's particles at once, got two
+things wrong for them.
+- The game moves, turns or scales the first texture only; the extra ones are laid over the plain corners. The
+  batch wrote the moved places as the vertices' only UVs, so the mask moved with the first texture: 252 of the
+  disc's 6,906 effects. The plain UVs go out as well now, and the first texture takes its own from a second set.
+- With the colours in the vertices, lerp(C1, C0, TEXC) takes two TEV stages instead of one, and the second one
+  read the texture without the bending (111 effects). The Vita's renderer bends no texture yet: nothing to see.
+
+--- a/libs/JSystem/include/JSystem/JParticle/JPABaseShape.h
++++ b/libs/JSystem/include/JSystem/JParticle/JPABaseShape.h
+@@ -7,6 +7,7 @@
+ struct ParticleDrawCtx {
+     bool batch;     // off = immediate mode
+     bool useTexMtx; // UVs transformed by texMtx
++    bool twoUvs;    // plain UVs in GX_VA_TEX0, transformed ones in GX_VA_TEX1
+     bool useClr0;   // prm color in GX_VA_CLR0
+     bool useClr1;   // env color in GX_VA_CLR1
+     float age;
+--- a/libs/JSystem/include/JSystem/JParticle/JPAResource.h
++++ b/libs/JSystem/include/JSystem/JParticle/JPAResource.h
+@@ -96,6 +96,7 @@
+         bool supported;     // draw func list contains only batchable funcs
+         bool hasPtclColor;  // per-particle JPARegist* func is present
+         bool hasPtclTexMtx; // JPALoadCalcTexCrdMtxAnm is present
++        bool twoUvs;        // and the extra textures (JPALoadExTex) keep the plain UVs
+     };
+     BatchInfo mBatchInfo;
+ 
+--- a/libs/JSystem/src/JParticle/JPABaseShape.cpp
++++ b/libs/JSystem/src/JParticle/JPABaseShape.cpp
+@@ -533,6 +533,9 @@
+         if (ctx->useClr1) {
+             GXColor4u8(ctx->clr1.r, ctx->clr1.g, ctx->clr1.b, ctx->clr1.a);
+         }
++        if (ctx->twoUvs) {
++            GXTexCoord2f32(info.vtxUv[i][0], info.vtxUv[i][1]);
++        }
+         GXTexCoord2f32(texS, texT);
+     }
+ }
+--- a/libs/JSystem/src/JParticle/JPAResource.cpp
++++ b/libs/JSystem/src/JParticle/JPAResource.cpp
+@@ -123,6 +123,7 @@
+         mBatchInfo.vtxUv[i][1] = crd[crdIdx * 2 + 1];
+     }
+ 
++    mBatchInfo.twoUvs = mBatchInfo.hasPtclTexMtx && pEts != nullptr;
+     mBatchInfo.supported = true;
+ }
+ #endif
+@@ -921,7 +922,12 @@
+         GXSetTevColorIn(nextStage, GX_CC_RASC, GX_CC_ZERO, GX_CC_TEXC, GX_CC_CPREV);
+         GXSetTevAlphaIn(nextStage, GX_CA_ZERO, GX_CA_ZERO, GX_CA_ZERO, GX_CA_APREV);
+         batch_set_tev_op(nextStage);
+-        GXSetTevDirect(nextStage);
++        if (useIndirect) { // the same bent texture as stage 0 (setPTev)
++            GXSetTevIndirect(nextStage, GX_INDTEXSTAGE0, GX_ITF_8, GX_ITB_STU, GX_ITM_0,
++                             GX_ITW_OFF, GX_ITW_OFF, 0, 0, GX_ITBA_OFF);
++        } else {
++            GXSetTevDirect(nextStage);
++        }
+         nextStage = static_cast<GXTevStageID>(nextStage + 1);
+         break;
+     case 4: // TEXC * C0 + C1: C0 * TEXC (stage 0), + C1 (stage 1)
+@@ -952,7 +958,7 @@
+     GXSetNumTevStages(nextStage);
+ }
+ 
+-static void batch_setup_vtx_desc(bool useClr0, bool useClr1) {
++static void batch_setup_vtx_desc(bool useClr0, bool useClr1, bool twoUvs) {
+     static Mtx identityMtx = {
+         {1.0f, 0.0f, 0.0f, 0.0f},
+         {0.0f, 1.0f, 0.0f, 0.0f},
+@@ -970,6 +976,10 @@
+         GXSetVtxDesc(GX_VA_CLR1, GX_DIRECT);
+     }
+     GXSetVtxDesc(GX_VA_TEX0, GX_DIRECT);
++    if (twoUvs) {
++        GXSetVtxDesc(GX_VA_TEX1, GX_DIRECT);
++        GXSetVtxAttrFmt(GX_VTXFMT1, GX_VA_TEX1, GX_TEX_ST, GX_F32, 0);
++    }
+     GXSetVtxAttrFmt(GX_VTXFMT1, GX_VA_POS, GX_POS_XYZ, GX_F32, 0);
+     if (useClr0) {
+         GXSetVtxAttrFmt(GX_VTXFMT1, GX_VA_CLR0, GX_CLR_RGBA, GX_RGBA8, 0);
+@@ -1045,14 +1055,15 @@
+ 
+     if (info.hasPtclTexMtx) {
+         // UVs are CPU-transformed; drop the texgen
+-        GXSetTexCoordGen(GX_TEXCOORD0, GX_TG_MTX2x4, GX_TG_TEX0, GX_IDENTITY);
++        GXSetTexCoordGen(GX_TEXCOORD0, GX_TG_MTX2x4, info.twoUvs ? GX_TG_TEX1 : GX_TG_TEX0, GX_IDENTITY);
+     }
+ 
+-    batch_setup_vtx_desc(useClr0, useClr1);
++    batch_setup_vtx_desc(useClr0, useClr1, info.twoUvs);
+ 
+     ParticleDrawCtx ctx{};
+     ctx.batch = true;
+     ctx.useTexMtx = info.hasPtclTexMtx;
++    ctx.twoUvs = info.twoUvs;
+     ctx.useClr0 = useClr0;
+     ctx.useClr1 = useClr1;
+ 

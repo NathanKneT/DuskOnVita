@@ -52,6 +52,8 @@ Fixed
   card, to write the same warning at every step or to read compiled shaders one by one. It does neither now.
 - Sound was late in busy places (one buffer in five in Hyrule Field's fights). None is now.
 - A misspelt `--vita-` option in `args.txt` or `sequence.txt` was ignored; it stops the start with a message.
+- Some effects (rings on the water, a beaten enemy's smoke, a few fires) have a second texture that stays still
+  and gives them their shape. It moved along with the first one; it stays still again, as on the GameCube.
 - Settings are no longer lost when the console refuses to write their file, or during a test run, and the
   page says when a change could not be saved.
 
