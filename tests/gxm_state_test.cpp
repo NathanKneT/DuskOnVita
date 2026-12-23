@@ -72,6 +72,10 @@ static void state() {
     assert(texture_bytes(64,32,5)==(64*32+32*16+16*8+8*4+8*2)*4);
     m=mip_level(48,48,1);assert(m.offset==64*64*4 && m.stride==32); // rounded up, as vitaGL
     // Only a write of the one level at its full size leaves nothing of the old texels.
+    // The minimap as indices and colours: rows of whole groups of eight, the colours on 64 bytes.
+    constexpr auto map=indexed_picture(262,262);
+    static_assert(map.stride==264 && map.colours==69184 && map.colours>=264*262 && map.colours%64==0 && map.bytes==69184+1024);
+    assert(indexed_picture(1,1).stride==8 && indexed_picture(1,1).colours==64 && indexed_picture(64,2).colours==128);
     assert(rewrites_whole_texture(262,262,1,0,262,262));
     assert(!rewrites_whole_texture(262,262,1,0,262,261) && !rewrites_whole_texture(262,262,1,0,256,262));
     assert(!rewrites_whole_texture(64,64,2,0,64,64) && !rewrites_whole_texture(64,64,2,1,32,32));

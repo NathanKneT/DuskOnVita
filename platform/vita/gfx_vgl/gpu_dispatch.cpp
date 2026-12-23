@@ -19,6 +19,7 @@
 #include <atomic>
 #include <cstdio>
 #include <cstdlib>
+#include <cstring>
 #include <memory>
 #include <vector>
 
@@ -302,6 +303,18 @@ extern "C" void twv_vgl_texture_write(uint32_t texture,uint32_t level,uint32_t w
     if(digest)digest->texture_written(texture,level,width,height,rgba);
     settle();
     gpu().texture_write(texture,level,width,height,rgba);
+}
+extern "C" uint32_t twv_vgl_texture_indexed(uint32_t texture,uint32_t width,uint32_t height,
+                                            const uint8_t* indices,const void* colours) {
+    settle();
+    const uint32_t id=gpu().texture_indexed(texture,width,height,indices,colours);
+    if(digest && id) { // the picture it stands for: the same digest as the coloured texture's
+        std::vector<uint8_t> rgba(size_t(width)*height*4);
+        for(size_t i=0;i<rgba.size()/4;++i)std::memcpy(&rgba[i*4],static_cast<const uint8_t*>(colours)+indices[i]*4,4);
+        if(!texture)digest->texture_created(id,width,height,1);
+        digest->texture_written(id,0,width,height,rgba.data());
+    }
+    return id;
 }
 extern "C" void twv_vgl_texture_delete(uint32_t texture) {
     if(digest)digest->texture_deleted(texture);

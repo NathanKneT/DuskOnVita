@@ -1,7 +1,7 @@
 // gfx_vgl/map_pass.cpp itself, from the back quad to the texture on screen, with a stand-in for the
 // renderer around it (tests/fake_map_pass/internal.hpp): random paths, cursors, palettes, targets
-// and lost writes, with --vita-fast-map-cache off, on and verify. What the texture holds is always
-// a full redraw's picture. tests/map_key_test.cpp has the game's side.
+// and lost writes, with --vita-fast-map-cache off, on and verify, and with --vita-gxm-map-palette.
+// What the texture holds is always a full redraw's picture. tests/map_key_test.cpp has the game's side.
 #include "internal.hpp"
 #include "gfx_vgl/map_cache.hpp"
 #include "runtime/fast_painter.hpp"
@@ -17,8 +17,8 @@ using aurora::gx::DrawData;
 using aurora::gx::g_gxState;
 
 static int cacheMode = 0;
-static unsigned notes[8], writes = 0, lostWrites = 0;
-static bool loseNext = false;
+static unsigned notes[8], writes = 0, lostWrites = 0, indexed = 0;
+static bool loseNext = false, gpuColours = false;
 static std::map<uint32_t, std::vector<uint8_t>> storage;
 static std::map<std::string, std::string> receipts;
 
@@ -41,6 +41,22 @@ uint32_t twv::vgl::allocate_storage(uint32_t w, uint32_t h, uint32_t) noexcept {
     static uint32_t next = 0;
     storage[++next].assign(size_t(w) * h * 4, 0xEE);
     return next;
+}
+extern "C" uint32_t twv_gpu_features() { return gpuColours ? TwvGpuFeatureMapPalette : 0; }
+// The texture as the GPU shows it: each index in its colour.
+uint32_t twv::vgl::allocate_indexed(uint32_t texture, uint32_t w, uint32_t h, const uint8_t* indices, const void* colours) noexcept {
+    assert(gpuColours && (!texture || storage.count(texture)));
+    ++indexed;
+    if (loseNext) {
+        loseNext = false;
+        ++lostWrites;
+        return 0;
+    }
+    if (!texture) texture = allocate_storage(w, h, 1);
+    auto& rgba = storage[texture];
+    rgba.resize(size_t(w) * h * 4);
+    for (size_t i = 0; i < size_t(w) * h; ++i) std::memcpy(&rgba[i * 4], static_cast<const uint8_t*>(colours) + indices[i] * 4, 4);
+    return texture;
 }
 void twv::vita::telemetryText(const char* name, const char* text) { receipts[name] = text; }
 
@@ -98,8 +114,10 @@ static std::vector<uint8_t> full(uint32_t w, uint32_t h, int ground, const std::
     return p.px;
 }
 
-static void run(int mode) {
+static void run(int mode, bool palette_on_gpu) {
     cacheMode = mode;
+    gpuColours = palette_on_gpu;
+    indexed = 0;
     std::fill(std::begin(notes), std::end(notes), 0u);
     writes = 0;
     uint32_t w = 48, h = 36, id = 0;
@@ -118,7 +136,7 @@ static void run(int mode) {
     };
     resize();
     bool send_path = true;
-    unsigned kept = 0, shownFrames = 0, empty = 0, misses = 0, skippedWrites = 0;
+    unsigned kept = 0, shownFrames = 0, empty = 0, misses = 0, skippedWrites = 0, firsts = 0;
     for (unsigned frame = 0; frame < 8000; ++frame) {
         switch (rng() % 12) {
         case 0: // another room
@@ -189,31 +207,64 @@ static void run(int mode) {
         assert(resolved == !want.empty() && copy.cpu == want);
         Texture& target = targets[rng() % 8 == 0];
         const unsigned writesBefore = writes, lostBefore = lostWrites;
+        const uint32_t had = target.gpu;
         loseNext = !want.empty() && rng() % 50 == 0;
         const bool shown = map_palette_convert(&copy, &target, &palette, true);
         loseNext = false;
-        assert(shown == !want.empty() && target.efbCopy == want.empty());
+        // Colours on the GPU, and no room for a first picture: nothing to show, this once.
+        const bool noRoom = gpuColours && !had && lostWrites != lostBefore;
+        assert(shown == (!want.empty() && !noRoom) && target.efbCopy == !shown);
+        assert(!had || target.gpu == had); // one storage per texture, for as long as it lives
         if (!shown) {
-            ++empty;
+            ++(noRoom ? firsts : empty);
             continue;
         }
         ++shownFrames;
-        skippedWrites += writes == writesBefore;
+        skippedWrites += writes == writesBefore && !gpuColours;
         if (lostWrites != lostBefore) continue; // an older picture, this once
         std::vector<uint8_t> colours(want.size() * 4);
         map_colours(want.data(), want.size(), palette.cpu.data(), palette.cpu.size() / 4, colours.data());
         assert(storage[target.gpu] == colours);
     }
     assert(shownFrames > 4000 && empty > 100);
-    if (mode == twv::vita::FastOn) assert(kept > 5000 && skippedWrites > 1500 && misses > 10 && notes[twv::vita::MapCacheLost] == misses);
+    // The GPU has the colours: none is looked up here, except to verify the map cache.
+    if (gpuColours && mode != twv::vita::FastVerify) assert(indexed == shownFrames + firsts && !writes);
+    else assert(!indexed && !firsts);
+    if (mode == twv::vita::FastOn) assert(kept > 5000 && (skippedWrites > 1500 || gpuColours) && misses > 10 && notes[twv::vita::MapCacheLost] == misses);
     else assert(skippedWrites == 0);
     if (mode == twv::vita::FastVerify) assert(notes[twv::vita::MapCacheChecked] > 5000);
     assert(!notes[twv::vita::MapCachePictureDiffers] && !notes[twv::vita::MapCacheColoursDiffer]);
     map_pass_report(8000);
     assert(!receipts["gfx_map_pass_window"].empty() && receipts["gfx_map_cache_window"].empty() == (mode == twv::vita::FastOff));
-    std::printf("map_pass_test: %s, %u pictures as a full redraw; %u from the kept path, %u without a write, %u asked again\n",
-                twv::vita::FastModeNames[mode], shownFrames, kept, skippedWrites, misses);
+    std::printf("map_pass_test: %s%s, %u pictures as a full redraw; %u from the kept path, %u without a write, %u asked again\n",
+                twv::vita::FastModeNames[mode], gpuColours ? ", colours on the GPU" : "", shownFrames, kept, skippedWrites, misses);
     receipts.clear();
+}
+
+// Every index there is, with palettes shorter than that: past the end nothing is drawn. And another format than
+// the 8-bit one, or another shape than the copy's, is not a map picture.
+static void indices(bool palette_on_gpu) {
+    gpuColours = palette_on_gpu;
+    cacheMode = twv::vita::FastOn;
+    Texture copy, palette;
+    copy.size = {32, 8};
+    for (int i = 0; i < 256; ++i) copy.cpu.push_back(uint8_t(i));
+    for (const size_t entries : {size_t(204), size_t(256), size_t(1)}) {
+        Texture target;
+        target.size = copy.size;
+        palette.cpu.resize(entries * 4);
+        for (auto& c : palette.cpu) c = uint8_t(1 + rng() % 255);
+        assert(map_palette_convert(&copy, &target, &palette, true));
+        const auto& shown = storage.at(target.gpu);
+        for (size_t i = 0; i < 256; ++i)
+            for (size_t b = 0; b < 4; ++b) assert(shown[i * 4 + b] == (i < entries ? palette.cpu[i * 4 + b] : 0));
+        Texture other, turned;
+        other.size = copy.size;
+        turned.size = {8, 32};
+        assert(!map_palette_convert(&copy, &other, &palette, false) && other.efbCopy && !other.gpu);
+        assert(!map_palette_convert(&copy, &turned, &palette, true) && turned.efbCopy && !turned.gpu);
+    }
+    std::printf("map_pass_test: every index in its colour%s\n", gpuColours ? ", colours on the GPU" : "");
 }
 
 // verify: a kept path that is not the full one is counted, a side that draws nothing included.
@@ -251,6 +302,9 @@ static void wrong() {
 }
 
 int main() {
-    for (const int mode : {int(twv::vita::FastOff), int(twv::vita::FastOn), int(twv::vita::FastVerify)}) run(mode);
+    for (const bool gpu : {false, true})
+        for (const int mode : {int(twv::vita::FastOff), int(twv::vita::FastOn), int(twv::vita::FastVerify)}) run(mode, gpu);
+    for (const bool gpu : {false, true}) indices(gpu);
+    gpuColours = false;
     wrong();
 }

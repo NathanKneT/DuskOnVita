@@ -124,6 +124,10 @@ void twv_vgl_draw(const TwvVitaDrawState* state, const void* vertices,
                   uint32_t vertex_count, const uint16_t* indices, uint32_t index_count);
 uint32_t twv_vgl_texture(uint32_t width, uint32_t height, uint32_t levels);
 void twv_vgl_texture_write(uint32_t texture, uint32_t level, uint32_t width, uint32_t height, const void* rgba);
+// An 8-bit picture and the 256 RGBA colours of its values as one texture, the GPU looking the colours up: in
+// place of `texture`'s picture, or as a new texture when that is 0. Returns it, or 0 when the backend cannot or
+// has no room, and `texture` keeps what it had.
+uint32_t twv_vgl_texture_indexed(uint32_t texture, uint32_t width, uint32_t height, const uint8_t* indices, const void* colours);
 void twv_vgl_texture_delete(uint32_t texture);
 // The picture drawn so far in this frame, at half size, as a new texture (its size in width and height);
 // 0 when the backend cannot. What is drawn next goes over the same colours, against an empty depth
@@ -165,6 +169,7 @@ constexpr uint32_t TwvGpuFeatureSharedScales=4194304u; // attribute scales in a 
 constexpr uint32_t TwvGpuFeatureScreenCopy=8388608u; // the screen copies the game keeps behind a menu or an area change are made
 constexpr uint32_t TwvGpuFeatureLightLoop=16777216u; // the vertex shader's lights in a loop: one text for any number of them
 constexpr uint32_t TwvGpuFeatureTexgenAll=33554432u; // texture coordinates on the GPU for every material, past 128 uniform vectors too
+constexpr uint32_t TwvGpuFeatureMapPalette=67108864u; // map pictures through twv_vgl_texture_indexed
 uint32_t twv_gpu_features(void);
 uint32_t twv_gpu_split_scenes(void);              // 0 without the split
 // GPU memory for cached geometry that the backend retires only after the GPU is done with it

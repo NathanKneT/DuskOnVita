@@ -26,7 +26,9 @@
 // (map_pass_marker), it is kept here and the next passes start from it (map_cache.hpp MapDrawing).
 // The conversion then only colours the rows that changed, in their indices or in a colour they use
 // (the border lines pulse), and leaves the texture alone when none did (MapShown; the map screens
-// gain from it too).
+// gain from it too). In play that is every row of every frame: Aurora makes a new texture for the
+// conversion each time a colour changes, and a border pulses everywhere. With --vita-gxm-map-palette
+// the texture holds the indices and the colours, and the GPU looks the colours up.
 //
 // Everything here runs where Aurora processes the GX stream (the GX worker thread in the play
 // profile), in stream order: no lock.
@@ -47,6 +49,7 @@
 #include "map_cache.hpp"
 #include "runtime/fast_painter.hpp"
 #include "runtime/telemetry.hpp"
+#include <array>
 #include <cmath>
 #include <cstdio>
 
@@ -219,6 +222,18 @@ bool map_palette_convert(Texture* source, Texture* target, Texture* palette, boo
     const size_t pixels = size_t(target->size.width) * target->size.height;
     const bool picture = eightBit && source->cpu.size() == pixels && source->size.width == target->size.width &&
                          palette->cpu.size() >= 4;
+    // The map cache's verify compares colours made here, so it keeps the other way.
+    if (picture && (twv_gpu_features() & TwvGpuFeatureMapPalette) && cache_mode() != twv::vita::FastVerify) {
+        const uint64_t start = twv_vgl_time_us();
+        std::array<uint32_t, 256> table{}; // an index past the palette's end: transparent black, as map_colours
+        std::memcpy(table.data(), palette->cpu.data(), std::min(palette->cpu.size() / 4, table.size()) * 4);
+        const uint32_t made = allocate_indexed(target->gpu, target->size.width, target->size.height, source->cpu.data(), table.data());
+        if (made) target->gpu = made; // no room: the last picture stays for this frame
+        window.us += twv_vgl_time_us() - start;
+        target->efbCopy = !target->gpu;
+        if (target->gpu) count("map_pictures_shown");
+        return target->gpu != 0;
+    }
     // A copy's texture has no storage until something writes it (textures.cpp): this is that write.
     if (picture && !target->gpu) target->gpu = allocate_storage(target->size.width, target->size.height, 1);
     if (!picture || !target->gpu) {

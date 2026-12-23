@@ -240,8 +240,9 @@ switches below.
   A draw without its program takes the same material's program for another number of lights when there
   is one, and is left out when there is none (`program_retry.hpp`).
 - **Programs, textures, state:** the shader patcher builds a vertex program per vertex layout and a
-  fragment program per blend state. Textures are RGBA8; a texture a frame in flight may read is never
-  rewritten in place. Clears are drawn as rectangles that honour GX's colour mask.
+  fragment program per blend state. Textures are RGBA8, but for the map pictures: those stay 8 bits per
+  pixel with their list of colours, which the GPU reads (`--vita-gxm-map-palette`). A texture a frame in
+  flight may read is never rewritten in place. Clears are drawn as rectangles that honour GX's colour mask.
 - **Texture pool:** 32 MiB of CDRAM, first fit. A texture gets its storage when it is first drawn and
   Aurora's caches keep it until 600 frames unused (plus an 8 MiB cache by content). When the pool is
   full, the textures not drawn in the last two frames go and the allocation is tried again (patch

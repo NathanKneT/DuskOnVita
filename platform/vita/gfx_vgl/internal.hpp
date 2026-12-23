@@ -87,6 +87,7 @@ void texture_memory(const char* tag) noexcept;
 void texture_memory_frame() noexcept;
 // textures.cpp: pool storage for a texture, with a relief when the pool is full; 0 when none.
 uint32_t allocate_storage(uint32_t w,uint32_t h,uint32_t mips) noexcept;
+uint32_t allocate_indexed(uint32_t texture,uint32_t w,uint32_t h,const uint8_t* indices,const void* colours) noexcept; // twv_vgl_texture_indexed
 uint32_t allocate_screen_copy() noexcept; // the same for the screen as drawn so far (twv_vgl_screen_copy)
 void geometry_cache_end_frame() noexcept;
 void geometry_cache_clear() noexcept;

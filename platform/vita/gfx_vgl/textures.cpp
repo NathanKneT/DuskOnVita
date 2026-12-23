@@ -63,6 +63,9 @@ template<class Allocate> uint32_t allocate_or_relieve(Allocate allocate,uint32_t
 uint32_t allocate_storage(uint32_t w,uint32_t h,uint32_t mips) noexcept {
     return allocate_or_relieve([&]{return twv_vgl_texture(w,h,mips);},w,h,mips);
 }
+uint32_t allocate_indexed(uint32_t texture,uint32_t w,uint32_t h,const uint8_t* indices,const void* colours) noexcept {
+    return allocate_or_relieve([&]{return twv_vgl_texture_indexed(texture,w,h,indices,colours);},w,h,1);
+}
 uint32_t allocate_screen_copy() noexcept {
     uint32_t w=0,h=0;
     return allocate_or_relieve([&]{return twv_vgl_screen_copy(&w,&h);},0,0,1);

@@ -40,6 +40,8 @@ struct TwvGpuBackend {
     void* (*resident_alloc)(size_t bytes);
     void (*resident_release)(void* ptr);
     uint32_t (*screen_copy)(uint32_t* width, uint32_t* height); // gpu_api.h, twv_vgl_screen_copy
+    uint32_t (*texture_indexed)(uint32_t texture, uint32_t width, uint32_t height, const uint8_t* indices,
+                                const void* colours); // gpu_api.h, twv_vgl_texture_indexed
     uint32_t features; // TwvGpuFeature* this backend supports
 };
 

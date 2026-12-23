@@ -135,6 +135,10 @@ int main() {
         GpuOptions ll;assert(ll.consume("--vita-gxm-light-loop=on")==1 && ll.features==GpuOptions::FeatureLightLoop && ll.any());
         assert(!ll.any_choice() && !ll.consistent() && ll.consume("--vita-gxm-light-loop=off")==-1);
         assert(GpuOptions{}.consume("--vita-gxm-light-loop=verify")==-1);
+        GpuOptions mp;assert(mp.consume("--vita-gxm-map-palette=on")==1 && mp.features==GpuOptions::FeatureMapPalette && mp.any());
+        assert(!mp.any_choice() && !mp.consistent() && mp.consume("--vita-gxm-map-palette=off")==-1);
+        assert(mp.consume("--vita-gpu=gxm")==1 && mp.consistent());
+        assert(GpuOptions{}.consume("--vita-gxm-map-palette=verify")==-1 && GpuOptions{}.consume("--vita-gxm-map-palette")==0);
         GpuOptions tg;assert(tg.consume("--vita-gxm-texgen=all")==1 && tg.features==GpuOptions::FeatureTexgenAll && tg.any());
         assert(!tg.any_choice() && !tg.consistent() && tg.consume("--vita-gxm-texgen=fit")==-1);
         assert(tg.consume("--vita-gpu=gxm")==1 && tg.consistent());

@@ -124,6 +124,12 @@ constexpr uint32_t texture_bytes(uint32_t width,uint32_t height,uint32_t levels)
     const auto last=mip_level(width,height,levels-1);
     return last.offset+last.stride*last.height*4u;
 }
+// An 8-bit picture followed by its 256 colours (sceGxmTextureSetPalette wants them on 64 bytes).
+struct IndexedPicture {uint32_t stride,colours,bytes;};
+constexpr IndexedPicture indexed_picture(uint32_t width,uint32_t height) {
+    const uint32_t stride=(width+7u)&~7u,colours=(stride*height+63u)&~63u;
+    return {stride,colours,colours+256u*4u};
+}
 // A write of this size to this level replaces every texel the texture has.
 constexpr bool rewrites_whole_texture(uint32_t textureWidth,uint32_t textureHeight,uint32_t levels,
                                       uint32_t level,uint32_t width,uint32_t height) {

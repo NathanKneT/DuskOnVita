@@ -117,6 +117,7 @@ uint64_t stageCompiles=0,stageDiskHits=0,stageDiskRejects=0,stageMemoryHits=0,st
 uint64_t stageGxpBytes=0; // GXP bytes the stage map holds (kept for the whole session, warm-up included)
 uint64_t programCacheHits=0,uniquePrograms=0,vertexVariants=0,fragmentVariants=0,genericAttributeVariants=0;
 uint64_t uniformReserveFailures=0,missingTextureBinds=0,textureAllocFailures=0,textureCopies=0,textureCopyBytes=0;
+uint64_t indexedPictures=0; // --vita-gxm-map-palette
 uint32_t textureWritesLost=0; // no room for the new storage: the texture kept its old texels
 uint64_t ringFailures=0,drawsSkipped=0,clears=0;
 uint64_t residentAllocs=0,residentFailures=0,residentReleases=0,primitiveDraws[4]{},packedVariants=0;
@@ -1179,6 +1180,7 @@ struct Texture {
     SceGxmTexture gxm{};
     twv::vgl::SamplerParams object{1,1,0,0}; // GL_LINEAR / GL_LINEAR / clamp, as created
     uint64_t lastUse=0;
+    bool indexed=false; // gxm_texture_indexed: not RGBA storage
 };
 std::vector<Texture> textures(1);
 std::vector<uint32_t> freeTextureIds;
@@ -1186,14 +1188,22 @@ Texture missingTexture;
 struct Range {uint32_t offset,bytes;};
 RetireList<Range> retiredTextureMemory,retiredResident;
 unsigned char* texture_data(const Texture& t){return static_cast<unsigned char*>(texturePool.base)+t.offset;}
-bool allocate_texture_memory(Texture& t) {
-    t.bytes=(texture_bytes(t.width,t.height,t.levels)+TextureAlignment-1)&~(TextureAlignment-1);
+bool allocate_texture_memory(Texture& t,uint32_t bytes) {
+    t.bytes=(bytes+TextureAlignment-1)&~(TextureAlignment-1);
     if(!textureAllocator.allocate(t.bytes,TextureAlignment,t.offset)) {
         ++textureAllocFailures;
         if(textureAllocFailures<=4)twv::vita::telemetryEvent("gxm_texture_pool_full_bytes",t.bytes);
         return false;
     }
     return true;
+}
+bool allocate_texture_memory(Texture& t) {return allocate_texture_memory(t,texture_bytes(t.width,t.height,t.levels));}
+uint32_t add_texture(const Texture& t) {
+    uint32_t id;
+    if(!freeTextureIds.empty()){id=freeTextureIds.back();freeTextureIds.pop_back();}
+    else {id=uint32_t(textures.size());textures.emplace_back();}
+    textures[id]=t;
+    return id;
 }
 void write_level(Texture& t,uint32_t level,uint32_t width,uint32_t height,const unsigned char* rgba) {
     const auto m=mip_level(t.width,t.height,level);
@@ -1218,11 +1228,7 @@ uint32_t create_texture(uint32_t width,uint32_t height,uint32_t levels,const uns
             offset+=size_t(w)*h*4;w=w>1?w/2:1;h=h>1?h/2:1;
         }
     }
-    uint32_t id;
-    if(!freeTextureIds.empty()){id=freeTextureIds.back();freeTextureIds.pop_back();}
-    else {id=uint32_t(textures.size());textures.emplace_back();}
-    textures[id]=t;
-    return id;
+    return add_texture(t);
 }
 Texture* find_texture(uint32_t id) {return id && id<textures.size() && textures[id].live?&textures[id]:nullptr;}
 // Sampler fields of control word 0 (psp2/gxm.h layout), written directly as vitaGL does.
@@ -1835,6 +1841,7 @@ void gxm_report() {
         twv::vita::telemetryEvent("gxm_screen_copy_failures",screenCopyFailures);
         twv::vita::telemetryEvent("gxm_screen_copy_us",screenCopyUs);
     }
+    if(indexedPictures)twv::vita::telemetryEvent("gxm_indexed_pictures",indexedPictures);
     if(uniformDirect) {
         twv::vita::telemetryEvent("gxm_uniform_direct_draws",directDraws);
         twv::vita::telemetryEvent("gxm_uniform_direct_bytes",directBytes);
@@ -2218,6 +2225,7 @@ uint32_t gxm_texture_static_rgba(uint32_t width,uint32_t height,uint32_t levels,
 void gxm_texture_write(uint32_t id,uint32_t level,uint32_t width,uint32_t height,const void* rgba) {
     Texture* t=find_texture(id);
     if(!t || !rgba)return;
+    if(t->indexed){++errors;twv::vita::telemetryText("gxm_error","RGBA write to an 8-bit texture");return;}
     if(t->lastUse>completedFrame) {
         // A frame in flight (or the one being built) reads the current storage: never rewrite
         // it in place (Vita3K can also keep stale copies of in-place rewrites). Copy-on-write.
@@ -2232,6 +2240,25 @@ void gxm_texture_write(uint32_t id,uint32_t level,uint32_t width,uint32_t height
         ++textureCopies;if(!whole)textureCopyBytes+=t->bytes;
     }
     write_level(*t,level,width,height,static_cast<const unsigned char*>(rgba));
+}
+// --vita-gxm-map-palette (gpu_api.h, twv_vgl_texture_indexed). Always new storage: the frames in flight read the
+// old one. A quarter of the RGBA picture's bytes to write, and no colour to look up for the CPU.
+uint32_t gxm_texture_indexed(uint32_t id,uint32_t width,uint32_t height,const uint8_t* indices,const void* colours) {
+    Texture* old=find_texture(id);
+    if(!ready || !width || !height || width>4096 || height>4096 || (id && !old))return 0;
+    const auto at=twv::gxm::indexed_picture(width,height);
+    Texture t;t.live=t.indexed=true;t.width=width;t.height=height;t.levels=1;
+    if(!allocate_texture_memory(t,at.bytes))return 0;
+    unsigned char* base=texture_data(t);
+    for(uint32_t y=0;y<height;++y)std::memcpy(base+size_t(y)*at.stride,indices+size_t(y)*width,width);
+    std::memcpy(base+at.colours,colours,256*4);
+    if(!ok(sceGxmTextureInitLinear(&t.gxm,base,SCE_GXM_TEXTURE_FORMAT_P8_ABGR,width,height,1),"TextureInitLinear P8") ||
+       !ok(sceGxmTextureSetPalette(&t.gxm,base+at.colours),"TextureSetPalette")) {
+        textureAllocator.release(t.offset,t.bytes);return 0;
+    }
+    ++indexedPictures;
+    if(old){t.object=old->object;retire_texture_memory(*old);*old=t;return id;}
+    return add_texture(t);
 }
 void gxm_texture_delete(uint32_t id) {
     Texture* t=find_texture(id);
@@ -2301,7 +2328,7 @@ const TwvGpuBackend gxmBackend{
     gxm_vertex_is_vram,gxm_vertex_write_class,gxm_vertex_write_class_report,
     gxm_program,gxm_program_delete,gxm_draw,gxm_texture,gxm_texture_static_rgba,
     gxm_texture_write,gxm_texture_delete,gxm_texture_sampler,gxm_texture_sampler_unit,gxm_clear,
-    gxm_resident_available,gxm_resident_alloc,gxm_resident_release,gxm_screen_copy,
+    gxm_resident_available,gxm_resident_alloc,gxm_resident_release,gxm_screen_copy,gxm_texture_indexed,
     TwvGpuFeaturePrimitives|TwvGpuFeatureCompact|TwvGpuFeatureCompactColors|TwvGpuFeatureResident|
     TwvGpuFeatureTiming|TwvGpuFeatureSplit|TwvGpuFeatureScale75|TwvGpuFeatureScale67|TwvGpuFeatureScale50|
     TwvGpuFeatureUniformReuse|TwvGpuFeaturePipelineMemo|  // the memo is front-end only, offered with GXM
@@ -2309,7 +2336,8 @@ const TwvGpuBackend gxmBackend{
     TwvGpuFeatureUniformDirect|TwvGpuFeatureUniformDirectVerify|TwvGpuFeatureDrawSplit|
     TwvGpuFeatureSubmitThread|TwvGpuFeatureSubmitVerify|
     TwvGpuFeatureDrawMerge|TwvGpuFeatureDrawMergeVerify|  // the merge is in the dispatch layer, offered with GXM
-    TwvGpuFeatureSharedScales|TwvGpuFeatureScreenCopy|TwvGpuFeatureLightLoop|TwvGpuFeatureTexgenAll};
+    TwvGpuFeatureSharedScales|TwvGpuFeatureScreenCopy|TwvGpuFeatureLightLoop|TwvGpuFeatureTexgenAll|
+    TwvGpuFeatureMapPalette};
 } // namespace
 extern "C" const TwvGpuBackend* twv_gpu_backend_gxm(void) {return &gxmBackend;}
 // Settings page (ui/settings_screen.hpp): the FPS counter on or off, at any time (kept for gxm_init

@@ -55,6 +55,7 @@ inline bool decode_screen_positions(const Pipeline&, const aurora::gx::DrawData&
     return true;
 }
 uint32_t allocate_storage(uint32_t w, uint32_t h, uint32_t mips) noexcept;
+uint32_t allocate_indexed(uint32_t texture, uint32_t w, uint32_t h, const uint8_t* indices, const void* colours) noexcept;
 void map_pass_begin(uint32_t w, uint32_t h) noexcept;
 bool map_pass_draw(const Pipeline&, const aurora::gx::DrawData&, float left, float top, float width, float height) noexcept;
 void map_pass_marker(const char* label) noexcept;
@@ -62,5 +63,7 @@ bool map_pass_resolve(Texture& into, uint32_t format) noexcept;
 bool map_palette_convert(Texture* source, Texture* target, Texture* palette, bool eightBit) noexcept;
 void map_pass_report(uint32_t frames) noexcept;
 }
+constexpr uint32_t TwvGpuFeatureMapPalette = 67108864u;
+extern "C" uint32_t twv_gpu_features();
 extern "C" uint64_t twv_vgl_time_us();
 extern "C" void twv_vgl_texture_write(uint32_t texture, uint32_t level, uint32_t w, uint32_t h, const void* rgba);
