@@ -109,6 +109,8 @@ uint32_t sHud[4]; // patches/dusklight/0086: written once, original calls, verif
 uint32_t sHudReported = 0;
 uint32_t sMist[4]; // patches/dusklight/0106: quads of the first layer, of the second, verified, mismatches
 uint32_t sMistReported = 0;
+uint32_t sParticles[4]; // patches/dusklight/0109: draws by texture, particles in them, verified, mismatches
+uint32_t sParticlesReported = 0;
 uint32_t sShapeMtx[3]; // patches/dusklight/0088: groups as one command, their matrix pairs, groups left to the original
 uint32_t sShapeMtxReported = 0;
 uint32_t shape_mtx_differ() {
@@ -171,6 +173,14 @@ void receipts() {
         twv::vita::telemetryEvent("fast_mist_verified", sMist[2]);
         twv::vita::telemetryEvent("fast_mist_mismatches", sMist[3]);
         sMistReported = sMist[3];
+    }
+    if (sModes[twv::vita::FastParticles] != twv::vita::FastOff) {
+        twv::vita::telemetryEvent("fast_particles_mode", sModes[twv::vita::FastParticles]);
+        twv::vita::telemetryEvent("fast_particles_draws", sParticles[0]);
+        twv::vita::telemetryEvent("fast_particles_joined", sParticles[1]);
+        twv::vita::telemetryEvent("fast_particles_verified", sParticles[2]);
+        twv::vita::telemetryEvent("fast_particles_mismatches", sParticles[3]);
+        sParticlesReported = sParticles[3];
     }
     if (sModes[twv::vita::FastUnseenMap] != twv::vita::FastOff) {
         twv::vita::telemetryEvent("fast_unseen_map_mode", sModes[twv::vita::FastUnseenMap]);
@@ -299,6 +309,14 @@ extern "C" void twv_vita_fast_mist_note(int layer, uint32_t quads, uint32_t veri
     sMist[2] += verified;
     sMist[3] += mismatches;
 }
+// patches/dusklight/0109: the particles switch, and one effect drawn by texture, or quads compared.
+extern "C" int twv_vita_fast_particles(void) {return sModes[twv::vita::FastParticles];}
+extern "C" void twv_vita_fast_particles_note(uint32_t draws, uint32_t particles, uint32_t verified, uint32_t mismatches) {
+    sParticles[0] += draws;
+    sParticles[1] += particles;
+    sParticles[2] += verified;
+    sParticles[3] += mismatches;
+}
 // patches/dusklight/0088: the shape-mtx switch and one group's matrix pairs (0: the original calls kept).
 extern "C" int twv_vita_fast_shape_mtx(void) {return sModes[twv::vita::FastShapeMtx];}
 extern "C" void twv_vita_fast_shape_mtx_note(unsigned pairs) {
@@ -363,7 +381,7 @@ extern "C" int twv_vita_minimap_select(int on) {
 
 extern "C" void twv_vita_fast_painter_frame(void) {
     bool now = ++sFrames % ReceiptFrames == 0 || sLeaves[3] != sLeavesReported ||
-               sHud[3] != sHudReported || sMist[3] != sMistReported;
+               sHud[3] != sHudReported || sMist[3] != sMistReported || sParticles[3] != sParticlesReported;
     // A lost wakeup or a static list mismatch reports at once (verify), not only with the group.
     if (!now && twv_gx_fast_wake_stats && sModes[twv::vita::FastGxWake] == twv::vita::FastVerify) {
         uint32_t c[5] = {};

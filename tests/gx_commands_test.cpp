@@ -35,7 +35,8 @@ void patch_u32(uint32_t offset, uint32_t val) {
   const uint32_t be = bswap(val);
   std::memcpy(detail::sBufferData + offset, &be, 4);
 }
-void finish_draw() noexcept {}
+static unsigned long sFinished = 0;
+void finish_draw() noexcept {++sFinished;}
 void drain() {}
 void publish() noexcept {}
 void note_draw_done() noexcept {}
@@ -216,7 +217,7 @@ static void instanced() {
       assert(sDlWritePos == 0 && sBufferSize == start);
       sInDisplayList = false;
     }
-    const unsigned long grown = aurora::gx::fifo::sGrown;
+    const unsigned long grown = aurora::gx::fifo::sGrown, finished = aurora::gx::fifo::sFinished;
     u8* const block = GXBeginInstanced(fmt, vertices, indices.data(), u32(indices.size()), instances, color, nbytes);
     if (spare < 0) {
       assert(block == nullptr && sBufferSize == start);
@@ -233,7 +234,7 @@ static void instanced() {
     std::memcpy(block, payload.data(), nbytes);
     GXCommitVtxBlock(nbytes);
     GXEnd();
-    assert(aurora::gx::fifo::sGrown == grown);
+    assert(aurora::gx::fifo::sGrown == grown && aurora::gx::fifo::sFinished == finished + 1); // counted for the worker
     want.insert(want.end(), payload.begin(), payload.end());
     assert(sBufferSize == start + want.size() && std::memcmp(sBufferData + start, want.data(), want.size()) == 0);
     GXBegin(GX_POINTS, GX_VTXFMT0, 0), GXEnd(); // the draw is closed

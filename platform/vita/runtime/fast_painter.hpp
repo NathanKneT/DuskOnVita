@@ -94,6 +94,11 @@
 //     particles drawn in two layers, one quad per draw: one walk of the particles prepares both, and each
 //     layer is one draw, the second with its TEV colours in its vertices. verify: the original calls draw,
 //     and every quad, colour and particle is compared.
+//   particles (patches/dusklight/0109): the effects Dusklight still draws one particle at a time, because each
+//     has a texture of its own or turns along its direction, are batches too: a draw per texture where the
+//     particles only add to the picture, else one per run of the same texture. A batch's quads are blocks
+//     instead of GX calls. verify: the original calls draw, the quads each texture would get are compared
+//     with the emitter's list, and the blocks with the calls' bytes.
 #include <cstdint>
 #include <cstring>
 
@@ -104,7 +109,7 @@ enum FastPainterOption : unsigned {
     FastGxWake, FastStaticDl, FastGenMode, FastPipelineInfo, FastUnseenMap, FastWideCache,
     FastDecodeBlocks, FastPatientCache, FastRegRepeats, FastDrawRuns, FastShadowLists, FastLeaves,
     FastHud, FastMapCache, FastShapeMtx, FastDecodeWords, FastPipelineRegs, FastLazyRegs, FastMist,
-    FastPainterOptionCount
+    FastParticles, FastPainterOptionCount
 };
 constexpr const char* FastPainterOptionNames[FastPainterOptionCount] = {"gx-wake", "static-dl", "gen-mode",
                                                                         "pipeline-info", "unseen-map",
@@ -113,7 +118,7 @@ constexpr const char* FastPainterOptionNames[FastPainterOptionCount] = {"gx-wake
                                                                         "draw-runs", "shadow-lists", "leaves",
                                                                         "hud", "map-cache", "shape-mtx",
                                                                         "decode-words", "pipeline-regs",
-                                                                        "lazy-regs", "mist"};
+                                                                        "lazy-regs", "mist", "particles"};
 // Play-profile defaults: the first five on since the console session of 10 Nov
 // (docs/benchmarks.csv). Vita3K verify in the six bench-v2 places found no lost wakeup, no
 // different list id, no different pipeline and no differing draw digest; on the console the GX
@@ -132,14 +137,14 @@ constexpr const char* FastPainterOptionNames[FastPainterOptionCount] = {"gx-wake
 // since 12 Nov.
 // leaves, hud, shape-mtx, decode-words, pipeline-regs, lazy-regs: on since the console session of 23 Dec
 // (FastActorPlay in main_vita.cpp).
-// mist: off until the console has measured it.
+// mist, particles: off until the console has measured them.
 // map-cache: on, but it only acts on map pictures: the minimap, which the settings page leaves off,
 // and the colours of the map screens. Checked on the host only so far (tests/map_key_test.cpp,
 // tests/map_cache_test.cpp).
 constexpr int FastPainterPlay[FastPainterOptionCount] = {FastOn, FastOn, FastOn, FastOn, FastOn, FastOn,
                                                          FastOn, FastOn, FastOn, FastOn, FastOn, FastOn,
                                                          FastOn, FastOn, FastOn, FastOn, FastOn, FastOn,
-                                                         FastOff};
+                                                         FastOff, FastOff};
 // The switches that came with this version, for --vita-fast-new (main_vita.cpp).
 constexpr bool fastPainterIsNew(unsigned option) {
     return option == FastLeaves || option == FastHud || option >= FastShapeMtx;

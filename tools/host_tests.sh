@@ -1049,6 +1049,21 @@ for form in "" "-D__ARM_NEON=1 -I $repo/tests/fake_neon"; do
     -no-pie -Wl,--gc-sections -Wl,--unresolved-symbols=ignore-all -o "$out/fast_mist_test"
   "$out/fast_mist_test"
 done
+# Particles (patches/dusklight/0108 and 0109, --vita-fast-particles): the game's own drawing of emitters of every
+# kind, against one draw per particle. The places in the vertices are compared to the bit, so no fused arithmetic.
+particles="$out/particles"
+particles_flags="-O2 -ffp-contract=off -I $particles/libs/JSystem/src $(python3 "$repo/tools/patched_game_files.py" "$repo" "$particles" \
+  libs/JSystem/{src,include/JSystem}/JParticle extern/aurora/include/dolphin/gx/GXVert.h)"
+for file in "$repo/tests/fast_particles_test.cpp" "$game/libs/JSystem/src/JSupport/JSUList.cpp" \
+  "$game/libs/JSystem/src/JParticle/JPAMath.cpp"; do
+  # shellcheck disable=SC2086 # separate words
+  ${CXX:-g++} -std=gnu++20 -fpermissive -include dolphin/types.h -include global.h -include tracy/Tracy.hpp \
+    $particles_flags -c "$file" -o "$particles/$(basename "$file" .cpp).o" & started+=("$!")
+done
+finish_jobs
+${CXX:-g++} -no-pie -Wl,--gc-sections -Wl,--unresolved-symbols=ignore-all "$particles"/*.o \
+  "$leaves"/{mtx,mtxvec,JMATrigonometric}.o "$mist/vec.o" -o "$out/fast_particles_test"
+"$out/fast_particles_test"
 # The boxes that a terrain query is compared with (runtime/fast_bg_boxes.hpp, --vita-fast-bg-boxes), as
 # the C++ form and as the NEON one.
 for form in "" "-D__ARM_NEON -I $repo/tests/fake_neon"; do

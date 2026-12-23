@@ -1,0 +1,369 @@
+Vita: --vita-fast-particles=off|on|verify (platform/vita/runtime/fast_painter.hpp). Dusklight sends an
+emitter's particles as one draw, but not when each particle loads a texture of its own (1,284 of the disc's
+6,906 effects: flames, drops, splashes, dust; most pick one of two or three textures when they are born), nor
+directional billboards (459 more). Those stay one draw per particle, with its texture, colours and matrix: up
+to some 400 of the 980 draws of a frame in the Lakebed Temple (emulator count, room 8). On, they are batches
+as well. Particles that only add to the picture and write no depth look the same in any order, so each texture
+is one draw; the others keep their order, and a draw ends where the texture changes. A batch's quads are also
+written into the FIFO in one block each instead of some sixteen GX calls, the same bytes. Verify draws the
+original way, compares the quads each texture would get with the emitter's list, and the blocks with the calls.
+
+--- a/libs/JSystem/include/JSystem/JParticle/JPABaseShape.h
++++ b/libs/JSystem/include/JSystem/JParticle/JPABaseShape.h
+@@ -21,8 +21,20 @@
+     u8 paletteCount;    // matrices waiting
+     u8 paletteCross;    // 1: the two-quad cross shape (jpa_dl_x)
+     Mtx paletteMtx[10];
++    // patches/dusklight/0109: --vita-fast-particles' mode, and what its verify writes a batch's quads
++    // into instead of drawing them (JPAResource.cpp).
++    int fast;
++    struct ParticleNotes* notes;
+ #endif
+ };
++#if TARGET_VITA
++struct ParticleNotes {
++    u8 texture;         // the next quad's (mTexAnmIdx)
++    u64 all;            // a hash of the quads, in their order
++    u64 hash[256];      // the same of each texture's
++    u32 count[256];
++};
++#endif
+ #endif
+ 
+ struct JPAEmitterWorkData;
+--- a/libs/JSystem/include/JSystem/JParticle/JPAResource.h
++++ b/libs/JSystem/include/JSystem/JParticle/JPAResource.h
+@@ -97,6 +97,11 @@
+         bool hasPtclColor;  // per-particle JPARegist* func is present
+         bool hasPtclTexMtx; // JPALoadCalcTexCrdMtxAnm is present
+         bool twoUvs;        // and the extra textures (JPALoadExTex) keep the plain UVs
++#if TARGET_VITA
++        // patches/dusklight/0109: batchable with --vita-fast-particles only, for one of two reasons.
++        bool twvMore;       // directional billboards, or
++        bool twvTexture;    // each particle loads its own texture (JPALoadTexAnm)
++#endif
+     };
+     BatchInfo mBatchInfo;
+ 
+--- a/libs/JSystem/src/JParticle/JPABaseShape.cpp
++++ b/libs/JSystem/src/JParticle/JPABaseShape.cpp
+@@ -380,6 +380,11 @@
+ 
+ void JPALoadTexAnm(JPAEmitterWorkData* work, JPABaseParticle* ptcl JPA_DRAW_CTX_PARAM) {
+     ZoneScoped;
++#if TARGET_VITA
++    if (ctx->batch) {
++        return; // patches/dusklight/0109: batch_by_texture loads it, once for all that have it
++    }
++#endif
+     work->mpResMgr->load(work->mpRes->getTexIdx(ptcl->mTexAnmIdx), GX_TEXMAP0);
+ }
+ 
+@@ -508,10 +513,86 @@
+ };
+ 
+ #if TARGET_PC
++#if TARGET_VITA
++// Vita (patches/dusklight/0109): --vita-fast-particles (platform/vita/runtime/fast_painter.hpp).
++extern "C" void twv_vita_fast_particles_note(u32 draws, u32 particles, u32 verified, u32 mismatches);
++constexpr u32 kBatchQuadBytes = 8 * 36; // at most: two quads, a vertex with both colours and both UVs
++
++// The bytes emit_batch_quad's GX calls send for one particle, C_MTXMultVec's operations in their
++// order. Returns how many.
++static u32 write_batch_quad(const JPAResource::BatchInfo& info, const ParticleDrawCtx* ctx,
++                            const Mtx m, u8* out) {
++    const u8* const begin = out;
++    const auto put = [&out](f32 value) {
++        u32 bits;
++        memcpy(&bits, &value, sizeof(bits));
++        bits = __builtin_bswap32(bits);
++        memcpy(out, &bits, sizeof(bits));
++        out += sizeof(bits);
++    };
++    const auto put_color = [&out](const GXColor& color) {
++        memcpy(out, &color, 4);
++        out += 4;
++    };
++    for (int i = 0; i < info.vtxCount; i++) {
++        const f32* pos = info.vtxPos[i];
++        for (int row = 0; row < 3; row++) {
++            put(m[row][3] + ((m[row][2] * pos[2]) + ((m[row][0] * pos[0]) + (m[row][1] * pos[1]))));
++        }
++        if (ctx->useClr0) {
++            put_color(ctx->clr0);
++        }
++        if (ctx->useClr1) {
++            put_color(ctx->clr1);
++        }
++        const f32 s = info.vtxUv[i][0];
++        const f32 t = info.vtxUv[i][1];
++        if (ctx->twoUvs) {
++            put(s);
++            put(t);
++        }
++        if (ctx->useTexMtx) {
++            put(ctx->texMtx[0][0] * s + ctx->texMtx[0][1] * t + ctx->texMtx[0][3]);
++            put(ctx->texMtx[1][0] * s + ctx->texMtx[1][1] * t + ctx->texMtx[1][3]);
++        } else {
++            put(s);
++            put(t);
++        }
++    }
++    return out - begin;
++}
++
++// Verify: a quad that is noted instead of drawn.
++static void note_batch_quad(ParticleNotes* notes, const u8* quad, u32 bytes) {
++    u64& own = notes->hash[notes->texture];
++    for (u32 at = 0; at < bytes; at += 4) {
++        u32 word;
++        memcpy(&word, quad + at, sizeof(word));
++        own = (own ^ word) * 1099511628211u;
++        notes->all = (notes->all ^ word) * 1099511628211u;
++    }
++    notes->all = (notes->all ^ notes->texture) * 1099511628211u;
++    notes->count[notes->texture]++;
++}
++#endif
++
+ static void emit_batch_quad(JPAEmitterWorkData* work, const ParticleDrawCtx* ctx,
+                             const Mtx posMtx) {
+     const JPAResource::BatchInfo& info = work->mpRes->mBatchInfo;
+ 
++#if TARGET_VITA
++    if (ctx->notes != NULL) {
++        u8 quad[kBatchQuadBytes];
++        note_batch_quad(ctx->notes, quad, write_batch_quad(info, ctx, posMtx, quad));
++        return;
++    }
++    if (ctx->fast == 1) {
++        if (u8* const room = GXReserveVtxBlock(kBatchQuadBytes)) {
++            GXCommitVtxBlock(write_batch_quad(info, ctx, posMtx, room));
++            return;
++        }
++    }
++#endif
+     for (int i = 0; i < info.vtxCount; i++) {
+         Vec localPos = {info.vtxPos[i][0], info.vtxPos[i][1], info.vtxPos[i][2]};
+         Vec drawPos;
+@@ -538,6 +619,14 @@
+         }
+         GXTexCoord2f32(texS, texT);
+     }
++#if TARGET_VITA
++    if (ctx->fast == 2) {
++        u8 quad[kBatchQuadBytes];
++        const u32 bytes = write_batch_quad(info, ctx, posMtx, quad);
++        const u8* const end = GXReserveVtxBlock(0);
++        twv_vita_fast_particles_note(0, 0, 1, end == NULL || memcmp(end - bytes, quad, bytes) != 0);
++    }
++#endif
+ }
+ 
+ #if TARGET_VITA
+@@ -1065,9 +1154,13 @@
+     local_60[2][2] = 1.0f;
+     local_60[2][3] = local_88.z;
+     local_60[0][2] = local_60[1][2] = local_60[2][0] = local_60[2][1] = 0.0f;
++#if TARGET_PC
++    submit_particle_quad(param_0, ctx, local_60, jpa_dl, sizeof(jpa_dl));
++#else
+     GXLoadPosMtxImm(local_60, 0);
+     p_prj[param_0->mPrjType](param_0, local_60);
+     GXCallDisplayList(jpa_dl, sizeof(jpa_dl));
++#endif
+ }
+ 
+ void JPADrawRotation(JPAEmitterWorkData* param_0, JPABaseParticle* param_1 JPA_DRAW_CTX_PARAM) {
+--- a/libs/JSystem/src/JParticle/JPAResource.cpp
++++ b/libs/JSystem/src/JParticle/JPAResource.cpp
+@@ -78,6 +78,9 @@
+     mBatchInfo = {};
+ 
+     bool hasDrawFunc = false;
++#if TARGET_VITA
++    bool twvMore = false; // patches/dusklight/0109
++#endif
+     for (int i = 0; i < mpDrawParticleFuncListNum; i++) {
+         DrawParticleFunc func = mpDrawParticleFuncList[i];
+         if (func == JPADrawBillboard || func == JPADrawRotBillboard ||
+@@ -94,6 +97,12 @@
+                    func == static_cast<DrawParticleFunc>(JPARegistEnv)) // overloaded
+         {
+             mBatchInfo.hasPtclColor = true;
++#if TARGET_VITA
++        } else if (func == JPADrawDBillboard) {
++            hasDrawFunc = twvMore = true;
++        } else if (func == static_cast<DrawParticleFunc>(JPALoadTexAnm)) { // overloaded
++            mBatchInfo.twvTexture = twvMore = true;
++#endif
+         } else {
+             // JPADrawPoint, JPADrawLine, JPADrawDBillboard, JPALoadTexAnm,
+             // JPASetPointSize, JPASetLineWidth
+@@ -125,6 +134,10 @@
+ 
+     mBatchInfo.twoUvs = mBatchInfo.hasPtclTexMtx && pEts != nullptr;
+     mBatchInfo.supported = true;
++#if TARGET_VITA
++    mBatchInfo.supported = !twvMore;
++    mBatchInfo.twvMore = twvMore;
++#endif
+ }
+ #endif
+ 
+@@ -1019,6 +1032,123 @@
+ // particle callback, 4 a colour selection the batch does not cover, 5 child particles (drawC
+ // below: never batched, one draw each).
+ extern "C" void twv_vita_particle_batch_note(int outcome, int particles);
++
++// Vita (patches/dusklight/0109): --vita-fast-particles=off|on|verify (platform/vita/runtime/
++// fast_painter.hpp). On, the batch also takes the effects whose particles each load a texture of their
++// own, and directional billboards.
++extern "C" int twv_vita_fast_particles(void);
++extern "C" void twv_vita_fast_particles_note(u32 draws, u32 particles, u32 verified, u32 mismatches);
++
++// One particle of a batch, as the loop of draw_particle_batch does it. Verify's own walks work on a copy:
++// some draw functions turn the particle's axis.
++static void batch_particle(JPAEmitterWorkData* work, JPANode<JPABaseParticle>* node, ParticleDrawCtx* ctx) {
++    JPAResource* res = work->mpRes;
++    work->mpCurNode = node;
++    JPABaseParticle scratch;
++    JPABaseParticle* particle = dusk::interp::particle::present(node->getObject(), scratch, ctx->age);
++    if (ctx->notes != NULL && particle != &scratch) {
++        scratch = *particle;
++        particle = &scratch;
++    }
++    for (int i = res->mpDrawParticleFuncListNum - 1; i >= 0; i--) {
++        (*res->mpDrawParticleFuncList[i])(work, particle, ctx);
++    }
++}
++
++// A batch of particles with textures of their own: one draw for those with the same texture. Where they
++// only add to the picture and write no depth their order changes nothing, and each texture is drawn once.
++// Otherwise the order stays, and a draw ends where the texture changes.
++static void batch_by_texture(JPAEmitterWorkData* work, ParticleDrawCtx* ctx) {
++    JPAResource* res = work->mpRes;
++    const JPABaseShape* shape = res->getBsp();
++    const GXBlendFactor src = shape->getBlendSrc();
++    const bool anyOrder = shape->getBlendMode() == GX_BM_BLEND && shape->getBlendDst() == GX_BL_ONE &&
++                          (src == GX_BL_SRCALPHA || src == GX_BL_ONE) && !shape->getZUpd();
++    const bool fwdAhead = shape->isDrawFwdAhead();
++    JPANode<JPABaseParticle>* const end = work->mpEmtr->mAlivePtclBase.getEnd();
++    JPANode<JPABaseParticle>* node = fwdAhead ? work->mpEmtr->mAlivePtclBase.getLast() :
++                                                work->mpEmtr->mAlivePtclBase.getFirst();
++    u32 drawn[8] = {}; // a bit per texture
++    u32 draws = 0;
++    u32 particles = 0;
++
++    while (node != end) {
++        const u8 texture = node->getObject()->mTexAnmIdx;
++        if (node->getObject()->checkStatus(JPAPtclStts_Invisible) ||
++            (anyOrder && (drawn[texture >> 5] >> (texture & 31) & 1) != 0))
++        {
++            node = fwdAhead ? node->getPrev() : node->getNext();
++            continue;
++        }
++        drawn[texture >> 5] |= 1u << (texture & 31);
++        if (ctx->notes != NULL) {
++            ctx->notes->texture = texture;
++        } else {
++            work->mpResMgr->load(res->getTexIdx(texture), GX_TEXMAP0);
++            GXBegin(GX_QUADS, GX_VTXFMT1, GX_AUTO);
++        }
++        JPANode<JPABaseParticle>* other = end; // the first one with another texture
++        for (; node != end; node = fwdAhead ? node->getPrev() : node->getNext()) {
++            const JPABaseParticle* particle = node->getObject();
++            if (particle->checkStatus(JPAPtclStts_Invisible)) {
++                continue;
++            }
++            if (particle->mTexAnmIdx == texture) {
++                batch_particle(work, node, ctx);
++                particles++;
++                continue;
++            }
++            if (other == end) {
++                other = node;
++            }
++            if (!anyOrder) {
++                break;
++            }
++        }
++        if (ctx->notes == NULL) {
++            GXEnd();
++        }
++        draws++;
++        node = other;
++    }
++    if (ctx->notes == NULL) {
++        twv_vita_fast_particles_note(draws, particles, 0, 0);
++    }
++}
++
++// Verify: what batch_by_texture would draw against the emitter's list. Each texture's quads must be the
++// same, in the same order.
++static void check_by_texture(JPAEmitterWorkData* work) {
++    static ParticleNotes notes[2];
++    const JPAResource::BatchInfo& info = work->mpRes->mBatchInfo;
++    const bool fwdAhead = work->mpRes->getBsp()->isDrawFwdAhead();
++    memset(notes, 0, sizeof(notes));
++
++    ParticleDrawCtx ctx{};
++    ctx.batch = true;
++    ctx.useTexMtx = info.hasPtclTexMtx;
++    ctx.twoUvs = info.twoUvs;
++    ctx.useClr0 = ctx.useClr1 = info.hasPtclColor;
++    ctx.notes = &notes[0];
++    batch_by_texture(work, &ctx);
++
++    ctx.notes = &notes[1];
++    JPANode<JPABaseParticle>* node = fwdAhead ? work->mpEmtr->mAlivePtclBase.getLast() :
++                                                work->mpEmtr->mAlivePtclBase.getFirst();
++    while (node != work->mpEmtr->mAlivePtclBase.getEnd()) {
++        notes[1].texture = node->getObject()->mTexAnmIdx;
++        batch_particle(work, node, &ctx);
++        node = fwdAhead ? node->getPrev() : node->getNext();
++    }
++
++    u32 verified = 0;
++    u32 mismatches = 0;
++    for (int i = 0; i < 256; i++) {
++        verified += notes[1].count[i];
++        mismatches += notes[0].count[i] != notes[1].count[i] || notes[0].hash[i] != notes[1].hash[i];
++    }
++    twv_vita_fast_particles_note(0, 0, verified, mismatches);
++}
+ #endif
+ 
+ static bool draw_particle_batch(JPAEmitterWorkData* work) {
+@@ -1028,8 +1158,13 @@
+     const JPAResource::BatchInfo& info = res->mBatchInfo;
+ #if TARGET_VITA
+     const int twvAlive = (int)work->mpEmtr->mAlivePtclBase.getNum();
+-    if (!info.supported || work->mPrjType != 0 || work->mpEmtr->mpPtclCallBack != nullptr) {
+-        twv_vita_particle_batch_note(!info.supported ? 1 : work->mPrjType != 0 ? 2 : 3, twvAlive);
++    const int twvFast = twv_vita_fast_particles();
++    const bool twvSupported = info.supported || (info.twvMore && twvFast == 1);
++    if (!twvSupported || work->mPrjType != 0 || work->mpEmtr->mpPtclCallBack != nullptr) {
++        twv_vita_particle_batch_note(!twvSupported ? 1 : work->mPrjType != 0 ? 2 : 3, twvAlive);
++        if (info.twvMore && twvFast == 2 && work->mPrjType == 0 && work->mpEmtr->mpPtclCallBack == nullptr) {
++            check_by_texture(work);
++        }
+         return false;
+     }
+ #else
+@@ -1066,6 +1201,15 @@
+     ctx.twoUvs = info.twoUvs;
+     ctx.useClr0 = useClr0;
+     ctx.useClr1 = useClr1;
++#if TARGET_VITA
++    ctx.fast = twvFast;
++    if (info.twvTexture) {
++        batch_by_texture(work, &ctx);
++        batch_restore_gx(work, useClr0, info.hasPtclTexMtx);
++        twv_vita_particle_batch_note(0, twvAlive);
++        return true;
++    }
++#endif
+ 
+     bool fwdAhead = res->getBsp()->isDrawFwdAhead();
+     JPANode<JPABaseParticle>* node = fwdAhead ? work->mpEmtr->mAlivePtclBase.getLast() :
