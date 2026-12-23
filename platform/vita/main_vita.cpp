@@ -81,6 +81,8 @@ extern "C" int twv_vita_benchmark_enable(const char*);
 extern "C" int twv_vita_input_script_load(const char* path) __attribute__((weak));
 // patches/dusklight/0015: fixed 30 Hz game ticks, at most N per loop (game clock, plain C entry).
 extern "C" void dusk_vita_fixed_ticks(int max_ticks_per_loop) __attribute__((weak));
+// patches/dusklight/0110: the main loop waits for the next tick's time, not 1/30 s after its last wait.
+extern "C" void dusk_vita_tick_pacing(int on) __attribute__((weak));
 // --vita-frame-overlap (aurora/frame_overlap.hpp): needs the GX worker; absent in null-graphics builds.
 extern "C" int twv_vita_frame_overlap_select(int enabled) __attribute__((weak));
 // --vita-import-saves (aurora/save_safety.cpp): strong, so the card's save-safety hooks are linked.
@@ -199,6 +201,7 @@ constexpr PlayGxmOption PlayGxmOptions[] = {
 constexpr int DiscReadsPlay = 1;      // --vita-disc-reads=direct
 constexpr int ShaderCachePlay = 2;    // --vita-shader-cache=pack
 constexpr int CompilerMemoryPlay = 1; // --vita-shader-compiler-heap=pool
+constexpr int TickPacingPlay = 0;     // --vita-tick-pacing=off
 
 // "<prefix><a>" -> choice 0, "<prefix><b>" -> choice 1 (returns 1); another value or a second
 // time -> -1; any other token -> 0.
@@ -735,6 +738,9 @@ int main(int, char**) {
     // --vita-disc-reads=stdio|direct (disc/disc_file.hpp): the game's reads of the disc image through SDL and the
     // C library, 1 KiB at a time, or each one read of the file.
     int discReadsChoice = -1;
+    // --vita-tick-pacing=off|on (patches/dusklight/0110): with fixed ticks, a late picture is made up for by the next
+    // ones, or its delay stays and adds up with the others until two ticks fall in one picture.
+    int tickPacingChoice = -1;
     // --vita-shader-wait=always|entry|never (gfx_gxm/gxm_backend.cpp): whether the game stands still while
     // it compiles a shader met for the first time. Not a renderer option: the play profile stays. -1 when not typed.
     int shaderWait = -1;
@@ -983,6 +989,13 @@ int main(int, char**) {
                 }
                 continue;
             }
+            if (const int choice = wordOption(token, "--vita-tick-pacing=", "off", "on", tickPacingChoice)) {
+                if (choice < 0) {
+                    argsError("--vita-tick-pacing needs off or on, once");
+                    argsExit();
+                }
+                continue;
+            }
             if (const int choice = wordOption(token, "--vita-profile=", "off", "play", profileChoice)) {
                 if (choice < 0) {
                     argsError("--vita-profile needs play or off, once");
@@ -1137,6 +1150,14 @@ int main(int, char**) {
         dusk_vita_fixed_ticks(maxTicks);
     }
     twv::vita::telemetryEvent("fixed_game_ticks", fixedTicks ? maxTicks : 0);
+    if (tickPacingChoice == 1 && !(fixedTicks && dusk_vita_tick_pacing)) {
+        argsError("--vita-tick-pacing=on needs the game's fixed ticks (--vita-ticks=fixed, as in the play profile)");
+        argsExit();
+    }
+    const int tickPacing = !fixedTicks || !dusk_vita_tick_pacing ? 0 :
+                           tickPacingChoice >= 0 ? tickPacingChoice : playProfile ? TickPacingPlay : 0;
+    if (dusk_vita_tick_pacing) dusk_vita_tick_pacing(tickPacing);
+    twv::vita::telemetryEvent("tick_pacing", tickPacing);
     // Language and confirm button (runtime/player_settings.hpp): the console's settings unless the
     // player chose in args.txt or config.json; the language fitted to what this disc carries.
     {

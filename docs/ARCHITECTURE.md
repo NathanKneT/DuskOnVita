@@ -126,7 +126,9 @@ wake-up, which needs no table per object.
   (Inline mode, patch `aurora/0001`) it also runs Aurora's GX processing and every renderer call.
 - **Core 1:** with `--vita-gx-thread=on` (patch `aurora/0007`, on with the play profile, so on in a
   normal launch), a worker processes the GX FIFO and so runs every draw. The game still waits for it at the end of its drawing (GXDrawDone), so only J3D's
-  command building overlaps the GX work.
+  command building overlaps the GX work. The game's steps have fixed times, 30 a second, at most two for
+  one picture (patch `dusklight/0015`); with `--vita-tick-pacing=on` the loop then waits for the next step's
+  time, so that the next pictures make up for a late one (`dusklight/0110`).
 - **Core 2:** the audio worker (SceAudioOut) and the receipt writer.
 
 Only one thread uses vitaGL at a time: textures, EFB copies and draws are made inside FIFO processing;

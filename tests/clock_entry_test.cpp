@@ -262,6 +262,8 @@ extern "C" int twv_vita_gpu_select(int backend, int, std::uint32_t, std::uint32_
 }
 int fixedTicks = -1;
 extern "C" void dusk_vita_fixed_ticks(int ticks) { fixedTicks = ticks; }
+int tickPacing = -1;
+extern "C" void dusk_vita_tick_pacing(int on) { tickPacing = on; }
 #endif
 extern "C" int twv_vita_stream_decode_select(int value) { return selectRenderer("stream", value); }
 extern "C" int twv_vita_neon_compare_select(int value) { return selectRenderer("neon", value); }
@@ -655,11 +657,13 @@ int main() {
     assert(run("--vita-profile=play --vita-shader-capture=on --vita-exit-after=60 --stage R_SP01,4,2,0") == 7);
     assert(state.text.at("play_profile") == "on (explicit)" && state.selections.at("capture") == 1);
     assert(state.selections.at("static") == 1 && state.gpuBackend == 1 && !state.quiet && fixedTicks == 2);
+    assert(tickPacing == TickPacingPlay);
     fixedTicks = -1;
     assert(run("--vita-profile=play --vita-ticks=frames") == 7 && fixedTicks == -1 && state.gameArgs.size() == 5);
+    assert(tickPacing == 0);
     // single: fixed ticks, at most one per loop (emulator A/B runs), with the same frame cap.
     fixedTicks = -1;
-    assert(run("--vita-profile=play --vita-ticks=single") == 7 && fixedTicks == 1);
+    assert(run("--vita-profile=play --vita-ticks=single") == 7 && fixedTicks == 1 && tickPacing == TickPacingPlay);
     assert(state.events.at("fixed_game_ticks") == 1 && state.text.at("play_profile") == "on (explicit)");
     assert(std::vector<std::string>(state.gameArgs.begin() + 5, state.gameArgs.end()) ==
         (std::vector<std::string>{"--cvar", "video.maxFrameRate=30"}));
@@ -685,6 +689,21 @@ int main() {
                             "--vita-ticks=single --vita-ticks=single", "--vita-ticks=fixed --vita-ticks=single",
                             "--vita-fast-shadow-collect=maybe", "--vita-fast-shadow-collect=",
                             "--vita-fast-shadow-collect=on --vita-fast-shadow-collect=on"})
+        checkRejected(run(bad));
+    // --vita-tick-pacing: the profile's choice unless typed; only with fixed ticks; not a renderer option.
+    tickPacing = -1;
+    assert(run(nullptr) == 7 && tickPacing == TickPacingPlay && state.events.at("tick_pacing") == TickPacingPlay);
+    for (const int on : {0, 1}) {
+        assert(run(on ? "--vita-tick-pacing=on" : "--vita-tick-pacing=off") == 7 && tickPacing == on);
+        assert(state.events.at("tick_pacing") == on && state.text.at("play_profile") == "on" && fixedTicks == 2);
+    }
+    assert(run("--vita-ticks=fixed --vita-tick-pacing=on") == 7 && tickPacing == 1);
+    assert(run("--vita-ticks=fixed") == 7 && tickPacing == 0);
+    assert(run("--vita-ticks=frames") == 7 && tickPacing == 0 && state.events.at("tick_pacing") == 0);
+    assert(run("--vita-profile=off --vita-tick-pacing=off") == 7 && tickPacing == 0);
+    for (const char* bad : {"--vita-tick-pacing", "--vita-tick-pacing=", "--vita-tick-pacing=verify",
+                            "--vita-tick-pacing=on --vita-tick-pacing=on", "--vita-ticks=frames --vita-tick-pacing=on",
+                            "--vita-profile=off --vita-tick-pacing=on"})
         checkRejected(run(bad));
     // --vita-frame-overlap: on by default with the play profile (selected like a typed =on), off
     // without it (no selector call); on/off keep the implicit profile and are selected after its GX

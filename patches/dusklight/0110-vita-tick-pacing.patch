@@ -1,0 +1,106 @@
+Vita: --vita-tick-pacing=off|on. A picture that comes late is made up for by the next ones.
+The game's steps have fixed times, 30 a second (0015), but two waits hold the pictures: Dusklight's frame limiter at
+the end of the main loop and JFramework's in the painter, each at least 1/30 s after its own last wait. After a
+picture of 40 ms, one that takes 20 is held for 33 all the same, so the 7 ms are never made up for: they add up,
+until two steps are due and one picture shows both. Console, 23 Dec 2026: 1 picture in 110 in Castle Town, where the
+work takes 21 ms, and 1 in 18 in Ordon village. On, the painter does not wait, and the loop waits for the next
+step's time, no longer. The steps' times and results are the same, and fewer are dropped; at another speed or
+frame cap, or with interpolated pictures, the two waits are as before.
+
+--- a/libs/JSystem/src/JFramework/JFWDisplay.cpp
++++ b/libs/JSystem/src/JFramework/JFWDisplay.cpp
+@@ -258,6 +258,11 @@
+         JUTProcBar::getManager()->idleStart();
+     }
+ 
++#if TARGET_VITA
++    // --vita-tick-pacing: the main loop waits for the next tick's time. A second wait, 1/30 s after its own last one,
++    // would keep every delay.
++    if (!dusk::game_clock::vita_tick_pacing())
++#endif
+     waitForTick(mTickRate, mFrameRate);
+     JUTVideo::getManager()->waitRetraceIfNeed();
+ 
+--- a/src/dusk/game_clock.cpp
++++ b/src/dusk/game_clock.cpp
+@@ -40,6 +40,8 @@
+ // waits for it and runs it, instead of painting the same frame again (and two ticks next loop).
+ constexpr game_clock::duration kVitaTickWait = std::chrono::milliseconds(4);
+ long long s_vitaTickWaitNs = 0;
++// --vita-tick-pacing=on (patches/dusklight/0110)
++bool s_vitaTickPacing = false;
+ // A tick that costs more than a 30 Hz frame on its own (the title's veil shot: about 70 ms on the
+ // console) gets no second tick in the same loop: that doubled the frame for ~10% more game speed.
+ // s_vitaTickCost is a running average of recent ticks, capped so one loading tick doesn't linger.
+@@ -104,6 +106,25 @@
+     return s_vitaTickWaitNs;
+ }
+ 
++bool vita_tick_pacing() {
++    return s_vitaTickPacing && s_vitaMaxTicks > 0 && !g_frameTiming.interpolating &&
++           aurora::time::scale() == 1.0f && getSettings().video.maxFrameRate.getValue() == 30;
++}
++
++long long vita_wait_for_tick() {
++    const auto start = native_clock::now();
++    // Never past the next tick, so never longer than a tick; a sleep may end early, hence the few rounds.
++    const auto due = s_currentSnapshotTime + kSimPeriodDuration;
++    for (int i = 0; i < 8; ++i) {
++        const auto left = due - game_clock::now();
++        if (left <= game_clock::duration::zero()) {
++            break;
++        }
++        SDL_DelayPrecise(static_cast<Uint64>(left.count()));
++    }
++    return (native_clock::now() - start).count();
++}
++
+ int vita_tick_index() {
+     return s_simTickActive ? s_vitaTickIndex : -1;
+ }
+@@ -296,6 +317,10 @@
+ extern "C" void dusk_vita_fixed_ticks(int maxTicksPerLoop) {
+     dusk::game_clock::s_vitaMaxTicks = maxTicksPerLoop < 0 ? 0 : maxTicksPerLoop;
+ }
++// patches/dusklight/0110
++extern "C" void dusk_vita_tick_pacing(int on) {
++    dusk::game_clock::s_vitaTickPacing = on != 0;
++}
+ // patches/dusklight/0019: the platform's frame-overlap settle ran for this long inside the current
+ // tick (if one is running); the tick cost that limits ticks per loop leaves it out.
+ extern "C" void dusk_vita_tick_pause_ns(long long ns) {
+--- a/src/dusk/game_clock.h
++++ b/src/dusk/game_clock.h
+@@ -47,6 +47,10 @@
+ // Nanoseconds the last advance() waited for a tick due just after it (0 if none); the frame
+ // limiter adds them to that frame so the loop stays in step with the ticks.
+ long long vita_tick_wait_ns();
++// patches/dusklight/0110, --vita-tick-pacing=on: whether the main loop's one wait is for the next tick's time (at a
++// normal speed and the 30 FPS cap), and that wait, which returns its nanoseconds.
++bool vita_tick_pacing();
++long long vita_wait_for_tick();
+ // patches/dusklight/0045: index of the running game tick in this loop (0 = first; -1 outside a
+ // tick), and whether another tick of the same loop follows it before the frame is painted (fixed
+ // ticks without interpolation only).
+--- a/src/m_Do/m_Do_main.cpp
++++ b/src/m_Do/m_Do_main.cpp
+@@ -422,9 +422,16 @@
+             }
+ 
+ #if TARGET_VITA
+-            // A tick advance() waited for lengthens this frame, so the loop stays in step with the ticks.
+-            Limiter::duration_t sleepTime = main_loop_limiter.Sleep(
+-                target_ns + static_cast<Limiter::duration_t>(dusk::game_clock::vita_tick_wait_ns()));
++            Limiter::duration_t sleepTime;
++            if (dusk::game_clock::vita_tick_pacing()) {
++                // Until the next tick's time: what this picture is late, the next ones make up for.
++                sleepTime = static_cast<Limiter::duration_t>(dusk::game_clock::vita_wait_for_tick());
++                main_loop_limiter.Reset();
++            } else {
++                // A tick advance() waited for lengthens this frame, so the loop stays in step with the ticks.
++                sleepTime = main_loop_limiter.Sleep(
++                    target_ns + static_cast<Limiter::duration_t>(dusk::game_clock::vita_tick_wait_ns()));
++            }
+ #else
+             Limiter::duration_t sleepTime = main_loop_limiter.Sleep(target_ns);
+ #endif

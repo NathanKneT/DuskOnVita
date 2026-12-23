@@ -801,6 +801,15 @@ ${CXX:-g++} -std=c++20 -O1 -g -Wall -Wextra -Werror -fsanitize=address,undefined
   -I "$repo/external/dusklight/extern/aurora/lib" -I "$repo/tests/fake_sdl" \
   "$repo/tests/game_clock_test.cpp" "$repo/external/dusklight/extern/aurora/lib/time.cpp" -o "$out/game_clock_test"
 "$out/game_clock_test"
+# What the main loop waits for (patches/dusklight/0110): the game's own waits, clock and loop end.
+python3 "$repo/tools/patched_game_files.py" "$repo" "$out/pacing" src/dusk/game_clock.cpp src/dusk/game_clock.h src/dusk/time.h \
+  src/m_Do/m_Do_main.cpp libs/JSystem/src/JFramework/JFWDisplay.cpp > /dev/null
+python3 "$repo/tools/tick_pacing_fixture.py" "$out" "$out/pacing"
+${CXX:-g++} -std=c++20 -O1 -g -Wall -Wextra -Werror -fsanitize=address,undefined -DTARGET_VITA=1 -DTARGET_PC=1 \
+  -I "$out" -I "$out/pacing/src" -I "$repo/external/dusklight/extern/aurora/include" \
+  -I "$repo/external/dusklight/extern/aurora/lib" -I "$repo/tests/fake_sdl" \
+  "$repo/tests/tick_pacing_test.cpp" "$repo/external/dusklight/extern/aurora/lib/time.cpp" -o "$out/tick_pacing_test"
+"$out/tick_pacing_test"
 # Dusklight's OS side tables (patches/dusklight/0079, its OSMutex.cpp and stubs.cpp part; the JKernel
 # call points need the game): the maps, lookups, clears and the new range erase and counts, taken
 # from the patched files; with 0080, the thread tables' count and the join queue's erase.
