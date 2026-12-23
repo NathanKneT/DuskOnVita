@@ -81,6 +81,11 @@ constexpr uint32_t RingSlotBytes=8u<<20;
 constexpr uint32_t TexturePoolBytes=32u<<20,ResidentPoolBytes=24u<<20;
 uint32_t texturePoolBytes=TexturePoolBytes; // --vita-gxm-texture-pool (test only) before init
 constexpr uint32_t TextureAlignment=256,ResidentAlignment=16;
+// GXM's own ring buffers: what the draws the GPU has not finished need, their uniforms first of all. Twice the SDK's
+// sizes (128 KiB, 2 MiB, 512 KiB). A draw takes 1.5 KiB of the vertex one, 2,160 bytes at most, so the SDK's has room
+// for some 970 of the largest, and a draw without room is refused. The heaviest room sends 986 (Vita3K).
+constexpr uint32_t VdmRingBytes=2*SCE_GXM_DEFAULT_VDM_RING_BUFFER_SIZE,VertexRingBytes=2*SCE_GXM_DEFAULT_VERTEX_RING_BUFFER_SIZE,
+    FragmentRingBytes=2*SCE_GXM_DEFAULT_FRAGMENT_RING_BUFFER_SIZE;
 constexpr uint32_t QuadTableQuads=16384; // 65536 vertices
 constexpr const char* GxpRoot="ux0:data/twilight-vita/gxp_cache";
 constexpr const char* PackPath="ux0:data/twilight-vita/gxp_cache/stages.bin";
@@ -1471,17 +1476,17 @@ int gxm_init() {
     init.displayQueueCallbackDataSize=sizeof(DisplayData);init.parameterBufferSize=SCE_GXM_DEFAULT_PARAMETER_BUFFER_SIZE;
     if(!ok(sceGxmInitialize(&init),"sceGxmInitialize"))return 0;
     unsigned int fragmentUsseOffset=0;
-    if(!gpu_block(vdmRing,"twv_gxm_vdm",SCE_KERNEL_MEMBLOCK_TYPE_USER_RW_UNCACHE,SCE_GXM_DEFAULT_VDM_RING_BUFFER_SIZE,SCE_GXM_MEMORY_ATTRIB_READ) ||
-       !gpu_block(vertexRing,"twv_gxm_vertex_ring",SCE_KERNEL_MEMBLOCK_TYPE_USER_RW_UNCACHE,SCE_GXM_DEFAULT_VERTEX_RING_BUFFER_SIZE,SCE_GXM_MEMORY_ATTRIB_READ) ||
-       !gpu_block(fragmentRing,"twv_gxm_fragment_ring",SCE_KERNEL_MEMBLOCK_TYPE_USER_RW_UNCACHE,SCE_GXM_DEFAULT_FRAGMENT_RING_BUFFER_SIZE,SCE_GXM_MEMORY_ATTRIB_READ) ||
+    if(!gpu_block(vdmRing,"twv_gxm_vdm",SCE_KERNEL_MEMBLOCK_TYPE_USER_RW_UNCACHE,VdmRingBytes,SCE_GXM_MEMORY_ATTRIB_READ) ||
+       !gpu_block(vertexRing,"twv_gxm_vertex_ring",SCE_KERNEL_MEMBLOCK_TYPE_USER_RW_UNCACHE,VertexRingBytes,SCE_GXM_MEMORY_ATTRIB_READ) ||
+       !gpu_block(fragmentRing,"twv_gxm_fragment_ring",SCE_KERNEL_MEMBLOCK_TYPE_USER_RW_UNCACHE,FragmentRingBytes,SCE_GXM_MEMORY_ATTRIB_READ) ||
        !usse_block(fragmentUsseRing,"twv_gxm_fragment_usse_ring",SCE_GXM_DEFAULT_FRAGMENT_USSE_RING_BUFFER_SIZE,false,&fragmentUsseOffset))
         return 0;
     contextHost=std::malloc(SCE_GXM_MINIMUM_CONTEXT_HOST_MEM_SIZE);
     SceGxmContextParams context{};
     context.hostMem=contextHost;context.hostMemSize=SCE_GXM_MINIMUM_CONTEXT_HOST_MEM_SIZE;
-    context.vdmRingBufferMem=vdmRing.base;context.vdmRingBufferMemSize=SCE_GXM_DEFAULT_VDM_RING_BUFFER_SIZE;
-    context.vertexRingBufferMem=vertexRing.base;context.vertexRingBufferMemSize=SCE_GXM_DEFAULT_VERTEX_RING_BUFFER_SIZE;
-    context.fragmentRingBufferMem=fragmentRing.base;context.fragmentRingBufferMemSize=SCE_GXM_DEFAULT_FRAGMENT_RING_BUFFER_SIZE;
+    context.vdmRingBufferMem=vdmRing.base;context.vdmRingBufferMemSize=VdmRingBytes;
+    context.vertexRingBufferMem=vertexRing.base;context.vertexRingBufferMemSize=VertexRingBytes;
+    context.fragmentRingBufferMem=fragmentRing.base;context.fragmentRingBufferMemSize=FragmentRingBytes;
     context.fragmentUsseRingBufferMem=fragmentUsseRing.base;
     context.fragmentUsseRingBufferMemSize=SCE_GXM_DEFAULT_FRAGMENT_USSE_RING_BUFFER_SIZE;
     context.fragmentUsseRingBufferOffset=fragmentUsseOffset;
