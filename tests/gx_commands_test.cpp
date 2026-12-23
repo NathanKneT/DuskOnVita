@@ -184,6 +184,64 @@ static void shadow() {
   for (std::size_t i = 0; i < sizeof *__gx; ++i) sShadow = (sShadow ^ bytes[i]) * 1099511628211ull;
 }
 
+#ifdef TWV_PATCHED
+// patches/aurora/0041: the command of an instanced draw, byte for byte as GXAurora.h describes it; and no draw
+// begun when it does not fit without the buffer growing, or inside a display list.
+extern "C" u8* GXReserveVtxBlock(u32 nbytes);
+extern "C" void GXCommitVtxBlock(u32 nbytes);
+extern "C" u8* GXBeginInstanced(GXVtxFmt fmt, u16 vertices, const u16* indices, u32 count, u32 instances, u8 color, u32 nbytes);
+static void instanced() {
+  using namespace aurora::gx::fifo::detail;
+  std::vector<uint8_t> list(4096);
+  for (int round = 0; round < 3000; ++round) {
+    const u16 vertices = u16(1 + below(192));
+    const u32 instances = u32(1 + below(1500)), nbytes = vertices * 18u + instances * 52u;
+    std::vector<u16> indices(std::size_t(3 * (1 + below(64))));
+    for (u16& index : indices) index = u16(below(vertices));
+    const GXVtxFmt fmt = GXVtxFmt(below(8));
+    const u8 color = u8(below(2));
+    const u32 indexBytes = u32(indices.size() * 2), needed = 32 + indexBytes + nbytes;
+    // The room there is: too little by some bytes, exactly what is asked for, or more.
+    const int spare = below(3) - 1;
+    call(); // any state before it
+    sBufferSize = 0;
+    GXPosition1x8(7); // a flush of the state the call left would otherwise be part of the command
+    GXBegin(GX_POINTS, GX_VTXFMT0, 0), GXEnd();
+    const uint32_t start = sBufferSize;
+    sBufferCapacity = start + needed + uint32_t(spare < 0 ? -1 - below(40) : spare * below(5000));
+    sBufferData = static_cast<uint8_t*>(std::realloc(sBufferData, sBufferCapacity));
+    if (below(8) == 0) {
+      sInDisplayList = true, sDlBuffer = list.data(), sDlSize = 4096, sDlWritePos = 0;
+      assert(GXBeginInstanced(fmt, vertices, indices.data(), u32(indices.size()), instances, color, nbytes) == nullptr);
+      assert(sDlWritePos == 0 && sBufferSize == start);
+      sInDisplayList = false;
+    }
+    const unsigned long grown = aurora::gx::fifo::sGrown;
+    u8* const block = GXBeginInstanced(fmt, vertices, indices.data(), u32(indices.size()), instances, color, nbytes);
+    if (spare < 0) {
+      assert(block == nullptr && sBufferSize == start);
+      continue;
+    }
+    std::vector<uint8_t> want = {GX_AURORA, 0, 0x44, uint8_t(0x90 | fmt), color, uint8_t(vertices >> 8), uint8_t(vertices)};
+    for (const u32 number : {u32(indices.size()), instances})
+      for (int shift = 24; shift >= 0; shift -= 8) want.push_back(uint8_t(number >> shift));
+    const auto* own = reinterpret_cast<const uint8_t*>(indices.data()); // the CPU's byte order
+    want.insert(want.end(), own, own + indexBytes);
+    assert(want.size() == 15 + indexBytes && block == sBufferData + start + want.size());
+    std::vector<uint8_t> payload(nbytes);
+    for (uint8_t& byte : payload) byte = uint8_t(bits());
+    std::memcpy(block, payload.data(), nbytes);
+    GXCommitVtxBlock(nbytes);
+    GXEnd();
+    assert(aurora::gx::fifo::sGrown == grown);
+    want.insert(want.end(), payload.begin(), payload.end());
+    assert(sBufferSize == start + want.size() && std::memcmp(sBufferData + start, want.data(), want.size()) == 0);
+    GXBegin(GX_POINTS, GX_VTXFMT0, 0), GXEnd(); // the draw is closed
+  }
+  std::fprintf(stderr, "gx_commands_test: the instanced draws' commands ok\n");
+}
+#endif
+
 int main() {
   using namespace aurora::gx::fifo::detail;
   sBufferCapacity = 1u << 20;
@@ -213,6 +271,11 @@ int main() {
     out(&sShadow, sizeof sShadow);
   }
   std::fprintf(stderr, "gx_commands_test: %lu buffer growths\n", aurora::gx::fifo::sGrown);
+#ifdef TWV_PATCHED
+  sBufferCapacity = 1u << 20;
+  sBufferData = static_cast<uint8_t*>(std::realloc(sBufferData, sBufferCapacity));
+  instanced();
+#endif
   std::free(sBufferData);
   return 0;
 }

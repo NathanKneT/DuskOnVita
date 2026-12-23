@@ -118,6 +118,7 @@ uint64_t stageGxpBytes=0; // GXP bytes the stage map holds (kept for the whole s
 uint64_t programCacheHits=0,uniquePrograms=0,vertexVariants=0,fragmentVariants=0,genericAttributeVariants=0;
 uint64_t uniformReserveFailures=0,missingTextureBinds=0,textureAllocFailures=0,textureCopies=0,textureCopyBytes=0;
 uint64_t indexedPictures=0; // --vita-gxm-map-palette
+uint64_t instancedDraws=0,instancesDrawn=0; // --vita-gxm-leaf-instances
 uint32_t textureWritesLost=0; // no room for the new storage: the texture kept its old texels
 uint64_t ringFailures=0,drawsSkipped=0,clears=0;
 uint64_t residentAllocs=0,residentFailures=0,residentReleases=0,primitiveDraws[4]{},packedVariants=0;
@@ -943,6 +944,9 @@ Stage* acquire_stage(uint32_t stage,const char* source) {
 // --- programs ---
 constexpr const char* AttributeNames[TwvVertexAttributeCount]={"position","color0","color1","tc0","tc1","tc2","tc3",
     "tc4","tc5","tc6","tc7","normal","pn_index"};
+// What an instanced draw's program also reads, one of each per instance (gpu_api.h, TwvInstance): Attribute::attr
+// goes on from the vertex's own with these.
+constexpr const char* InstanceNames[4]={"inst_x","inst_y","inst_z","inst_color"};
 struct UniformRef {const SceGxmProgramParameter* param=nullptr;bool fragment=false;bool buffer1=false;};
 struct Attribute {int attr=-1;uint16_t regIndex=0;uint8_t components=4;};
 struct VertexVariant {
@@ -961,6 +965,7 @@ struct Program {
     unsigned lightRows=0;    // --vita-gxm-light-loop: the rows of light_row for one light, 0 without it
     std::array<int,8> textureIndex{{-1,-1,-1,-1,-1,-1,-1,-1}};
     std::vector<Attribute> attributes;
+    bool instanced=false; // reads InstanceNames
     std::vector<uint8_t> vertexDefaults,fragmentDefaults;
     std::vector<VertexVariant> vertexVariants;
     std::vector<FragmentVariant> fragmentVariants;
@@ -1070,6 +1075,7 @@ bool describe_program(Program& p) {
         Attribute a;
         const char* name=sceGxmProgramParameterGetName(param);
         for(unsigned k=0;k<TwvVertexAttributeCount;++k)if(name && std::strcmp(name,AttributeNames[k])==0)a.attr=int(k);
+        for(unsigned k=0;k<4;++k)if(name && std::strcmp(name,InstanceNames[k])==0){a.attr=int(TwvVertexAttributeCount+k);p.instanced=true;}
         a.regIndex=uint16_t(sceGxmProgramParameterGetResourceIndex(param));
         const unsigned components=sceGxmProgramParameterGetComponentCount(param);
         a.components=uint8_t(components && components<=4?components:4);
@@ -1132,11 +1138,18 @@ const VertexVariant* vertex_variant(Program& p,const TwvVitaDrawState& s) {
     std::memcpy(counts.data(),s.vertex_counts,counts.size());
     for(const auto& v:p.vertexVariants)
         if(std::memcmp(&v.layout,&layout,sizeof layout)==0 && v.formats==formats && v.counts==counts)return &v;
-    SceGxmVertexAttribute attributes[16];SceGxmVertexStream streams[2];
+    SceGxmVertexAttribute attributes[16];SceGxmVertexStream streams[3];
     unsigned n=0;bool generic=false,packed=false;
+    for(const auto& a:p.attributes)
+        generic|=a.attr<int(TwvVertexAttributeCount) && layout.offsets[a.attr]==TwvVertexAttributeAbsent;
+    const unsigned instanceStream=generic?2:1;
     for(const auto& a:p.attributes) {
         auto& out=attributes[n++];
-        if(layout.offsets[a.attr]!=TwvVertexAttributeAbsent) {
+        if(a.attr>=int(TwvVertexAttributeCount)) { // of the instance: a row of its matrix, or its colour
+            const unsigned k=unsigned(a.attr)-TwvVertexAttributeCount;
+            out.streamIndex=uint16_t(instanceStream);out.offset=uint16_t(k*4*sizeof(float));out.componentCount=4;
+            out.format=uint8_t(k<3?SCE_GXM_ATTRIBUTE_FORMAT_F32:SCE_GXM_ATTRIBUTE_FORMAT_U8N);
+        } else if(layout.offsets[a.attr]!=TwvVertexAttributeAbsent) {
             // Packed integer attributes are scaled in the shader (exact powers of two); U8N
             // colours are normalised by the GPU. Missing components read 0 (and w 1).
             out.streamIndex=0;out.offset=uint16_t(layout.offsets[a.attr]);
@@ -1145,15 +1158,19 @@ const VertexVariant* vertex_variant(Program& p,const TwvVitaDrawState& s) {
             packed|=formats[a.attr]!=TwvFormatF32;
         } else {
             // vitaGL feeds a disabled array from a zero-filled constant (stride 0).
-            out.streamIndex=1;out.offset=0;out.componentCount=a.components;generic=true;
+            out.streamIndex=1;out.offset=0;out.componentCount=a.components;
             out.format=SCE_GXM_ATTRIBUTE_FORMAT_F32;
         }
         out.regIndex=a.regIndex;
     }
     streams[0].stride=uint16_t(layout.stride);streams[0].indexSource=SCE_GXM_INDEX_SOURCE_INDEX_16BIT;
     streams[1].stride=0;streams[1].indexSource=SCE_GXM_INDEX_SOURCE_INDEX_16BIT;
+    if(p.instanced) {
+        streams[instanceStream].stride=sizeof(TwvInstance);
+        streams[instanceStream].indexSource=SCE_GXM_INDEX_SOURCE_INSTANCE_16BIT;
+    }
     SceGxmVertexProgram* program=nullptr;
-    if(!ok(sceGxmShaderPatcherCreateVertexProgram(patcher,p.vs->id,attributes,n,streams,generic?2:1,&program),
+    if(!ok(sceGxmShaderPatcherCreateVertexProgram(patcher,p.vs->id,attributes,n,streams,1+generic+p.instanced,&program),
            "CreateVertexProgram"))return nullptr;
     ++vertexVariants;if(generic)++genericAttributeVariants;if(packed)++packedVariants;
     p.vertexVariants.push_back({layout,formats,counts,program,generic});
@@ -1842,6 +1859,10 @@ void gxm_report() {
         twv::vita::telemetryEvent("gxm_screen_copy_us",screenCopyUs);
     }
     if(indexedPictures)twv::vita::telemetryEvent("gxm_indexed_pictures",indexedPictures);
+    if(instancedDraws) {
+        twv::vita::telemetryEvent("gxm_instanced_draws",instancedDraws);
+        twv::vita::telemetryEvent("gxm_instances",instancesDrawn);
+    }
     if(uniformDirect) {
         twv::vita::telemetryEvent("gxm_uniform_direct_draws",directDraws);
         twv::vita::telemetryEvent("gxm_uniform_direct_bytes",directBytes);
@@ -2060,11 +2081,16 @@ void gxm_draw(const TwvVitaDrawState* s,const void* v,uint32_t count,const uint1
     }
     if(!inScene || !s || !s->program || !v || s->program>=programs.size() || !programs[s->program].references)return;
     auto& p=programs[s->program];
+    // Instances without a program that draws them (the next two checks): the leaves come vertex by vertex from
+    // the next frame on.
+    if(p.instanced!=(s->instances!=0)) { // one without the other: nothing to read, or nothing read
+        ++drawsSkipped;if(s->instances)twv_gpu_leaf_instances_refuse();return;
+    }
     uint64_t splitAt[6]={};
     if(drawSplit)splitAt[0]=twv::vita::processTimeUs();
     const auto* vertex=vertex_variant(p,*s);
     auto* fragment=fragment_variant(p,blend_key(s->blend,s->subtract,s->src_factor,s->dst_factor,s->color_write,s->alpha_write));
-    if(!vertex || !fragment){++drawsSkipped;return;}
+    if(!vertex || !fragment){++drawsSkipped;if(p.instanced)twv_gpu_leaf_instances_refuse();return;}
     if(drawSplit)splitAt[1]=twv::vita::processTimeUs();
     const uint16_t* drawIndices=indices;uint32_t drawCount=indexCount;
     SceGxmPrimitiveType primitive=SCE_GXM_PRIMITIVE_TRIANGLES;
@@ -2198,7 +2224,13 @@ void gxm_draw(const TwvVitaDrawState* s,const void* v,uint32_t count,const uint1
     if(drawSplit)splitAt[4]=twv::vita::processTimeUs();
     sceGxmSetVertexStream(ctx,0,v);
     if(vertex->generic)sceGxmSetVertexStream(ctx,1,zeroAttribute);
-    if(!ok(sceGxmDraw(ctx,primitive,SCE_GXM_INDEX_FORMAT_U16,drawIndices,drawCount),"sceGxmDraw"))return;
+    if(p.instanced) {
+        // The index list again for each instance: the count is of them all, the wrap is one list.
+        sceGxmSetVertexStream(ctx,vertex->generic?2:1,s->instance_data);
+        if(!ok(sceGxmDrawInstanced(ctx,primitive,SCE_GXM_INDEX_FORMAT_U16,drawIndices,drawCount*s->instances,drawCount),
+               "sceGxmDrawInstanced")){twv_gpu_leaf_instances_refuse();return;}
+        ++instancedDraws;instancesDrawn+=s->instances;
+    } else if(!ok(sceGxmDraw(ctx,primitive,SCE_GXM_INDEX_FORMAT_U16,drawIndices,drawCount),"sceGxmDraw"))return;
     ++draws;++frameDraws;
     if(drawSplit) {
         splitAt[5]=twv::vita::processTimeUs();
@@ -2212,7 +2244,7 @@ void gxm_draw(const TwvVitaDrawState* s,const void* v,uint32_t count,const uint1
         auto& seg=timedFrames[frameSerial%TimingRing].segments[frameScene];
         ++seg.draws;
         seg.triangles+=twv::gxm::triangles(primitive==SCE_GXM_PRIMITIVE_TRIANGLE_STRIP?1:primitive==SCE_GXM_PRIMITIVE_TRIANGLE_FAN?2:0,
-                                           drawCount);
+                                           drawCount)*std::max<uint32_t>(1,s->instances);
         seg.blended+=s->blend?1:0;seg.discard+=uint64_t(p.discard);seg.noDepth+=s->depth_test?0:1;
         seg.fragmentBytes+=p.fragmentBytes;
     }
@@ -2337,7 +2369,7 @@ const TwvGpuBackend gxmBackend{
     TwvGpuFeatureSubmitThread|TwvGpuFeatureSubmitVerify|
     TwvGpuFeatureDrawMerge|TwvGpuFeatureDrawMergeVerify|  // the merge is in the dispatch layer, offered with GXM
     TwvGpuFeatureSharedScales|TwvGpuFeatureScreenCopy|TwvGpuFeatureLightLoop|TwvGpuFeatureTexgenAll|
-    TwvGpuFeatureMapPalette};
+    TwvGpuFeatureMapPalette|TwvGpuFeatureLeafInstances};
 } // namespace
 extern "C" const TwvGpuBackend* twv_gpu_backend_gxm(void) {return &gxmBackend;}
 // Settings page (ui/settings_screen.hpp): the FPS counter on or off, at any time (kept for gxm_init

@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
-"""tests/texgen_all_test.cpp: the real code it runs, and the shaders' texts as C++.
+"""tests/texgen_all_test.cpp and tests/leaf_instances_test.cpp: the real code they run, and the shaders' texts as C++.
 
---output-dir DIR           what the test takes out of gfx_vgl/vertex.cpp, unchanged
---texts IN --output OUT    the texts the test wrote, each a function
+--output-dir DIR           what the tests take out of gfx_vgl/vertex.cpp and backend.cpp, unchanged
+--texts IN --output OUT    the texts a test wrote, each a function
 """
 import argparse
 import re
@@ -38,8 +38,8 @@ inline float clamp(float v,float a,float b) {return v<a?a:v>b?b:v;}
 inline float3 clamp(float3 v,float a,float b) {return {clamp(v.x,a,b),clamp(v.y,a,b),clamp(v.z,a,b)};}
 inline const float4* rows(const float* p) {return reinterpret_cast<const float4*>(p);}
 }
-struct In {cg::float3 position,normal;float pn_index;cg::float4 color[2];cg::float3 tc[8];};
-struct Result {cg::float3 tc[8];};
+struct In {cg::float3 position,normal;float pn_index;cg::float4 color[2];cg::float3 tc[8];cg::float4 inst_x,inst_y,inst_z,inst_color;};
+struct Result {cg::float4 pos,color[2];cg::float3 tc[8];};
 '''
 UNIFORMS = {'proj_rows': 'projection'}
 
@@ -55,6 +55,9 @@ def extracted(out):
              cut('TwvVitaVertexLayout gpu_vertex_layout(', '// runtime/fast_painter.cpp: the start-up choice'),
              cut('static bool texgen_index_follows(', 'void* build_gpu_vertices('),
              cut('void gpu_vertex_uniforms(', '// Where each vertex lands on its target')]
+    backend = (ROOT / 'platform/vita/gfx_vgl/backend.cpp').read_text()
+    start = backend.index('static uint32_t instanced_pipeline(')
+    (out / 'instanced_pipeline.inc').write_text(backend[start:backend.index('\n}\n', start) + 3])
     (out / 'texgen_all_vertex.inc').write_text('void configure_gpu_cache_dependencies(Pipeline&) noexcept;\n' + '\n'.join(parts))
 
 
@@ -81,7 +84,8 @@ def function(number, text):
     text = re.sub(r'(?<![\w.])(\d+\.\d+(?:e-?\d+)?|\d+e-?\d+)', r'\1f', text)
     text = text.replace('.xyz', '.xyz()').replace('.rgb', '.xyz()').replace('.xy,', '.xy(),')
     text = re.sub(r'\.a\b', '.w', text)
-    outputs = ''.join('out.tc[%s]=o.tc%s;' % (tc, tc) for tc in re.findall(r'float3 tc(\d);', text))
+    outputs = 'out.pos=o.pos;out.color[0]=o.color0;out.color[1]=o.color1;'
+    outputs += ''.join('out.tc[%s]=o.tc%s;' % (tc, tc) for tc in re.findall(r'float3 tc(\d);', text))
     return ('namespace t%s {\nusing namespace cg;\n%svoid run(const In& in,const TwvVitaDrawState& s,Result& out) '
             '{const Out o=shader(%s);%s}\n}\n' % (number, text, ','.join(arguments), outputs))
 
@@ -101,7 +105,7 @@ def main():
     out += 'void run(unsigned index,const In& in,const TwvVitaDrawState& s,Result& out) {\n switch(index) {\n'
     out += ''.join(' case %s:t%s::run(in,s,out);return;\n' % (n, n) for n, _ in texts) + ' default:std::abort();\n }\n}\n'
     args.output.write_text(out)
-    print('texgen texts: %d vertex shaders as C++' % len(texts))
+    print('%s: %d vertex shaders as C++' % (args.texts.stem, len(texts)))
 
 
 if __name__ == '__main__':

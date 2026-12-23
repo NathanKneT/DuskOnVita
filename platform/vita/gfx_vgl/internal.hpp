@@ -37,6 +37,11 @@ struct Pipeline {
     // G2 packed formats (GXM backend): set once, before the pipeline's first decode and shader.
     PackedFormats packed{};
     bool packedConfigured = false;
+    // Instanced draws (patches/aurora/0041). A pipeline that draws them: 1 + where the instance's colour goes
+    // (TwvInstanceRgb0, TwvInstanceColor1), else 0. And the two that draw them with this pipeline's state, by
+    // the same: 0, none yet.
+    uint8_t instanceColor = 0;
+    uint32_t instanced[2]{};
 };
 struct Texture : aurora::gfx::TextureRef {
     uint32_t gpu = 0;

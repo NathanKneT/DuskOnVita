@@ -573,6 +573,48 @@ TEXGEN_ALL = [
      ' }\n'),
 ]
 
+# --vita-gxm-leaf-instances (aurora 0041): an instanced draw's own pipeline, chosen before anything is read from
+# it, and its entries copied to GPU memory after the bind loop. Outside the sampled-texture loop.
+LEAF_INSTANCES = [
+    ('template<> gx::DrawData* get_last_draw_command<gx::DrawData>() { return nullptr; }\n',
+     'template<> gx::DrawData* get_last_draw_command<gx::DrawData>() { return nullptr; }\n'
+     '// Instanced draws (patches/aurora/0041, --vita-gxm-leaf-instances): a pipeline of their own, that is the state of\n'
+     '// `pipeline` and programs whose vertex shader reads the instances.\n'
+     'static_assert(sizeof(TwvInstance)==GX_INSTANCE_BYTES && TwvInstanceRgb0==GX_INSTANCE_RGB0 && TwvInstanceColor1==GX_INSTANCE_COLOR1);\n'
+     'static uint32_t instanced_pipeline(uint32_t pipeline,uint32_t color) {\n'
+     ' auto& cache=twv::vgl::pipelines;\n'
+     ' if(cache[pipeline].instanced[color])return cache[pipeline].instanced[color];\n'
+     ' const auto made=uint32_t(cache.size());\n'
+     ' cache[pipeline].instanced[color]=made;\n'
+     ' twv::vgl::Pipeline p=cache[pipeline];\n'
+     ' p.instanceColor=uint8_t(1+color);p.instanced[0]=p.instanced[1]=0;p.drawn=p.vertexTraced=false;\n'
+     ' for(unsigned i=0;i<std::size(p.programs);++i){p.programs[i]=0;p.programFailures[i]=0;p.programRetryFrame[i]=0;}\n'
+     ' cache.push_back(std::move(p));\n'
+     ' return made;\n'
+     '}\n'),
+    (' if(data.pipeline>=pipelines.size()) {count("invalid_pipeline");return;}\n',
+     ' if(data.pipeline>=pipelines.size()) {count("invalid_pipeline");return;}\n'
+     ' if(data.instances) {\n'
+     "  // Only when the CPU has nothing to work out from a vertex's place, which is the vertex shader's to know.\n"
+     '  const auto& plain=pipelines[data.pipeline];\n'
+     '  if(!plain.gpuVertex || !plain.gpuTexgen) {twv_gpu_leaf_instances_refuse();return;}\n'
+     '  if(!plain.instanceColor)data.pipeline=instanced_pipeline(data.pipeline,data.instanceColor);\n'
+     ' }\n'),
+    (' const auto* indices=reinterpret_cast<const uint16_t*>(uintptr_t(data.idxRange.offset));\n',
+     ' if(data.instances) {\n'
+     '  const size_t bytes=size_t(data.instances)*sizeof(TwvInstance);\n'
+     '  void* entries=twv_vgl_alloc(bytes);\n'
+     '  if(!entries) {count("instance_allocation_failure");return;}\n'
+     '  std::memcpy(entries,reinterpret_cast<const void*>(uintptr_t(data.instanceRange.offset)),bytes);\n'
+     '  state.instances=data.instances;state.instance_data=entries;\n'
+     ' }\n'
+     ' const auto* indices=reinterpret_cast<const uint16_t*>(uintptr_t(data.idxRange.offset));\n'),
+]
+LEAF_INSTANCES_REFUSED = (
+    '    twv::vita::telemetryEvent("gfx_pipeline_failure",data.pipeline);\n   }\n',
+    '    twv::vita::telemetryEvent("gfx_pipeline_failure",data.pipeline);\n'
+    '    if(data.instances)twv_gpu_leaf_instances_refuse();\n   }\n')
+
 def shader_wait(expected):
     opening, new_opening, closing, new_closing = SHADER_WAIT_BLOCK
     if expected.count(opening) != 1 or expected.count(closing) != 1:
@@ -651,7 +693,12 @@ def audited(original):
         if expected.count(old) != 1:
             raise SystemExit('Audited layout or texgen edit no longer matches the baseline: ' + old[:60])
         expected = expected.replace(old, new, 1)
-    return shader_wait(expected)
+    expected = shader_wait(expected)
+    for old, new in LEAF_INSTANCES + [LEAF_INSTANCES_REFUSED]:
+        if expected.count(old) != 1:
+            raise SystemExit('Audited leaf-instances edit no longer matches the baseline: ' + old[:60])
+        expected = expected.replace(old, new, 1)
+    return expected
 
 def sha(data):
     return hashlib.sha256(data).hexdigest()

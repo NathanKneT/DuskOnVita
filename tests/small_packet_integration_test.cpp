@@ -40,7 +40,7 @@ struct ShaderConfig {
  std::array<ColorChannelConfig,4> colorChannels{};std::array<TcgConfig,8> tcgs{};
 };
 struct DrawData {
- uint32_t pipeline=1,vtxCount=4;
+ uint32_t pipeline=1,vtxCount=4,instances=0;
  struct {uintptr_t vtxStart=0;std::array<uint32_t,12> arrayStart{};uint32_t currentPnMtx=9;} immediateData;
 };
 }

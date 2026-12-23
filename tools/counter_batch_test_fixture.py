@@ -46,7 +46,7 @@ def main():
     end = source.index('\n}\nnamespace twv::gfx_vgl', start)
     write('counter_functions.inc', source[start:end])
     start = source.index(' if(p.gpuVertex) {\n  count(CounterId::GpuMatrixSlots')
-    end = source.index('\n const auto* indices=', start)
+    end = source.index('\n if(data.instances) {', start)
     parts = [source[start:end]]
     start = source.index(' count(CounterId::DrawsSubmitted)', end)
     end = source.index('\n}\nvoid resolve_pass_into', start)

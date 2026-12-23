@@ -153,7 +153,7 @@ def main():
         # tests/gx_lazy_regs_test.cpp: the same with the Vita's own commands, in the source's order.
         if not args.pristine_self_test:
             vita = cp[cp.index('static void handle_draw(u8 cmd, ByteReader& reader) noexcept;'):end]
-            names = re.findall(r'^#define GX_AURORA_\w+ +0x\w+$', (temp/'include/dolphin/gx/GXAurora.h').read_text(), re.M)
+            names = re.findall(r'^#define GX_(?:AURORA_\w+ +0x\w+|INSTANCE_BYTES +\d+)$', (temp/'include/dolphin/gx/GXAurora.h').read_text(), re.M)
             names = [name for name in names if name not in (out/'include/dolphin/gx/GXAurora.h').read_text()]
             flag = re.search(r'\bDirtyRevalidated = [^,\n]+', (temp/'lib/gx/gx.hpp').read_text()).group()
             (out/'gx_decode_vita_names.inc').write_text('\n'.join(names)+'\nnamespace aurora::gx {\nenum : u8 { '+flag+' };\n}\n')

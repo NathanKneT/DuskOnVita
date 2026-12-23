@@ -59,6 +59,23 @@ int main() {
         DrawDigest e;Scene se=scene(5,3,legacy);se.vertices[156+20]^=0x01;
         assert(frame(e,se)!=da);
     }
+    // An instanced draw: every byte of every instance counts, and how many there are.
+    {
+        std::vector<TwvInstance> entries(5);
+        for(size_t i=0;i<sizeof(TwvInstance)*5;++i)reinterpret_cast<unsigned char*>(entries.data())[i]=static_cast<unsigned char>(i*11+1);
+        const auto drawn=[&](uint32_t n) {
+            DrawDigest d;Scene s=scene(5,3,legacy);
+            s.state.instances=n;s.state.instance_data=n?entries.data():nullptr;
+            return frame(d,s);
+        };
+        const uint64_t five=drawn(5);
+        assert(drawn(0)==da && five!=da && five==drawn(5) && drawn(4)!=five);
+        for(size_t at:{size_t(0),size_t(51),sizeof(TwvInstance)*5-1}) {
+            reinterpret_cast<unsigned char*>(entries.data())[at]^=1;
+            assert(drawn(5)!=five);
+            reinterpret_cast<unsigned char*>(entries.data())[at]^=1;
+        }
+    }
     // Indices, draw state, program source, the upload and the sampler request all count.
     {
         DrawDigest c;Scene sc=scene(5,3,legacy);sc.indices[2]=1;assert(frame(c,sc)!=da);

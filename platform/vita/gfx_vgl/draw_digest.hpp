@@ -171,6 +171,8 @@ private:
                 XXH3_64bits_update(&s,bytes+size_t(v)*spans_.stride+spans_.begin[k],spans_.end[k]-spans_.begin[k]);
         }
         if(indices && indexCount)XXH3_64bits_update(&s,indices,size_t(indexCount)*sizeof *indices);
+        if(state.instances && state.instance_data)
+            XXH3_64bits_update(&s,state.instance_data,size_t(state.instances)*sizeof(TwvInstance));
         const uint64_t value=XXH3_64bits_digest(&s);
         add(value);
         ++current_.draws;current_.vertices+=vertexCount;current_.indices+=indexCount;

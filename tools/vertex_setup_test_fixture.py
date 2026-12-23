@@ -78,6 +78,9 @@ def main():
  tev=gx[gx.index('template <typename Arg, Arg Default>'):gx.index('// For uniform generation')]
  types=constants+tev+'\n'+'\n'.join(struct(gx,n) for n in ('TcgConfig','TevSwap','AlphaCompare','AttrConfig','ShaderConfig','ShaderInfo','GXBindGroups'))
  types+='\nconstexpr uint32_t GXPipelineConfigVersion = 13;\n'+struct(pipe,'PipelineConfig')+'\n'+struct(pipe,'DrawData')
+ # The one field patches/aurora/0041 adds that the builder reads; no draw of these cases is instanced.
+ assert types.endswith('\n};')
+ types=types[:-2]+'  uint32_t instances = 0;\n};'
  gfx=pristine('include/aurora/gfx.hpp')
  types='namespace aurora::gfx {\nusing PipelineRef=uint64_t;using BindGroupRef=uint64_t;\n'+struct(gfx,'Range')+'\n}\nnamespace aurora::gx {\n'+types+'\n}\n'
  internal=(ROOT/'platform/vita/gfx_vgl/internal.hpp').read_text()

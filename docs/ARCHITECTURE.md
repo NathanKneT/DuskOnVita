@@ -257,7 +257,9 @@ switches below.
   uniform, so that materials which differ only by a scale share a shader); with `--vita-gxm-light-loop` the
   lights are rows of one table that the vertex shader goes through in a loop, so that one shader serves any
   number of them; native primitives (`--vita-gxm-primitives`, patch
-  `aurora/0008`) draw quads, strips and fans without index lists.
+  `aurora/0008`) draw quads, strips and fans without index lists; with `--vita-gxm-leaf-instances` grass
+  and flowers are instanced draws, one leaf in the usual vertex stream and a matrix and a colour for
+  each leaf in a second one (a GX command of its own, patch `aurora/0041`; the game's side is `dusklight/0107`).
 - **Checks:** in the emulator, GXM and vitaGL runs of the house, Ordon and the Faron fight give equal
   draw digests frame by frame and identical pixels on the compared captures. If the backend cannot
   start, the run writes `gfx_init_failure` (after the backend's own `gxm_error`) and exits.

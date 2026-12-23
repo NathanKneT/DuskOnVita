@@ -133,6 +133,7 @@ std::string gpu_vertex_shader(const Pipeline& p,unsigned lightCount) {
        "float4 color0:COLOR0,float4 color1:COLOR1";
     for(unsigned tc=0;tc<8;++tc) if(p.info.sampledTexCoords.test(tc))
         s+=fmt::format(",float3 tc{}:TEXCOORD{}",tc,tc);
+    if(p.instanceColor)s+=",float4 inst_x,float4 inst_y,float4 inst_z,float4 inst_color"; // TwvInstance
     // G3 (--vita-gxm-uniform-split, GXM only): the lighting uniforms (channel registers, lights, light
     // masks) in vertex uniform buffer 1, which the backend uploads only when they change. The binding
     // sits between /*G3{*/ and /*}G3*/: the draw digest hashes the source without it.
@@ -172,6 +173,10 @@ std::string gpu_vertex_shader(const Pipeline& p,unsigned lightCount) {
     scale(0,"position");scale(11,"normal");
     for(unsigned tc=0;tc<8;++tc) if(p.info.sampledTexCoords.test(tc))scale(3+tc,fmt::format("tc{}",tc));
     if(!scales.empty())s+="/*G2{*/"+scales+"/*}G2*/";
+    // An instance: the vertex of the model goes where this instance's matrix puts it and takes its colour, as if
+    // the CPU had sent it so.
+    if(p.instanceColor)s+="float4 at=float4(position,1.0);position=float3(dot(inst_x,at),dot(inst_y,at),dot(inst_z,at));"+
+        std::string(p.instanceColor==1+TwvInstanceRgb0?"color0=float4(inst_color.rgb,color0.a);\n":"color1=inst_color;\n");
     s+="int m=int(pn_index)*3;float4 v=float4(position,1.0);"
        "float3 mv=float3(dot(pn_pos[m],v),dot(pn_pos[m+1],v),dot(pn_pos[m+2],v));"
        "float4 view=float4(mv,1.0);"

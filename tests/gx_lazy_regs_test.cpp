@@ -118,8 +118,14 @@ namespace aurora::gfx {
 namespace depth_peek { void request_snapshot() noexcept { see('z'); } }
 void begin_offscreen(u32 w, u32 h) noexcept { see('b', w, h); }
 void end_offscreen() noexcept { see('o'); }
-Range push_indices(const u8*, size_t size, u32) noexcept { return {0, u32(size)}; }
-Range push_verts(const u8*, size_t size, u32) noexcept { return {0, u32(size)}; }
+static Bytes pushed[3]; // what the last draw of the loop under test pushed: indices, vertices, instances
+static Range push(unsigned what, const u8* data, size_t size) {
+    if (side == 0) pushed[what].assign(data, data + size);
+    return {0, u32(size)};
+}
+Range push_indices(const u8* data, size_t size, u32) noexcept { return push(0, data, size); }
+Range push_verts(const u8* data, size_t size, u32) noexcept { return push(1, data, size); }
+Range push_storage(const u8* data, size_t size) noexcept { return push(2, data, size); }
 void push_debug_group(std::string) noexcept { see('g'); }
 void insert_debug_marker(std::string) noexcept { see('m'); }
 }
@@ -144,6 +150,20 @@ static unsigned XXH32(const void* data, size_t size, unsigned seed) {
     return h;
 }
 
+// patches/aurora/0041: the instanced draws sent, for the loop under test only. The original decoder gets the same
+// model as an indexed draw.
+struct Instanced { u32 count, color; Bytes indices, vertices, entries; };
+static std::deque<Instanced> instanced;
+static unsigned long long instancedDraws = 0;
+static void see_instances(aurora::gfx::Range range, u32 count, u32 color) {
+    using aurora::gfx::pushed;
+    REQUIRE(side == 0 && !instanced.empty());
+    const Instanced& want = instanced.front();
+    REQUIRE(count == want.count && color == want.color && range.size == want.entries.size());
+    REQUIRE(pushed[0] == want.indices && pushed[1] == want.vertices && pushed[2] == want.entries);
+    instanced.pop_front();
+    ++instancedDraws;
+}
 // A draw: the command, a vertex count, four bytes per vertex.
 #define DRAW_SEAMS(ns) \
     namespace aurora::gx::ns { \
@@ -158,8 +178,10 @@ static unsigned XXH32(const void* data, size_t size, unsigned seed) {
         reader.skip(size_t(n) * 4); \
         see('d', u64(prim) | u64(fmt), n); \
     } \
-    static void push_gx_draw(GXPrimitive prim, GXVtxFmt fmt, u16 n, gfx::Range, gfx::Range, u32 indices) noexcept { \
+    static void push_gx_draw(GXPrimitive prim, GXVtxFmt fmt, u16 n, gfx::Range, gfx::Range, u32 indices, \
+                             gfx::Range entries = {}, u32 count = 0, u32 color = 0) noexcept { \
         see('d', u64(prim) | u64(fmt), n | u64(indices) << 32); \
+        if (count) see_instances(entries, count, color); \
     } \
     }
 DRAW_SEAMS(fifo)
@@ -503,7 +525,7 @@ static void add(Stream& s, bool inList) {
         s.chans |= list.chans;
     } else if (what < 960) { // the other commands
         Bytes b{GX_AURORA};
-        switch (below(13)) {
+        switch (below(14)) {
         case 0: b = {GX_CMD_INVL_VC}; break;
         case 1: put(b, GX_AURORA_LOAD_VIEWPORT_RENDER, 2); for (int i = 0; i < 6; ++i) put(b, std::bit_cast<u32>(f32(below(4) * 100)), 4); break;
         case 2: put(b, GX_AURORA_LOAD_SCISSOR_RENDER, 2); for (int i = 0; i < 4; ++i) put(b, below(4) * 100, 4); break;
@@ -521,10 +543,29 @@ static void add(Stream& s, bool inList) {
             for (u32 i = 0; i < n; ++i) b.push_back(0);
             break;
         }
-        default: { // DRAW_INDEXED
+        case 12: { // DRAW_INDEXED
             const u32 vertices = 1 + below(5), indices = below(3) * 3;
             put(b, GX_AURORA_DRAW_INDEXED, 2), put(b, 0x90 | below(8), 1), put(b, vertices, 2), put(b, indices, 4);
             for (u32 i = 0; i < indices * 2 + vertices * 4; ++i) b.push_back(u8(i));
+            break;
+        }
+        default: { // DRAW_INSTANCED
+            const u32 vertices = 1 + below(40), indices = (1 + below(20)) * 3, count = chance(90) ? 1 + below(30) : 0;
+            const u8 cmd = u8(0x90 | below(8));
+            Instanced sent{count, below(2), Bytes(indices * 2), Bytes(vertices * 4), Bytes(count * 52)};
+            for (Bytes* part : {&sent.indices, &sent.vertices, &sent.entries})
+                for (u8& byte : *part) byte = u8(rng());
+            put(b, GX_AURORA_DRAW_INSTANCED, 2), put(b, cmd, 1), put(b, sent.color, 1), put(b, vertices, 2);
+            put(b, indices, 4), put(b, count, 4);
+            for (const Bytes* part : {&sent.indices, &sent.vertices, &sent.entries}) b.insert(b.end(), part->begin(), part->end());
+            s.tested.insert(s.tested.end(), b.begin(), b.end());
+            if (count == 0) return; // nothing to draw
+            b = {GX_AURORA};
+            put(b, GX_AURORA_DRAW_INDEXED, 2), put(b, cmd, 1), put(b, vertices, 2), put(b, indices, 4);
+            for (const Bytes* part : {&sent.indices, &sent.vertices}) b.insert(b.end(), part->begin(), part->end());
+            s.original.insert(s.original.end(), b.begin(), b.end());
+            instanced.push_back(std::move(sent));
+            return;
         }
         }
         s.both(b);
@@ -678,6 +719,7 @@ int main(int argc, char** argv) {
         return 0;
     }
     REQUIRE(listMismatches == 0 && lists > 1000 && (mode == 0 || dropped > 1000));
+    REQUIRE(instanced.empty() && instancedDraws > 300);
     REQUIRE((mode == 0) == (counts[2] == 0) && (mode == 2) == (counts[3] != 0) && counts[4] == 0);
     counted = timed = false;
     // A static list whose bytes are not those of its call; a DRAWDONE in a list ends that list only.
@@ -704,10 +746,10 @@ int main(int argc, char** argv) {
     cut += incomplete(b);
     b = {GX_AURORA}, put(b, GX_AURORA_LOAD_ARRAYBASE, 2), put(b, 0, 8), put(b, 48, 4), put(b, 1, 1);
     cut += incomplete(b) + incomplete(texPool[0][0]) + incomplete({0x90, 0, 1, 1, 2, 3, 4});
-    std::printf("gx_lazy_regs_test mode %d: %llu ranges, %llu draws and %llu other commands with the original decoder's state, "
-                "%llu change flags fewer, %llu static lists, %u incomplete commands; %u registers waited, %u decoded, %u decoded "
-                "again by verify, %u wrong\n",
-                mode, ranges, draws, others, dropped, lists, cut, counts[0], counts[1], counts[3], counts[4]);
+    std::printf("gx_lazy_regs_test mode %d: %llu ranges, %llu draws (%llu of instances) and %llu other commands with the original "
+                "decoder's state, %llu change flags fewer, %llu static lists, %u incomplete commands; %u registers waited, "
+                "%u decoded, %u decoded again by verify, %u wrong\n",
+                mode, ranges, draws, instancedDraws, others, dropped, lists, cut, counts[0], counts[1], counts[3], counts[4]);
     std::fflush(stdout);
     std::_Exit(0);
 }

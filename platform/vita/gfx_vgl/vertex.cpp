@@ -1255,8 +1255,9 @@ void* build_gpu_vertices(const Pipeline& pipeline,const aurora::gx::DrawData& da
   const bool residentSmall=data.vtxCount<32 && gxm_resident() &&
       staticGeometry.contains(reinterpret_cast<const uint8_t*>(uintptr_t(data.immediateData.vtxStart)),
                               size_t(data.vtxCount)*pipeline.config.shaderConfig.vtxStride);
+  // Not the model of an instanced draw: it is small, never at the same address, and where it lands is not known here.
   const bool cacheable=TWV_VITA_GEOMETRY_CACHE && geometryCacheEnabled && geometryCache.budget() && pipeline.gpuTexgen &&
-      (data.vtxCount>=32 || residentSmall);
+      (data.vtxCount>=32 || residentSmall) && !data.instances;
   if(residentSmall && cacheable)++residentSmallPackets;
   GeometryKey key{};uint32_t hash=0;
   StaticCert staticCert{};

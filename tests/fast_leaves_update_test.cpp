@@ -2,7 +2,8 @@
 // dFlower_packet_c::update, off, on and in verify from the same start: the same leaves, spins, sway
 // states and matrix stack, and the same matrix for every leaf in view of a shown tick.
 // Then patches/dusklight/0082 (--vita-fast-leaves) in their draw(): the same GX calls with the same
-// arguments, and the same vertex bytes, in the same order.
+// arguments, and the same vertex bytes, in the same order. With patches/dusklight/0107 (--vita-gxm-leaf-instances)
+// too, once each instanced draw is written out as the vertices the GPU makes of it.
 #include <cassert>
 #include <cstdio>
 #include <cstdlib>
@@ -95,7 +96,62 @@ static int sNoRoomIn = 0; // GXReserveVtxBlock: one call in this many finds no r
 static unsigned long sReserved = 0, sRefused = 0;
 static int sLeavesMode = 0;
 static unsigned long sBlocks = 0, sByCalls = 0, sChecked = 0, sWrong = 0;
+// GXBeginInstanced: what the draw was begun with, the block given for its vertices and entries, and the draw
+// written out at GXEnd as the original calls would have sent it.
+static int sInstances = 0, sInstancedNoRoomIn = 0;
+static unsigned long sInstancedAsked = 0, sInstancedRefused = 0, sInstancedDraws = 0, sInstancesDrawn = 0, sInstancedBytes = 0;
+static struct {
+  bool open = false, committed = false;
+  GXVtxFmt fmt;
+  u8 color;
+  u32 vertices, instances, bytes;
+  std::vector<u16> indices;
+  std::vector<unsigned char> block;
+} sDraw;
+static void writeOut() {
+  const u32 stride = sDraw.color == GX_INSTANCE_RGB0 ? 18 : 19;
+  assert(sDraw.committed && sDraw.bytes == sDraw.vertices * stride + sDraw.instances * GX_INSTANCE_BYTES);
+  assert(sDraw.instances != 0 && sDraw.indices.size() % 3 == 0 && sDraw.color <= GX_INSTANCE_COLOR1);
+  u32 emitted = 0;
+  call("Begin", GX_TRIANGLES, sDraw.fmt, u16(GX_AUTO));
+  for (u32 n = 0; n < sDraw.instances; ++n) {
+    const unsigned char* entry = sDraw.block.data() + sDraw.vertices * stride + n * GX_INSTANCE_BYTES;
+    Mtx m;
+    std::memcpy(m, entry, sizeof m);
+    if (emitted + sDraw.indices.size() > 0xFFFF) { // the game's split_batch
+      call("End"), call("Begin", GX_TRIANGLES, sDraw.fmt, u16(GX_AUTO));
+      emitted = 0;
+    }
+    emitted += u32(sDraw.indices.size());
+    for (const u16 index : sDraw.indices) {
+      assert(index < sDraw.vertices);
+      const unsigned char* v = sDraw.block.data() + index * stride;
+      Vec at, to;
+      for (int k = 0; k < 3; ++k) {
+        std::uint32_t bits;
+        std::memcpy(&bits, v + k * 4, 4);
+        bits = __builtin_bswap32(bits);
+        std::memcpy(&at.x + k, &bits, 4);
+      }
+      MTXMultVec(m, &at, &to);
+      big(to.x), big(to.y), big(to.z);
+      if (sDraw.color == GX_INSTANCE_RGB0) put(v + 12, 1), put(entry + 48, 3), put(v + 16, 2);
+      else put(v + 12, 2), put(entry + 48, 4), put(v + 18, 1);
+    }
+  }
+  call("End");
+  ++sInstancedDraws, sInstancesDrawn += sDraw.instances, sInstancedBytes += sDraw.bytes;
+  sDraw.open = false;
+}
 extern "C" {
+int twv_gpu_leaf_instances() {return sInstances;}
+u8* GXBeginInstanced(GXVtxFmt fmt, u16 vertices, const u16* indices, u32 count, u32 instances, u8 color, u32 bytes) {
+  assert(!sDraw.open);
+  if (sInstancedNoRoomIn && ++sInstancedAsked % sInstancedNoRoomIn == 0) {++sInstancedRefused; return nullptr;}
+  sDraw = {true, false, fmt, color, vertices, instances, bytes, {indices, indices + count}, {}};
+  sDraw.block.assign(bytes + 8, 0xA5);
+  return sDraw.block.data();
+}
 int twv_vita_fast_leaves() {return sLeavesMode;}
 void twv_vita_fast_leaves_note(std::uint32_t blades, std::uint32_t original, std::uint32_t verified, std::uint32_t wrong) {
   sBlocks += blades, sByCalls += original, sChecked += verified, sWrong += wrong;
@@ -113,11 +169,17 @@ u8* GXReserveVtxBlock(u32 n) {
   return &sSent[sAt];
 }
 void GXCommitVtxBlock(u32 n) {
+  if (sDraw.open) {
+    assert(n == sDraw.bytes && !sDraw.committed);
+    for (int i = 0; i < 8; ++i) assert(sDraw.block[n + i] == 0xA5);
+    sDraw.committed = true;
+    return;
+  }
   for (int i = 0; i < 8; ++i) assert(sSent[sAt + n + i] == 0xA5);
   sAt += n;
 }
-void GXBegin(GXPrimitive p, GXVtxFmt f, u16 n) {call("Begin", p, f, n);}
-void GXEnd() {call("End");}
+void GXBegin(GXPrimitive p, GXVtxFmt f, u16 n) {assert(!sDraw.open); call("Begin", p, f, n);}
+void GXEnd() {if (sDraw.open) writeOut(); else call("End");}
 void GXSetNumIndStages(u8 n) {call("NumInd", n);}
 void GXSetNumChans(u8 n) {call("NumChans", n);}
 void GXSetNumTevStages(u8 n) {call("NumTev", n);}
@@ -297,6 +359,7 @@ static void leafTemplate(batch::LeafTemplate& leaf, int positions, int normals, 
   for (int i = 0; i < count; ++i) {
     batch::LeafTemplate::Vtx& v = leaf.vtx[leaf.vtxCount++];
     v = {pick[below(refs)], u8(below(normals)), u8(below(colors)), u8(below(coords))};
+    if (i && below(5) < 2) v = leaf.vtx[below(i)]; // triangles share vertices
     if (!seen[v.pos]) seen[v.pos] = true, leaf.posRefs[leaf.posRefCount++] = v.pos;
   }
 }
@@ -343,7 +406,7 @@ template <class Packet> static void draws(int count) {
     for (auto& c : light.bg_amb_col) c.r = u8(below(64)), c.g = u8(below(64)), c.b = u8(below(64));
     sWolf = below(4) == 0, sTime = float(below(360)), sStage = below(5) ? "F_SP103" : "D_MN01A";
     std::vector<unsigned char> sent[3];
-    const unsigned long blocks = sBlocks, calls = sByCalls, checked = sChecked;
+    const unsigned long blocks = sBlocks, calls = sByCalls, checked = sChecked, instanced = sInstancedDraws;
     for (sLeavesMode = 0; sLeavesMode < 3; ++sLeavesMode) {
       sNoRoomIn = round % 3 == 0 ? 1 + below(9) : 0;
       sAt = 0;
@@ -352,6 +415,20 @@ template <class Packet> static void draws(int count) {
     }
     assert(sent[0] == sent[1] && sent[0] == sent[2]);
     assert(sWrong == 0 && sBlocks - blocks + sByCalls - calls == sChecked - checked);
+    // The same with the GPU's instances: on, some draws finding no room, then in verify, which does not use them.
+    const unsigned long leaves = sBlocks - blocks + sByCalls - calls, inBlocks = sBlocks, byCalls = sByCalls;
+    assert(sInstancedDraws == instanced);
+    sInstances = 1;
+    for (sLeavesMode = 1; sLeavesMode < 3; ++sLeavesMode) {
+      sNoRoomIn = 0, sInstancedNoRoomIn = round % 2 ? 1 + below(4) : 0;
+      sAt = 0, sBlocks = 0;
+      const unsigned long draws = sInstancedDraws, refused = sInstancedRefused;
+      p.Packet::draw();
+      assert(!sDraw.open && std::equal(sent[0].begin(), sent[0].end(), sSent.begin(), sSent.begin() + std::ptrdiff_t(sAt)));
+      if (sLeavesMode == 1) assert(sBlocks == leaves && sByCalls == byCalls); // every leaf counted once
+      else assert(sInstancedDraws == draws && sInstancedRefused == refused && sWrong == 0);
+    }
+    sInstances = 0, sBlocks = inBlocks;
     sBytes += sent[0].size();
   }
 }
@@ -389,4 +466,7 @@ int main() {
   draws<dFlower_packet_c>(150);
   assert(sBlocks > 10000 && sByCalls > 1000 && sRefused == sByCalls);
   std::printf("the draws ok: %lu leaves in blocks, %lu by the original calls, %lu bytes\n", sBlocks, sByCalls, sBytes);
+  std::printf("with instances: %lu draws of %lu leaves, %lu bytes, %lu draws without room\n", sInstancedDraws,
+              sInstancesDrawn, sInstancedBytes, sInstancedRefused);
+  assert(sInstancesDrawn > 10000 && sInstancedRefused > 20);
 }

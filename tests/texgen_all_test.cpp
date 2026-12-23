@@ -3,7 +3,7 @@
 // uniforms the backend sends. The reference is VertexStage::texgen, which computes the coordinates of the materials
 // that stay on the CPU: bit for bit, or within a rounding where the coordinate is normalized (the shader divides by
 // the length, the CPU multiplies by its inverse).
-// Run twice: without TWV_TEXGEN_TEXTS it writes the texts, then it is compiled with them.
+// Run twice: without TWV_SHADER_TEXTS it writes the texts, then it is compiled with them.
 #define TWV_VITA_GPU_TEXGEN 1
 #define TWV_VITA_LAZY_VERTEX_PLAN 1
 #define TWV_VITA_PLANNED_FETCH 0
@@ -111,8 +111,8 @@ bool fits(const Pipeline& p) {
  }
  return (p.info.lightingEnabled?120u:38u)+rows<=128;
 }
-#ifdef TWV_TEXGEN_TEXTS
-#include TWV_TEXGEN_TEXTS
+#ifdef TWV_SHADER_TEXTS
+#include TWV_SHADER_TEXTS
 unsigned exact=0,rounded=0,numbered=0,own=0;
 void compare(const Material& m,unsigned index) {
  const auto& p=m.p;const auto& cfg=p.config.shaderConfig;
@@ -214,13 +214,13 @@ int main(int argc,char** argv) {
   }
   if(!p.gpuTexgen)continue;
   if(texts)std::fprintf(texts,"@@ %u\n%s\n",index,text(p,0,All).c_str());
-#ifdef TWV_TEXGEN_TEXTS
+#ifdef TWV_SHADER_TEXTS
   compare(m,index);
 #endif
  }
  assert(taken>before+100 && refused>60 && full>2 && mixed>5);
  if(texts)assert(std::fclose(texts)==0);
-#ifdef TWV_TEXGEN_TEXTS
+#ifdef TWV_SHADER_TEXTS
  assert(exact>5000 && rounded>1000 && numbered>400 && own>200);
  std::printf("texgen_all_test: %u of %u materials on the GPU instead of %u (%u without room); %u coordinates' numbers equal bit for bit, "
              "%u within a rounding; %u by the texture matrix of their vertex, %u by its position matrix; %u packets refused\n",

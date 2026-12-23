@@ -1,0 +1,127 @@
+Vita: GX_AURORA_DRAW_INSTANCED, one model drawn many times (--vita-gxm-leaf-instances, dusklight 0107).
+
+GXBeginInstanced writes a small indexed model once, then 52 bytes per instance: a 3x4 matrix and a colour. The
+command processor hands all three to the renderer as one draw, which the GPU repeats; the vertex shader puts each
+instance in its place. Any other draw is what it was.
+
+--- a/include/dolphin/gx/GXAurora.h
++++ b/include/dolphin/gx/GXAurora.h
+@@ -110,6 +110,19 @@
+  */
+ #define GX_AURORA_LOAD_PN_MTX 0x0043
+ 
++/**
++ * twilight-vita: one model drawn many times (patches/aurora/0041), as written by GXBeginInstanced. Must be
++ * followed by a u8 draw opcode (vtxfmt | GX_TRIANGLES), a u8 for where an instance's colour goes
++ * (GX_INSTANCE_RGB0 or GX_INSTANCE_COLOR1), a u16 vertex count, a u32 index count, a u32 instance count, that
++ * many u16 indices, vertex count * vertex size bytes of packed vertex data, then 52 bytes per instance: a 3x4
++ * matrix of f32 that its positions go through before the current position matrix, and an RGBA8 colour. The
++ * indices and the instances are host-endian.
++ */
++#define GX_AURORA_DRAW_INSTANCED 0x0044
++#define GX_INSTANCE_RGB0 0   /* red, green and blue of colour 0; the alpha is the vertex's */
++#define GX_INSTANCE_COLOR1 1 /* colour 1 */
++#define GX_INSTANCE_BYTES 52
++
+ #define GX2_SET_POLYGON_OFFSET 0x1000
+ 
+ 
+--- a/include/dolphin/gx/GXVert.h
++++ b/include/dolphin/gx/GXVert.h
+@@ -137,6 +137,12 @@
+ // vertex calls). GXCommitVtxBlock moves the write position over the bytes written there.
+ u8* GXReserveVtxBlock(u32 nbytes);
+ void GXCommitVtxBlock(u32 nbytes);
++// GX_AURORA_DRAW_INSTANCED (patches/aurora/0041): a model of nVerts vertices and nIndices indices, drawn
++// nInstances times. Returns room for nbytes, what the caller then writes: the vertices, in the format's bytes,
++// and nInstances * GX_INSTANCE_BYTES of instances. GXCommitVtxBlock(nbytes) and GXEnd() follow. NULL, and no
++// draw begun, when it does not fit (as GXReserveVtxBlock).
++u8* GXBeginInstanced(GXVtxFmt vtxFmt, u16 nVerts, const u16* indices, u32 nIndices, u32 nInstances, u8 color,
++                     u32 nbytes);
+ #endif
+ 
+ void GXParam1u8(const u8 x);
+--- a/lib/dolphin/gx/GXVert.cpp
++++ b/lib/dolphin/gx/GXVert.cpp
+@@ -222,6 +222,22 @@
+   return detail::sBufferData + detail::sBufferSize;
+ }
+ void GXCommitVtxBlock(u32 nbytes) { aurora::gx::fifo::detail::sBufferSize += nbytes; }
++u8* GXBeginInstanced(GXVtxFmt vtxFmt, u16 nVerts, const u16* indices, u32 nIndices, u32 nInstances, u8 color,
++                     u32 nbytes) {
++  pre_begin();
++  const u32 indexBytes = nIndices * sizeof(u16);
++  if (GXReserveVtxBlock(32 + indexBytes + nbytes) == nullptr) return nullptr; // 32: the command takes 15
++  GX_WRITE_AURORA(GX_AURORA_DRAW_INSTANCED);
++  GX_WRITE_U8(static_cast<u8>(vtxFmt) | static_cast<u8>(GX_TRIANGLES));
++  GX_WRITE_U8(color);
++  GX_WRITE_U16(nVerts);
++  GX_WRITE_U32(nIndices);
++  GX_WRITE_U32(nInstances);
++  aurora::gx::fifo::write_data(indices, indexBytes);
++  sBeginAuto = false;
++  post_begin(0); // GXEnd has no vertex count to check the bytes against
++  return GXReserveVtxBlock(nbytes);
++}
+ #endif
+ 
+ void GXParam1u8(const u8 x) { aurora::gx::fifo::write_u8(x); }
+--- a/lib/gx/command_processor.cpp
++++ b/lib/gx/command_processor.cpp
+@@ -696,7 +696,7 @@
+ }
+ 
+ static void push_gx_draw(GXPrimitive prim, GXVtxFmt fmt, u16 vtxCount, gfx::Range vertRange, gfx::Range idxRange,
+-                         u32 numIndices) noexcept {
++                         u32 numIndices, gfx::Range instRange = {}, u32 instances = 0, u32 instColor = 0) noexcept {
+   auto& state = g_gxState;
+   auto& cache = sDrawCache;
+ 
+@@ -822,6 +822,9 @@
+       .dstAlpha = state.dstAlpha,
+ #if defined(__vita__)
+       .primitive = numIndices != 0 ? GX_TRIANGLES : prim,
++      .instanceRange = instRange,
++      .instances = instances,
++      .instanceColor = instColor,
+ #endif
+   });
+ }
+@@ -1290,6 +1293,23 @@
+       push_gx_draw(prim, fmt, vtxCount, vertRange, idxRange, indexCount);
+     }
+ #if defined(__vita__)
++  } else if (subCmd == GX_AURORA_DRAW_INSTANCED) {
++    const u8 cmd = reader.read<u8>();
++    const u32 color = reader.read<u8>();
++    const u16 vtxCount = reader.read<u16>();
++    const u32 indexCount = reader.read<u32>();
++    const u32 instances = reader.read<u32>();
++    const GXVtxFmt fmt = static_cast<GXVtxFmt>(cmd & CP_VAT_MASK);
++    const auto indexData = reader.take(static_cast<size_t>(indexCount) * sizeof(u16));
++    const u32 vtxSize = g_gxState.lastVtxFmt == fmt ? g_gxState.lastVtxSize : calc_vtx_size(fmt);
++    const auto vertexData = reader.take(vtxCount * vtxSize);
++    const auto instanceData = reader.take(static_cast<size_t>(instances) * GX_INSTANCE_BYTES);
++    if (indexCount != 0 && instances != 0) {
++      const gfx::Range idxRange = gfx::push_indices(indexData.data(), indexData.size(), 4);
++      const gfx::Range vertRange = gfx::push_verts(vertexData.data(), vertexData.size(), 4);
++      push_gx_draw(GX_TRIANGLES, fmt, vtxCount, vertRange, idxRange, indexCount,
++                   gfx::push_storage(instanceData.data(), instanceData.size()), instances, color);
++    }
+   } else if (subCmd == GX_AURORA_CALL_DL_STATIC) {
+     const auto* list = reinterpret_cast<const u8*>(static_cast<uintptr_t>(reader.read<u64>()));
+     const u32 size = reader.read<u32>();
+--- a/lib/gx/pipeline.hpp
++++ b/lib/gx/pipeline.hpp
+@@ -19,6 +19,11 @@
+   // Vita (patches/aurora/0008): the GX primitive when the draw has no index list because the
+   // backend draws quads, strips and fans natively; GX_TRIANGLES otherwise.
+   GXPrimitive primitive = GX_TRIANGLES;
++  // Vita (patches/aurora/0041, GX_AURORA_DRAW_INSTANCED): the draw is made `instances` times, each with the next
++  // GX_INSTANCE_BYTES of instanceRange; 0 for every other draw.
++  gfx::Range instanceRange;
++  uint32_t instances = 0;
++  uint32_t instanceColor = 0; // GX_INSTANCE_RGB0 or GX_INSTANCE_COLOR1
+ #endif
+ };
+ 

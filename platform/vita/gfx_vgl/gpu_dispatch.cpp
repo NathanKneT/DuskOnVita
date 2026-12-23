@@ -169,6 +169,15 @@ extern "C" void twv_vita_capture_request(unsigned serial) {captureRequest.store(
 extern "C" uint32_t twv_gpu_split_scenes(void) {return splitScenes;}
 // patches/aurora/0008: whether quads, strips and fans reach the backend without index lists.
 extern "C" int twv_gx_native_primitives(void) noexcept {return (requestedFeatures&TwvGpuFeaturePrimitives)!=0;}
+// patches/dusklight/0107 (runtime/fast_leaves.hpp): whether grass and flowers may be sent as instances. Not any
+// more after the renderer could not draw some (its program did not compile): they come vertex by vertex again.
+static std::atomic<bool> leafInstancesRefused{false};
+extern "C" void twv_gpu_leaf_instances_refuse(void) {
+    if(!leafInstancesRefused.exchange(true))twv::vita::telemetryEvent("gfx_leaf_instances_refused",1);
+}
+extern "C" int twv_gpu_leaf_instances(void) {
+    return (requestedFeatures&TwvGpuFeatureLeafInstances)!=0 && !leafInstancesRefused.load(std::memory_order_relaxed);
+}
 extern "C" int twv_gpu_resident_available(void) {return gpu().resident_available();}
 extern "C" void* twv_gpu_resident_alloc(size_t bytes) {return gpu().resident_alloc(bytes);}
 extern "C" void twv_gpu_resident_release(void* ptr) {gpu().resident_release(ptr);}

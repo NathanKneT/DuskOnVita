@@ -139,6 +139,10 @@ int main() {
         assert(!mp.any_choice() && !mp.consistent() && mp.consume("--vita-gxm-map-palette=off")==-1);
         assert(mp.consume("--vita-gpu=gxm")==1 && mp.consistent());
         assert(GpuOptions{}.consume("--vita-gxm-map-palette=verify")==-1 && GpuOptions{}.consume("--vita-gxm-map-palette")==0);
+        GpuOptions li;assert(li.consume("--vita-gxm-leaf-instances=on")==1 && li.features==GpuOptions::FeatureLeafInstances && li.any());
+        assert(!li.any_choice() && !li.consistent() && li.consume("--vita-gxm-leaf-instances=off")==-1);
+        assert(li.consume("--vita-gpu=gxm")==1 && li.consistent());
+        assert(GpuOptions{}.consume("--vita-gxm-leaf-instances=verify")==-1 && GpuOptions{}.consume("--vita-gxm-leaf-instances")==0);
         GpuOptions tg;assert(tg.consume("--vita-gxm-texgen=all")==1 && tg.features==GpuOptions::FeatureTexgenAll && tg.any());
         assert(!tg.any_choice() && !tg.consistent() && tg.consume("--vita-gxm-texgen=fit")==-1);
         assert(tg.consume("--vita-gpu=gxm")==1 && tg.consistent());

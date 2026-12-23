@@ -1,0 +1,136 @@
+Vita: --vita-gxm-leaf-instances=off|on (platform/vita/runtime/gpu_options.hpp, fast_leaves.hpp). With
+--vita-fast-leaves (0082) a blade of grass is 54 vertices of 18 bytes, its positions multiplied by its matrix
+on the CPU, and the GX worker then decodes each vertex: 10,000 per frame in Ordon village centre and in
+Kakariko, 18,600 in Faron Woods (console, 23 Dec 2026), at 0.4 us each. On, a bucket of blades (or flowers) is
+one draw of one leaf, sent once with its 32 distinct vertices, then a matrix and a colour per blade; the GPU
+repeats it (aurora 0041). The same blades, in the same order; a position can differ by the rounding of the
+GPU's multiplication. Blades that grow back, and a list that does not fit, are drawn as before.
+
+--- a/src/d/actor/d_flower.inc
++++ b/src/d/actor/d_flower.inc
+@@ -992,6 +992,25 @@
+                 }
+ 
+                 if (!open) {
++#if TARGET_VITA
++                    static twv::vita::leaves::Model twvModels[2];
++                    if (twvLeaves == 1 &&
++                        twv_leaf_instances(twvModels[bucket], tpl, reinterpret_cast<Vec*>(l_flowerPos),
++                                           NULL, sTwvFlowerLists.count[bucket], [&](u8* out) {
++                            for (; flower != NULL;
++                                 flower = twvFlower(sTwvFlowerLists.next[flower - m_data])) {
++                                Mtx interpMtx;
++                                const GXColor amb = hana00_amb_color(flower, tevstr);
++                                twv::vita::leaves::instance(out, get_model_mtx(flower->m_modelMtx, interpMtx),
++                                                            amb.r, amb.g, amb.b, amb.a);
++                                out += twv::vita::leaves::InstanceBytes;
++                            }
++                        }))
++                    {
++                        twvTally.blades += sTwvFlowerLists.count[bucket];
++                        break;
++                    }
++#endif
+                     GXBegin(GX_TRIANGLES, GX_VTXFMT1, GX_AUTO);
+                     open = true;
+ #if TARGET_VITA
+@@ -1156,6 +1175,25 @@
+                 }
+ 
+                 if (!open) {
++#if TARGET_VITA
++                    static twv::vita::leaves::Model twvModels[3];
++                    if (twvLeaves == 1 &&
++                        twv_leaf_instances(twvModels[bucket], tpl, mp_pos, NULL, sTwvFlowerLists.count[bucket],
++                                           [&](u8* out) {
++                            for (; flower != NULL;
++                                 flower = twvFlower(sTwvFlowerLists.next[flower - m_data])) {
++                                Mtx interpMtx;
++                                const GXColor amb = hana01_amb_color(sTwvFlowerIdx[flower - m_data], tevstr);
++                                twv::vita::leaves::instance(out, get_model_mtx(flower->m_modelMtx, interpMtx),
++                                                            amb.r, amb.g, amb.b, amb.a);
++                                out += twv::vita::leaves::InstanceBytes;
++                            }
++                        }))
++                    {
++                        twvTally.blades += sTwvFlowerLists.count[bucket];
++                        break;
++                    }
++#endif
+                     GXBegin(GX_TRIANGLES, GX_VTXFMT1, GX_AUTO);
+                     open = true;
+ #if TARGET_VITA
+--- a/src/d/actor/d_grass.inc
++++ b/src/d/actor/d_grass.inc
+@@ -722,19 +722,46 @@
+ struct TwvLeafLists {
+     u16 first[Buckets];
+     u16* last[Buckets];
++    u16 count[Buckets];
+     u16 next[Leaves];
+     void clear() {
+         for (int i = 0; i < Buckets; i++) {
+             first[i] = TwvLeafEnd;
+             last[i] = &first[i];
++            count[i] = 0;
+         }
+     }
+     void add(int bucket, u16 leaf) {
+         *last[bucket] = leaf;
+         next[leaf] = TwvLeafEnd;
+         last[bucket] = &next[leaf];
++        count[bucket]++;
+     }
+ };
++// Vita (patches/dusklight/0107): --vita-gxm-leaf-instances. A bucket's leaves as one leaf that the GPU
++// draws `count` times (aurora 0041, runtime/fast_leaves.hpp): entries(out) writes the matrix and the
++// colour of each. False, and nothing drawn, without the option or when they do not fit in the FIFO
++// buffer. colors: the grass's, NULL for the flowers.
++template <class Entries>
++static bool twv_leaf_instances(twv::vita::leaves::Model& model, const batch::LeafTemplate& tpl,
++                               const Vec* positions, const GXColor* colors, u32 count,
++                               Entries&& entries) {
++    using namespace twv::vita::leaves;
++    if (twv_gpu_leaf_instances == NULL || !twv_gpu_leaf_instances() || !model.prepare(tpl)) {
++        return false;
++    }
++    const u32 nbytes = model.vertices * (colors != NULL ? GrassStride : FlowerStride) + count * InstanceBytes;
++    u8* const out = GXBeginInstanced(GX_VTXFMT1, model.vertices, model.index, model.indices, count,
++                                     colors != NULL ? GX_INSTANCE_RGB0 : GX_INSTANCE_COLOR1, nbytes);
++    if (out == NULL) {
++        return false;
++    }
++    entries(model.write(out, positions, colors));
++    GXCommitVtxBlock(nbytes);
++    GXEnd();
++    return true;
++}
++static_assert(twv::vita::leaves::InstanceBytes == GX_INSTANCE_BYTES);
+ // The bytes the original calls have just written against the ones the fast way would have.
+ static bool twv_leaf_bytes_differ(u32 nbytes) {
+     const u8* end = GXReserveVtxBlock(0);
+@@ -956,6 +983,24 @@
+                                   GX_DF_CLAMP, GX_AF_SPOT);
+                     reg1.a = cut ? 0 : shine;
+                     GFSetTevColorS10(GX_TEVREG1, reg1);
++#if TARGET_VITA
++                    static twv::vita::leaves::Model twvModels[4];
++                    if (twvLeaves == 1 &&
++                        twv_leaf_instances(twvModels[bucket], tpl, mp_pos, mp_colors, twvLists.count[bucket],
++                                           [&](u8* out) {
++                            for (; blade != NULL; blade = twvBlade(twvLists.next[blade - m_data])) {
++                                Mtx interpMtx;
++                                const GXColor amb = blade_amb_color(blade, tevstr);
++                                twv::vita::leaves::instance(out, get_model_mtx(blade->m_modelMtx, interpMtx),
++                                                            amb.r, amb.g, amb.b, 0xFF);
++                                out += twv::vita::leaves::InstanceBytes;
++                            }
++                        }))
++                    {
++                        twvTally.blades += twvLists.count[bucket];
++                        break;
++                    }
++#endif
+                     GXBegin(GX_TRIANGLES, GX_VTXFMT1, GX_AUTO);
+                     open = true;
+ #if TARGET_VITA

@@ -646,6 +646,20 @@ template<> PipelineRef pipeline_ref<gx::PipelineConfig>(const gx::PipelineConfig
  cache.push_back(std::move(p));cpuCost.created();return cache.size()-1;
 }
 template<> gx::DrawData* get_last_draw_command<gx::DrawData>() { return nullptr; }
+// Instanced draws (patches/aurora/0041, --vita-gxm-leaf-instances): a pipeline of their own, that is the state of
+// `pipeline` and programs whose vertex shader reads the instances.
+static_assert(sizeof(TwvInstance)==GX_INSTANCE_BYTES && TwvInstanceRgb0==GX_INSTANCE_RGB0 && TwvInstanceColor1==GX_INSTANCE_COLOR1);
+static uint32_t instanced_pipeline(uint32_t pipeline,uint32_t color) {
+ auto& cache=twv::vgl::pipelines;
+ if(cache[pipeline].instanced[color])return cache[pipeline].instanced[color];
+ const auto made=uint32_t(cache.size());
+ cache[pipeline].instanced[color]=made;
+ twv::vgl::Pipeline p=cache[pipeline];
+ p.instanceColor=uint8_t(1+color);p.instanced[0]=p.instanced[1]=0;p.drawn=p.vertexTraced=false;
+ for(unsigned i=0;i<std::size(p.programs);++i){p.programs[i]=0;p.programFailures[i]=0;p.programRetryFrame[i]=0;}
+ cache.push_back(std::move(p));
+ return made;
+}
 template<> void push_draw_command<gx::DrawData>(gx::DrawData data) {
  using namespace twv::vgl;
  if(sDrawSplit.on<0)sDrawSplit.on=(twv_gpu_features()&TwvGpuFeatureDrawSplit)!=0;
@@ -656,6 +670,12 @@ template<> void push_draw_command<gx::DrawData>(gx::DrawData data) {
     map_pass_draw(pipelines[data.pipeline],data,viewport.left,viewport.top,viewport.width,viewport.height)) return;
  if(offscreen && !OffscreenDrawSupported) {count("unsupported_offscreen_draw");tally_offscreen_discard();return;}
  if(data.pipeline>=pipelines.size()) {count("invalid_pipeline");return;}
+ if(data.instances) {
+  // Only when the CPU has nothing to work out from a vertex's place, which is the vertex shader's to know.
+  const auto& plain=pipelines[data.pipeline];
+  if(!plain.gpuVertex || !plain.gpuTexgen) {twv_gpu_leaf_instances_refuse();return;}
+  if(!plain.instanceColor)data.pipeline=instanced_pipeline(data.pipeline,data.instanceColor);
+ }
  auto& p=pipelines[data.pipeline]; const auto& c=p.config;
  if(c.cullMode==GX_CULL_ALL) return;
  if(c.shaderConfig.lineMode) {count("unsupported_line_point_draw");return;}
@@ -712,6 +732,7 @@ template<> void push_draw_command<gx::DrawData>(gx::DrawData data) {
     const bool retryable=twv_gxm_program_retryable && twv_gxm_program_retryable();
     retryFrame=program_retry_frame(failures,frame_count,retryable,stagger);
     twv::vita::telemetryEvent("gfx_pipeline_failure",data.pipeline);
+    if(data.instances)twv_gpu_leaf_instances_refuse();
    }
   }
   if(!p.programs[variant]) {
@@ -797,6 +818,13 @@ template<> void push_draw_command<gx::DrawData>(gx::DrawData data) {
    count(CounterId::GpuActiveLights,lights.count);count(CounterId::GpuFullLights,8);count(CounterId::GpuLitDraws);
   }
   if(pnSlots<10)count(CounterId::GpuMatrixPrefixDraws);
+ }
+ if(data.instances) {
+  const size_t bytes=size_t(data.instances)*sizeof(TwvInstance);
+  void* entries=twv_vgl_alloc(bytes);
+  if(!entries) {count("instance_allocation_failure");return;}
+  std::memcpy(entries,reinterpret_cast<const void*>(uintptr_t(data.instanceRange.offset)),bytes);
+  state.instances=data.instances;state.instance_data=entries;
  }
  const auto* indices=reinterpret_cast<const uint16_t*>(uintptr_t(data.idxRange.offset));
  { DrawProfileScope<TWV_PROFILE_SUBMIT> timer;

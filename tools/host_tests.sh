@@ -84,18 +84,21 @@ ${CXX:-g++} -std=c++20 -O1 -g -Wall -Wextra -Werror -DFMT_HEADER_ONLY -fsanitize
   -I "$work/deps/fmt/include" -I "$work/deps/xxhash" -I "$out/fragment-cg" \
   "$repo/tests/shared_scales_test.cpp" -o "$out/shared_scales_test"
 "$out/shared_scales_test"
-# --vita-gxm-texgen=all: the vertex shaders' texts run as C++, against the coordinates the CPU computes.
+# The vertex shaders' texts run as C++. --vita-gxm-texgen=all: against the coordinates the CPU computes.
+# --vita-gxm-leaf-instances: an instance against the same vertex moved and coloured by the CPU.
 python3 "$repo/tools/texgen_all_fixture.py" --output-dir "$out/fragment-cg"
-for texts in "" '-DTWV_TEXGEN_TEXTS="texgen_all_texts.inc"'; do
+for test in texgen_all leaf_instances; do
+for texts in "" "-DTWV_SHADER_TEXTS=\"${test}_texts.inc\""; do
   # shellcheck disable=SC2086
   ${CXX:-g++} -std=c++20 -g -Wall -Wextra -Werror -ffp-contract=off -DFMT_HEADER_ONLY -fsanitize=address,undefined $texts \
     -I "$repo/platform/vita" -I "$repo/external/dusklight/extern/aurora/include" -I "$work/deps/fmt/include" \
-    -I "$work/deps/xxhash" -I "$out/fragment-cg" "$repo/tests/texgen_all_test.cpp" -o "$out/texgen_all_test"
+    -I "$work/deps/xxhash" -I "$out/fragment-cg" "$repo/tests/${test}_test.cpp" -o "$out/${test}_test"
   if [[ -z "$texts" ]]; then
-    "$out/texgen_all_test" "$out/fragment-cg/texgen_all_texts.txt"
-    python3 "$repo/tools/texgen_all_fixture.py" --texts "$out/fragment-cg/texgen_all_texts.txt" \
-      --output "$out/fragment-cg/texgen_all_texts.inc"
-  else "$out/texgen_all_test"; fi
+    "$out/${test}_test" "$out/fragment-cg/${test}_texts.txt"
+    python3 "$repo/tools/texgen_all_fixture.py" --texts "$out/fragment-cg/${test}_texts.txt" \
+      --output "$out/fragment-cg/${test}_texts.inc"
+  else "$out/${test}_test"; fi
+done
 done
 # --vita-gxm-screen-copy: which copies of the screen are kept, and the marker the game's patch puts before them.
 ${CXX:-g++} -std=c++20 -O1 -g -Wall -Wextra -Werror -fsanitize=address,undefined \
@@ -991,7 +994,7 @@ game="$repo/external/dusklight"
 leaves_flags="-O2 $(python3 "$repo/tools/patched_game_files.py" "$repo" "$leaves" \
   src/d/actor/d_{grass,flower}.inc src/dusk/game_clock.h include/d/d_{menu_window,vita_shadow_fast}.h src/d/d_drawlist.cpp \
   libs/JSystem/include/JSystem/J3DGraphBase/J3DPacket.h src/m_Do/m_Do_mtx.cpp include/m_Do/m_Do_mtx.h \
-  extern/aurora/include/dolphin/gx/GX{Vert,Transform}.h extern/aurora/lib/dolphin/mtx/mtx.c)"
+  extern/aurora/include/dolphin/gx/GX{Vert,Transform,Aurora}.h extern/aurora/lib/dolphin/mtx/mtx.c)"
 for file in "$repo/tests/fast_leaves_update_test.cpp" "$leaves/src/m_Do/m_Do_mtx.cpp" \
   "$game/libs/JSystem/src/JMath/JMATrigonometric.cpp"; do
   # shellcheck disable=SC2086 # separate words
@@ -1153,7 +1156,7 @@ ${CXX:-g++} -fsanitize=address,undefined -no-pie -Wl,--gc-sections -Wl,--unresol
 for side in original patched; do
   gx="$out/gx-$side/lib"
   mkdir -p "$gx/dolphin/gx" "$gx/gx" "$gx/gfx" "$out/gx-$side/include/dolphin/gx"
-  cp "$repo/external/dusklight/extern/aurora/include/dolphin/gx/GXTev.h" "$out/gx-$side/include/dolphin/gx/"
+  cp "$repo/external/dusklight/extern/aurora/include/dolphin/gx/"GX{Tev,Vert,Aurora}.h "$out/gx-$side/include/dolphin/gx/"
   cp "$repo/external/dusklight/extern/aurora/lib/internal.hpp" "$repo/tests/fake_aurora/logging.hpp" "$gx/"
   cp "$repo/tests/fake_aurora/gx/gx.hpp" "$repo/external/dusklight/extern/aurora/lib/gx/fifo.hpp" "$gx/gx/"
   sed -n '/^struct GXLightObj_ {/,/^#endif/p' "$repo/external/dusklight/extern/aurora/lib/gx/gx.hpp" > "$gx/gx/light_object.inc"
@@ -1172,7 +1175,7 @@ from pathlib import Path
 # Every Aurora patch's changes to these files, in order, for the patched side; the patches before
 # 0032 only, for the other.
 root = Path(sys.argv[2])
-names = ('lib/dolphin/gx/', 'lib/gx/fifo.hpp', 'include/dolphin/gx/GXTev.h')
+names = ('lib/dolphin/gx/', 'lib/gx/fifo.hpp', *('include/dolphin/gx/GX'+n+'.h' for n in ('Tev', 'Vert', 'Aurora')))
 for patch in sorted(Path(sys.argv[1]).glob('*.patch')):
     parts = re.split(r'(?m)^(?=--- (?:a/|/dev/null))', patch.read_text())
     for side in ('original', 'patched'):
@@ -1190,9 +1193,9 @@ for side in original patched; do
       -c "$out/gx-$side/lib/dolphin/gx/$name.cpp" -o "$out/gx-$side/$name.o" & started+=("$!")
   done
   finish_jobs
-  ${CXX:-g++} -std=c++20 -O2 -g -DTARGET_PC=1 -fsanitize=address,undefined -fno-sanitize=alignment -I "$out/gx-$side/lib" \
-    -I "$repo/external/dusklight/extern/aurora/include" "$repo/tests/gx_commands_test.cpp" "$out/gx-$side"/*.o \
-    -o "$out/gx_commands_$side"
+  ${CXX:-g++} -std=c++20 -O2 -g -DTARGET_PC=1 -DTWV_${side^^} -fsanitize=address,undefined -fno-sanitize=alignment \
+    -I "$out/gx-$side/lib" -I "$repo/external/dusklight/extern/aurora/include" "$repo/tests/gx_commands_test.cpp" \
+    "$out/gx-$side"/*.o -o "$out/gx_commands_$side"
   "$out/gx_commands_$side" > "$out/gx_commands_$side.bin"
 done
 cmp "$out/gx_commands_original.bin" "$out/gx_commands_patched.bin"

@@ -45,7 +45,17 @@ struct TwvVitaDrawState {
     uint8_t vertex_counts[13];   // stored components of a packed attribute
     int8_t vertex_fracs[13];     // integer formats: value = raw * 2^-frac
     uint8_t g2_reserved;
+    // --vita-gxm-leaf-instances (GXM): when not 0, the draw is made this many times, each time with the next
+    // TwvInstance of instance_data (GPU memory, as the vertices). Only with a program that reads them.
+    uint32_t instances;
+    const void* instance_data;
 };
+// What the vertex shader's inst_x, inst_y, inst_z and inst_color are read from: the rows of a 3x4 matrix that
+// the vertex's position goes through first, and a colour (RGBA8).
+struct TwvInstance {float rows[3][4];uint8_t color[4];};
+static_assert(sizeof(TwvInstance)==52);
+// Where the colour goes (GX_INSTANCE_* of patches/aurora/0041): red, green and blue of colour 0, or colour 1.
+constexpr uint32_t TwvInstanceRgb0=0, TwvInstanceColor1=1;
 constexpr uint32_t TwvPrimitiveTriangles=0, TwvPrimitiveStrip=1, TwvPrimitiveFan=2, TwvPrimitiveQuads=3;
 constexpr uint8_t TwvFormatF32=0, TwvFormatS16=1, TwvFormatU16=2, TwvFormatS8=3, TwvFormatU8=4,
     TwvFormatU8N=5; // U8N: colour bytes normalised by the GPU (c/255)
@@ -170,8 +180,11 @@ constexpr uint32_t TwvGpuFeatureScreenCopy=8388608u; // the screen copies the ga
 constexpr uint32_t TwvGpuFeatureLightLoop=16777216u; // the vertex shader's lights in a loop: one text for any number of them
 constexpr uint32_t TwvGpuFeatureTexgenAll=33554432u; // texture coordinates on the GPU for every material, past 128 uniform vectors too
 constexpr uint32_t TwvGpuFeatureMapPalette=67108864u; // map pictures through twv_vgl_texture_indexed
+constexpr uint32_t TwvGpuFeatureLeafInstances=134217728u; // grass and flowers as instances of one leaf (TwvVitaDrawState.instances)
 uint32_t twv_gpu_features(void);
 uint32_t twv_gpu_split_scenes(void);              // 0 without the split
+int twv_gpu_leaf_instances(void);                 // TwvGpuFeatureLeafInstances, until the renderer could not draw some
+void twv_gpu_leaf_instances_refuse(void);
 // GPU memory for cached geometry that the backend retires only after the GPU is done with it
 // (vitaGL: its resident arena; GXM: a CDRAM arena retired by frame fence).
 int twv_gpu_resident_available(void);

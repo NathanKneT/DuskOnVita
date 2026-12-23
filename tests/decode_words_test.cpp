@@ -50,7 +50,7 @@ struct ShaderConfig {
     std::array<TcgConfig, 8> tcgs{};
 };
 struct DrawData {
-    uint32_t pipeline = 1, vtxCount = 0;
+    uint32_t pipeline = 1, vtxCount = 0, instances = 0;
     struct {
         uint32_t vtxStart = 0;
         std::array<uint32_t, 12> arrayStart{};

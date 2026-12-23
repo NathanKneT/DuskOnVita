@@ -129,9 +129,76 @@ struct Shape {
     }
 };
 
+// --vita-gxm-leaf-instances (patches/dusklight/0107, patches/aurora/0041): the GPU draws one leaf as
+// many times as a bucket has leaves. The leaf is sent once, its positions as they are in the game's
+// array: its distinct vertices, in the bytes that the original calls give a vertex (the colour that comes
+// with the leaf left at zero), and the list of its triangles, in their order. Then one entry of
+// InstanceBytes per leaf, in the CPU's byte order: its matrix, three rows of four floats, and its colour.
+// The vertex shader multiplies and puts the colour in (gfx_vgl/gpu_vertex_shader.cpp). A blade of grass is
+// 52 bytes instead of 972.
+constexpr unsigned InstanceBytes = 52;
+
+struct Model {
+    unsigned vertices = 0, indices = 0;
+    std::uint16_t index[MaxVertices];
+    std::uint8_t distinct[MaxVertices]; // each vertex of the model, as its place in the template
+    std::uint8_t made[MaxVertices][4];  // the template the lists were made of
+
+    // The lists, made again when the template is another one. False when it does not fit.
+    template<class Template>
+    bool prepare(const Template& leaf) {
+        static_assert(sizeof leaf.vtx[0] == 4);
+        if (!leaf.vtxCount || leaf.vtxCount > MaxVertices) return false;
+        if (indices == leaf.vtxCount && std::memcmp(made, leaf.vtx, indices * 4) == 0) return true;
+        indices = leaf.vtxCount;
+        std::memcpy(made, leaf.vtx, indices * 4);
+        vertices = 0;
+        for (unsigned i = 0; i < indices; ++i) {
+            unsigned same = 0;
+            while (same < vertices && std::memcmp(made[distinct[same]], made[i], 4) != 0) ++same;
+            if (same == vertices) distinct[vertices++] = std::uint8_t(i);
+            index[i] = std::uint16_t(same);
+        }
+        return true;
+    }
+
+    // The vertices at out (any alignment); returns their end. colors as for Shape::prepare: a grass vertex
+    // carries the colour's alpha, a flower's its number.
+    template<class Position, class Color>
+    std::uint8_t* write(std::uint8_t* out, const Position* positions, const Color* colors) const {
+        for (unsigned i = 0; i < vertices; ++i) {
+            const std::uint8_t* v = made[distinct[i]]; // position, normal, colour, texture coordinate
+            const Position& p = positions[v[0]];
+            const float at[3] = {p.x, p.y, p.z};
+            for (unsigned k = 0; k < 3; ++k, out += 4) {
+                std::uint32_t bits;
+                std::memcpy(&bits, at + k, sizeof bits);
+                put32(out, __builtin_bswap32(bits));
+            }
+            if (colors) {
+                put32(out, v[1]); // the normal's number; red, green and blue are the leaf's
+                put16(out + 4, std::uint16_t(colors[v[2]].a | v[3] << 8));
+                out += GrassStride - 12;
+            } else {
+                put32(out, std::uint32_t(v[1] | v[2] << 8)); // then red and green, blue and alpha: the leaf's
+                put16(out + 4, 0);
+                out[6] = v[3];
+                out += FlowerStride - 12;
+            }
+        }
+        return out;
+    }
+};
+
+inline void instance(std::uint8_t* out, const float m[3][4], std::uint8_t r, std::uint8_t g, std::uint8_t b,
+                     std::uint8_t a) {
+    std::memcpy(out, m, 48);
+    put32(out + 48, std::uint32_t(r) | std::uint32_t(g) << 8 | std::uint32_t(b) << 16 | std::uint32_t(a) << 24);
+}
+
 // What one packet's draw did (added to fast_painter.cpp's receipts once per draw).
 struct Tally {
-    std::uint32_t blades = 0;     // written as a block
+    std::uint32_t blades = 0;     // written as a block, or drawn by the GPU as an instance
     std::uint32_t original = 0;   // no room for the block: written by the original calls
     std::uint32_t verified = 0, mismatches = 0;
 };
@@ -142,4 +209,6 @@ extern "C" {
 int twv_vita_fast_leaves(void);
 void twv_vita_fast_leaves_note(std::uint32_t blades, std::uint32_t original, std::uint32_t verified,
                                std::uint32_t mismatches);
+// gfx_vgl/gpu_dispatch.cpp: whether the backend draws instances (--vita-gxm-leaf-instances).
+int twv_gpu_leaf_instances(void) __attribute__((weak));
 }
