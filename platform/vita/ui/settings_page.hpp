@@ -136,8 +136,8 @@ constexpr Entry Entries[EntryCount] = {
      text::OffOn, 2, 0},
     // The minimap's path is drawn on the CPU (runtime/fast_painter.hpp unseen-map, gfx_vgl/map_pass.cpp).
     {Id::Minimap, Kind::Choice, "Minimap",
-     "The map in the corner of the screen while you play, as in the original. It costs speed, "
-     "most of all in Hyrule Field.", Applies::Now, text::OffOn, 2, 0},
+     "The map in the corner of the screen while you play, as in the original. It costs 1 to 4 FPS "
+     "in some places, most of all in Faron Woods.", Applies::Now, text::OffOn, 2, 0},
     {Id::ButtonPrompts, Kind::Choice, "Button prompts",
      "Button icons in the HUD and in texts. HUD icons change at the next door or area.", Applies::NextArea,
      text::Prompts, 2, 0},

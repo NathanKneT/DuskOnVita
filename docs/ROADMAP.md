@@ -33,29 +33,27 @@ default stays faithful.
 - The log writes the texture pool and who holds it at every area change
   (`tools/vita_memory_report.py`), and every step of the shader compiler's recovery.
 
-## Written for 0.10, to be measured on the console
+## Done for 0.9.5 (23 Dec 2026)
 
-- **The busy places.** Eighteen exact savings for the main thread, the GX worker and the sound thread, each
-  with its own switch, all off until a console session shows what each one is worth
-  (`docs/PERFORMANCE.md`): the hidden game steps, the skeletons and the crowd of Castle Town, grass and
-  flowers, the materials' matrices, the vertex decoder, the pipeline lookup, the sound mixer. A
-  profile-guided build of the whole game (`tools/vita_pgo.sh`) is measured in the same session.
-- **The stops in the fights of Hyrule Field** (0.2 to 0.7 seconds, console log of 15 Dec): a warning written
-  to the memory card at every step. It is written once now; to be seen on the console.
-- **The minimap in play, drawn once and kept.** Drawn on the CPU every frame, as the map screens
-  are, it cost too much on the console (27 Nov): Hyrule Field went from 30 to 7 FPS and Ordon
-  village from 30 to 15.5, so 0.9.1 and 0.9.2 ship without it. Written, not measured yet: the
-  outline and the rooms are sent once and kept as an 8-bit picture until the room, the floor, a
-  switch or the view changes; each frame only draws the doors, the icons and Link's cursor over it,
-  and only the rows that changed, or whose colours did, are coloured again
-  (`--vita-fast-map-cache`, patch `dusklight/0090`). It is a setting (Minimap), off by default. Next: its cost on the console, in
-  Hyrule Field and the villages, standing and walking.
-- **The third core.** The console refuses core 3 to applications (`0x80028025`, an illegal CPU affinity
-  mask) unless the CapUnlocker kernel plugin is installed. For players with that plugin,
-  `--vita-audio-core=3` puts the sound there. Not tried on a console that has it yet.
+- **The busy places.** Nineteen exact savings for the main thread, the GX worker and the sound thread, texture
+  coordinates on the GPU, draws that join, and a profile-guided build. Ordon village 17 to 28.5 FPS, Kakariko 21 to
+  29, Faron Woods 12 to 28, the Temple of Time 9 to 29, the Palace of Twilight's entrance 12 to 20
+  ([PERFORMANCE.md](PERFORMANCE.md), "Console session of 23 Dec 2026").
+- **Loading.** The disc image read as the game asks for it, larger copies when its files are unpacked, compiled
+  shaders in one file: seven area changes in 14 s instead of 23.
+- **The scene behind the item wheel, the menus and some area changes**, black until now.
+- **The minimap in play, drawn once and kept.** Its outline and rooms are drawn once, until the room, the floor, a
+  switch or the view changes. A setting, off by default: 1 to 2 FPS in the villages, 3.5 in Faron Woods.
+- **The stops in the fights of Hyrule Field** (a warning written to the memory card at every step) and the late sound in
+  busy places.
 
 ## Planned next
 
+- **The Palace of Twilight and other places full of effects.** 20 FPS at its entrance: the list its dark mist is drawn in takes
+  15 of the main thread's 45 ms there.
+- **The third core.** The console refuses core 3 to applications (`0x80028025`, an illegal CPU affinity
+  mask) unless the CapUnlocker kernel plugin is installed. For players with that plugin,
+  `--vita-audio-core=3` puts the sound there. Not tried on a console that has it yet.
 - **The extended memory mode.** `ATTRIBUTE2=12` in the `param.sfo` was granted on a PS Vita 1000:
   178 MiB of free main memory at start instead of 69 (+109 MiB), video memory unchanged, the game
   running normally. Nothing uses the extra memory yet; it goes in with something that needs it (a
@@ -148,13 +146,13 @@ default stays faithful.
 
 | # | Goal | Where it's at | Next step |
 | --- | --- | --- | --- |
-| 1 | A steady 30 FPS in towns and fields | Open Hyrule Field 29 FPS, Castle Town 25.5-27, Snowpeak Ruins 19, Kakariko 19-20, Ordon village 15-17 and about 10 in its widest view, the Palace of Twilight entrance and the field's enemy areas around 14. The main thread is the limit in all of them. The villages come first: 24 to 25 FPS in the worst view is the bar | Find out where the GX worker's backend step spends its time (a console run), then move GXM submission to the third core or keep each material's decoded state; time the part of each game tick that no timer covers yet |
-| 2 | No shader stutter anywhere | Rare in the bench places once the warm-up file covers them. Without it, a first visit compiles for a long time: 290 shaders, 152 s in all, over 20 rooms on the console (28 Nov), most of it in the first picture of each place, which now says so | Shorter compiles (the compiler's memory pool) and fewer of them (materials that differ only by a scale share a shader), both in, off until they are measured on the console. Then an entry on the settings page that prepares every area once, on the console and from the player's own disc, by loading the rooms one after the other: a warm-up file can't be given away, since it's derived from the game's materials |
-| 2b | Sound on time everywhere | Late buffers are gone except in the enemy areas of Hyrule Field (about a quarter late: the mixer needs 7 ms of a 10.7 ms buffer with 39 voices) | A lighter mixer with the same samples, and the game's thread first at the sound lock, are in, off until they are measured on the console (`--vita-fast-sound-mix`) |
+| 1 | A steady 30 FPS in towns and fields | 28 to 30 FPS in Ordon village, Kakariko, Castle Town, Faron Woods, the Temple of Time and Hyrule Field, the Palace of Twilight's entrance at 20 (23 Dec) | The Palace's mist, the fish, the enemies' skeletons, the game steps that aren't shown; then the places nobody has measured yet |
+| 2 | No shader stutter anywhere | Rare in the bench places once the warm-up file covers them. Without it, a first visit compiles for a long time: 290 shaders, 152 s in all, over 20 rooms on the console (28 Nov), most of it in the first picture of each place, which now says so | Compiles are a fifth to a quarter shorter and there are fewer of them since 0.9.5. Then an entry on the settings page that prepares every area once, on the console and from the player's own disc, by loading the rooms one after the other: a warm-up file can't be given away, since it's derived from the game's materials |
+| 2b | Sound on time everywhere | Done in 0.9.5: no late buffer in the seven places of 23 Dec, with up to 44 voices | Listen for it in long sessions |
 | 3 | Long sessions without crashes | Scripted sessions of 20 to 40 minutes on the console (27 Nov) found and checked the shader compiler fix; the log writes the texture pool, the C heap and the compiler's recovery at every area change | A pass over the spots where other ports crash, then an hour of real play on the console with the memory receipts |
 | 4 | Your disc, your language | ISO, CISO, GCZ; the region, language and Enter button from the disc and the Vita (done, checked in the emulator) | A USA and a Japanese disc on the console |
 | 5 | Settings without editing files | The settings page, presets and Speed-ups are in | The HUD kept sharp while the 3D is scaled; shadow and bloom settings once those effects exist |
-| 6 | Minimap, then shadows and bloom | The map screens are drawn (14 Nov, on the CPU); the minimap drawn the same way every frame costs too much (Hyrule Field 30 to 7 FPS, 27 Nov), so its static part is now drawn once and kept, a setting off by default, not measured yet; shadows and bloom need EFB copies, which aren't in, but for the still picture behind the menus (off until it is checked on the console) | The kept minimap measured on the console (0.10, above); then copies and off-screen targets on GXM for shadows and bloom, as settings |
+| 6 | Minimap, then shadows and bloom | The map screens are drawn (14 Nov, on the CPU); the minimap is a setting since 0.9.5, its static part drawn once and kept; shadows and bloom need EFB copies, which aren't in, but for the still picture behind the menus | Copies and off-screen targets on GXM for shadows and bloom, as settings |
 | 7 | Sleep and resume | Not tested | A console checklist: sleep mid-game, in a cutscene and right after saving, and go back and forth to LiveArea; check picture, sound, gyro, touch, speed and the in-game clock |
 | 8 | Measure where it actually hurts | Six bench places | Add a horse ride across the field, some grass, a dungeon; count hitches over 100 ms; run the bench before every release |
 | 9 | Releases you can trust | First test release with a short install guide | A changelog and the bench table with every release, a short "how to send a crash log" |

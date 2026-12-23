@@ -15,14 +15,18 @@ Vita side of things: a renderer that turns Aurora's GX commands into GXM (or
 [vitaGL](https://github.com/Rinnegatamante/vitaGL)), audio, input, memory, a lot of logging, and a
 small stack of patches on top of the pinned upstreams.
 
-## Where it's at (15 Dec 2026, version 0.9.2)
+## Where it's at (23 Dec 2026, version 0.9.5)
 
-- **You can install it and play, but it's not comfy yet.** On my PS Vita 1000 it boots from your
-  disc image to the title screen, a new game starts, the opening in Ordon plays, and saving works.
-- **It's getting faster, but it's not there yet.** 10 to 29 FPS in the places I've measured, where
-  the original runs at 30. The villages are the slowest: Ordon 15 to 17 FPS and about 10 when you
-  stand in the middle and look across the whole village, Kakariko 19 to 20. The game keeps its
-  normal speed down to 15 FPS; below that, everything slows down with it.
+- **You can install it and play.** On my PS Vita 1000 it boots from your disc image to the title
+  screen, a new game starts, the opening in Ordon plays, and saving works.
+- **It runs close to full speed.** 28 to 30 FPS in six of the seven heavy places I measured on
+  23 Dec, where the original runs at 30. The entrance of the Palace of Twilight is still at 20. The
+  game keeps its normal speed down to 15 FPS; below that, everything slows down with it.
+- **New in 0.9.5 (23 Dec):** the biggest speed-up so far, with the same picture and game state: Ordon
+  village from 17 to 28 FPS, Kakariko from 21 to 29, Faron Woods from 12 to 28, the Temple of Time from
+  9 to 29. Area changes take a third less time, the sound is no longer late in busy places, the fights
+  in Hyrule Field no longer wait for the memory card, the scene stays behind the item wheel and the menus
+  instead of black, and the minimap can be turned on.
 - **New in 0.9.2 (15 Dec):** the villages run 4 to 8 % faster (Ordon 15 to 17 FPS, Kakariko
   19 to 20), with the same picture and game state as before: the game's material commands are
   written a value at a time instead of byte by byte. The settings page and the start-up screens
@@ -54,10 +58,10 @@ small stack of patches on top of the pinned upstreams.
   by default, and a Speed-ups setting (Original or Performance) that skips work you can't see.
 - **New on 5 Nov:** an in-game settings page (two fingers held on the rear touch pad, or three on the screen), your disc as `.iso`, `.ciso`
   or `.gcz`, the game in your Vita's language, and Cross/Circle following your Vita's Enter button.
-- **Not there yet:** the minimap in play, Link's real-time shadow, water effects, bloom and
-  depth of field (everything that needs frame-buffer copies).
+- **Not there yet:** Link's real-time shadow, water effects, bloom and depth of field (everything
+  that needs frame-buffer copies).
 - **Known bugs:** some textures flicker; the first visit to an area stutters while its shaders
-  compile (0.4 s each on the console).
+  compile (0.3 s each on average).
 - **Not tested yet:** the story past Ordon and a full playthrough (every room of the game loads in
   the emulator, but loading is not playing), sleep and resume, and any disc other than the European
   one.
@@ -67,12 +71,27 @@ It's all open so anyone can reproduce it, poke at it and help out.
 
 ## Numbers (on a real PS Vita 1000)
 
-Latest console sessions (5, 10 and 11 Nov): six of the busiest places in the game, each loaded
-with `--stage`, drawn at 75 % with the default play profile
-([docs/PERFORMANCE.md](docs/PERFORMANCE.md)). FPS with Link standing still / walking a scripted
-route:
+0.9.5 (console, 23 Dec): seven heavy places in one session, drawn at 75 %. FPS with Link standing
+still / walking a scripted route; "before" is the same build with what is new turned off, each
+reference run twice (0.8 FPS apart at most):
 
-| Place | 5 Nov | 10 Nov | 11 Nov | What holds it back now |
+| Place | Before | 0.9.5 |
+| --- | ---: | ---: |
+| Ordon village centre (`F_SP103,0,23`) | 16.9 / 16.5 | **28.6 / 28.4** |
+| Kakariko (`F_SP109,0,59`) | 20.7 / 20.8 | **28.8 / 28.8** |
+| Faron Woods, with enemies (`F_SP108,5,0`) | 11.6 / 14.4 | **28.4 / 29.0** |
+| Temple of Time, room 5 (`D_MN06,5,0`) | 8.5 / 12.9 | **29.2 / 29.4** |
+| Palace of Twilight, entrance (`D_MN08,0,0`) | 12.3 / 12.3 | **19.9 / 20.0** |
+| Castle Town (`F_SP116,0,0`) | 27.3 / 26.9 | **29.8 / 29.7** |
+| Hyrule Field, with enemies (`F_SP121,3,0`) | 26.7 / 21.6 | **29.5 / 29.5** |
+
+With the minimap on: 1 to 2 FPS less in the villages, 3.5 in Faron Woods. The rest of that session is in
+[docs/PERFORMANCE.md](docs/PERFORMANCE.md), "Console session of 23 Dec 2026".
+
+Earlier versions (console, 5, 10 and 11 Nov): six of the busiest places in the game, each loaded
+with `--stage`, drawn at 75 % with the default play profile. FPS standing still / walking:
+
+| Place | 5 Nov | 10 Nov | 11 Nov | What held it back |
 | --- | ---: | ---: | ---: | --- |
 | Ordon, outside Link's house (`F_SP103,1,3,-1`) | 28.5 / 27.4 | 28.8 (run average) | 29.5 / 28.7 | GX worker |
 | Hyrule Field bridge (`F_SP121,0,4,-1`) | 18.3 / 19.7 | 28.1 / 28.2 | **29.1 / 29.1** | main thread |
@@ -163,7 +182,7 @@ Where the GX worker's time went in the house on g2c:
 | Title screen, new game, the opening in Ordon | ✅ | played on the console (28 Oct); title and file select around 21 FPS, Ordon around 23 |
 | Saves | ✅ | saving and the rolling backups work on the console; the repair check at boot and save import ([docs/ARCHITECTURE.md](docs/ARCHITECTURE.md), "Saves") are checked in the emulator and host tests |
 | Link's house, Ordon, the Faron fight | ✅ | loaded with `--stage` |
-| Castle Town, Kakariko, Hyrule Field | ⚠️ | they run: open Hyrule Field at 29 FPS, Castle Town 25 to 27, Kakariko 18 to 19, the field's enemy areas around 14 |
+| Castle Town, Kakariko, Hyrule Field | ✅ | 28 to 30 FPS on the console (23 Dec) |
 | Full-width 16:9 picture | ✅ | drawn at 75 % (720x408) and scaled to 960x544; `--vita-gxm-scale=100` for full size |
 | GXM renderer | ✅ | the default; `--vita-profile=off` goes back to vitaGL |
 | Real game speed | ✅ | fixed 30 game ticks per second, held down to 15 FPS |
@@ -181,7 +200,9 @@ Where the GX worker's time went in the house on g2c:
 | Shader preparation | ⚠️ | shaders compile the first time they're needed, which stalls; an optional warm-up file moves that to start-up |
 | 3D scenes (textured, lit, fog) | ⚠️ | some textures flicker |
 | Map screens (dungeon map, field map) | ✅ | the game's own map pass, drawn on the CPU; work on the console |
-| Frame-buffer effects (minimap, Link's shadow, water, bloom, depth of field, heat haze) | ❌ | EFB copies and off-screen passes aren't in yet; draws that would read an empty copy are skipped rather than drawn black |
+| Minimap in play | ✅ | Minimap on the settings page, off by default because it costs speed; the game's own map pass, drawn on the CPU |
+| The scene behind the item wheel and the menus | ✅ | a still copy of the picture, as on the GameCube |
+| Frame-buffer effects (Link's shadow, water, bloom, depth of field, heat haze) | ❌ | EFB copies and off-screen passes aren't in yet; draws that would read an empty copy are skipped rather than drawn black |
 | Dungeons, a full playthrough | ❔ | every room of the game loads in the emulator, and two dungeon rooms were visited on the console; the story past Ordon has not been played |
 
 ## What you need
@@ -214,8 +235,8 @@ symbols that are still trap stubs.
 
 To play or to measure, build the performance VPK instead (the releases are this build):
 `bash tools/vita_perf_build.sh` compiles in every start-up renderer switch, so the default play
-profile can use them, and leaves out the per-draw diagnostics
-([docs/PERFORMANCE.md](docs/PERFORMANCE.md)).
+profile can use them, and leaves out the per-draw diagnostics. Since 0.9.5 the release is also compiled
+with counts of what the game really runs ([docs/PERFORMANCE.md](docs/PERFORMANCE.md), "Builds").
 
 ## Install
 
@@ -285,21 +306,15 @@ times the damage, no heart drops (the two halves of the HD version's Hero Mode t
 mirrored picture). Cheats: infinite hearts, arrows, bombs, rupees, lantern oil and air. Game settings go to Dusklight's `config.json`, the
 port's own to `ux0:data/twilight-vita/vita_settings.json`.
 
-## Known issues (0.9.2)
+## Known issues (0.9.5)
 
-- Slow places: Ordon village 14 to 16 FPS (about 10 in its widest view), the Palace of Twilight
-  entrance and the enemy areas of Hyrule Field around 14, Kakariko 18 to 19, Snowpeak Ruins 19, the
-  Faron fight about 14.5. Under 15 FPS the game itself slows down.
-- In the enemy areas of Hyrule Field about a quarter of the sound buffers are produced late (the
-  sound mixer needs most of a buffer's time with 39 voices playing). No crackle was heard in
-  testing, but it can happen there.
-- The minimap in play is not drawn yet (the map screens are; the minimap is planned for 0.10);
-  neither are Link's real-time shadow, water effects, bloom, depth of field and heat haze.
+- The slowest place measured is the entrance of the Palace of Twilight, 20 FPS. Under 15 FPS the game
+  itself slows down.
+- Link's real-time shadow, water effects, bloom, depth of field and heat haze are not drawn yet.
 - Some textures flicker.
-- The first visit to an area stalls while its shaders compile, about 0.4 s for each new one on the
-  console (32 of them, 14 s in all, on a first visit to four areas of Hyrule Field); later visits
-  don't. No prepared shader set ships with a release. The next version says so on the screen while it
-  waits.
+- The first visit to an area stalls while its shaders compile, about 0.3 s for each new one on the
+  console; a line on the screen says so when it takes a while. Later visits don't stall. After the update
+  to 0.9.5, places you have already seen do it once more. No prepared shader set ships with a release.
 - If the shader compiler still fails on a shader, that shader is not compiled again until the game
   restarts, so what needs it stays undrawn; the log (`runtime.jsonl`) says which and why.
 - A button with nothing on it is faded on the HUD, as in the original, and is hard to see on a
@@ -307,7 +322,7 @@ port's own to `ux0:data/twilight-vita/vita_settings.json`.
 - Not tested: dungeons beyond loading them, the story past Ordon, a full playthrough, sleep and
   resume, the USA and Japanese discs. Save before you put the Vita to sleep.
 - Not supported: mods, texture packs and the randomizer; RVZ, WIA, WBFS and NKit disc images;
-  Dusklight's mirror mode (it needs the same frame-buffer copies as the minimap); remapping
+  Dusklight's mirror mode (it needs frame-buffer copies); remapping
   buttons beyond the confirm button. The roadmap says where each stands.
 
 **A tip, not measured yet:** the game already asks for the highest clocks an application can set
@@ -342,11 +357,11 @@ prove anything about the picture on the GPU or speed on the console.
 
 ## Want to help?
 
-- **The main thread:** in towns and busy places it's the bottleneck. Actor updates (crowds, fish,
+- **The main thread:** it's the bottleneck in the places that aren't at 30 yet. Actor updates (crowds, fish,
   some enemies) and the game's painter take most of it. Profiles and exact speed-ups are very welcome,
   as long as the game behaves exactly like the original.
-- **Frame-buffer effects:** EFB copies and off-screen passes on GXM, for the minimap, shadows and
-  bloom (the map screens are drawn on the CPU for now).
+- **Frame-buffer effects:** EFB copies and off-screen passes on GXM, for shadows and bloom (the maps are
+  drawn on the CPU for now).
 - **Texture flicker:** still hunting the cause (an upstream texture filter fix is in, but it didn't
   change the picture where I looked). The place and a short video help; a matched Dolphin capture of
   the same scene helps even more.

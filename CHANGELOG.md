@@ -3,73 +3,63 @@
 Dates are the days the work was checked on a PS Vita 1000. Frame rates are console measurements;
 [docs/benchmarks.csv](docs/benchmarks.csv) has the runs.
 
-## Next version
+## 0.9.5 (December 2026)
 
-Minimap
-- The minimap in play can be turned on: Minimap on the settings page (Display & speed), in force at
-  once. It is off by default because it costs speed; off is the game as it was before.
-- Its outline and rooms are drawn once and kept until the room, the floor, a switch or the view
-  changes; each frame only draws the doors, the icons and Link's cursor over them, with the same
-  picture as a full redraw (patch `dusklight/0090`, `--vita-fast-map-cache`). Its cost is not
-  measured on the console yet.
+The biggest speed-up so far. Most of the places that were slow run close to 30 FPS now, with the same
+picture and the same game state. No game data is included.
 
-Picture
-- The scene can stay on the screen, still, behind the item wheel, the menus and some area changes, as on
-  the GameCube. These were black: the renderer did not make the copy of the screen that the game shows there
-  (patch `dusklight/0102`, `--vita-gxm-screen-copy`). Off until it is checked on the console.
+Speed
+- FPS on a PS Vita 1000 (23 Dec), Link standing / walking. "Before" is the same build with what is new
+  turned off, each reference run twice:
 
-First visits
-- When the shaders of a place met for the first time take a while to compile, a line at the bottom of
-  the screen says so and counts them. Before, the picture just stood still, for up to 25 seconds in
-  Ordon.
-- A faster way for the shader compiler to get its memory is in, off until it is measured on the console
-  (`--vita-shader-compiler-heap=pool`).
-- There can be fewer shaders to compile: materials that differ only by the scale of their coordinates
-  share one, with the same picture (`--vita-gxm-shared-scales`). Over the emulator's tour of the heaviest
-  places, 239 instead of 366. Off until it is measured on the console too.
-- One vertex shader can serve any number of lights, instead of one shader per number
-  (`--vita-gxm-light-loop`). With the change above, 212 shaders over the same tour instead of 239. Off as well.
-- In play, a model or an effect met for the first time stops the game while its shader compiles. The game
-  can go on instead, and show it a moment later (`--vita-shader-wait=entry`). Off as well.
+  | Place | Before | 0.9.5 |
+  | --- | ---: | ---: |
+  | Ordon village | 16.9 / 16.5 | 28.6 / 28.4 |
+  | Kakariko | 20.7 / 20.8 | 28.8 / 28.8 |
+  | Faron Woods, with enemies | 11.6 / 14.4 | 28.4 / 29.0 |
+  | Temple of Time | 8.5 / 12.9 | 29.2 / 29.4 |
+  | Palace of Twilight, entrance | 12.3 / 12.3 | 19.9 / 20.0 |
+  | Castle Town | 27.3 / 26.9 | 29.8 / 29.7 |
+  | Hyrule Field, with enemies | 26.7 / 21.6 | 29.5 / 29.5 |
+
+- The Temple of Time, Faron Woods and the Palace of Twilight no longer run in slow motion.
+- Nineteen exact savings on the game's thread, the renderer's worker and the sound mixer
+  ([docs/PERFORMANCE.md](docs/PERFORMANCE.md) lists them). On the console, twelve rooms were computed
+  both ways and compared: no difference.
+- The GPU computes the texture coordinates of every material. The processor did it for some, vertex by
+  vertex in every frame: 13,000 of them in the Temple of Time.
+- The release is a profile-guided build: 5 to 7 % more in the villages, 17 % in the Palace of Twilight.
 
 Loading
-- An area change is mostly a wait for the disc image, which was read 1 KiB at a time whatever the game
-  asked. It can be read as the game asks for it (`--vita-disc-reads=direct`, patch `aurora/0038`), and the
-  game's compressed files unpacked by larger copies (`--vita-fast-unpack=on`, patch `dusklight/0103`), with
-  the same bytes. Both off until they are measured on the console.
-- Two searches that an area change repeats for each file and each actor take fewer steps (patch
-  `dusklight/0105`).
-- The shaders compiled on an earlier visit can be read from one file at the start, instead of a file each at
-  their first use in a session, which takes the console 7 to 9 ms a shader (`--vita-shader-cache=pack`). Off
-  until it is measured.
-- The start-up waited for the memory card after each of the some eighty lines of its log, 8 ms a line on the
-  console; a thread of its own writes them now. The shader compiler's file, 3.4 MB, is read in one go. The new
-  time is not measured yet.
+- Area changes take a third less time: seven of them took 23 s together, 14 s now, shader compiles left
+  out. The disc image is read as the game asks for it, not 1 KiB at a time, and unpacked by larger copies.
+- The first picture after a start comes in 2.3 s instead of 3.4.
+- Compiled shaders are kept in one file, read at the start, instead of one file each.
+
+First visits
+- Fewer shaders to compile, a fifth to a quarter faster each. The first time you visit a place after this
+  update, its shaders compile once more.
+- When it takes a while, a line at the bottom of the screen says so and counts them.
+
+Picture
+- The scene stays on the screen, still, behind the item wheel, the menus and some area changes, as on the
+  GameCube. It was black.
+- The minimap in play can be turned on (settings page, Display & speed). It is off by default: it costs
+  1 to 2 FPS in the villages and 3.5 in Faron Woods.
 
 Fixed
-- The fights in Hyrule Field stopped for 0.2 to 0.7 seconds again and again: at every step the game
-  wrote the same warning to its log on the memory card, and waited for the card each time. It writes
-  it once now, and any other line that repeats only a few times (patch `dusklight/0098`). Not checked
-  on the console yet.
-- Changing a setting during a `sequence.txt` test run no longer resets the other settings.
-- A misspelt `--vita-` option in `args.txt` or `sequence.txt` stops the start with a message. It was ignored.
-- The settings are no longer lost when the console refuses to open or to replace their file.
-- The settings page says so when a change could not be saved, for instance on a full memory card, and no longer
-  restarts the game without it (patch `dusklight/0101`).
+- Fights in Hyrule Field could stop for 0.2 to 0.7 seconds, again and again: the game waited for the memory
+  card, to write the same warning at every step or to read compiled shaders one by one. It does neither now.
+- Sound was late in busy places (one buffer in five in Hyrule Field's fights). None is now.
+- A misspelt `--vita-` option in `args.txt` or `sequence.txt` was ignored; it stops the start with a message.
+- Settings are no longer lost when the console refuses to write their file, or during a test run, and the
+  page says when a change could not be saved.
 
-Other
-- Eighteen more savings for the villages, Castle Town and busy fights are in, all off until they are measured
-  on the console (`docs/PERFORMANCE.md`).
-- The GPU can compute the texture coordinates of every material (`--vita-gxm-texgen=all`). The processor does
-  it for some, vertex by vertex in every frame: reflections, more than 15,000 vertices in two rooms of the Temple
-  of Time. Off until it is measured on the console.
-- The matrix products, the matrix copies, the mixes of the skinned models and the lights' commands take fewer
-  steps, with the same results (patches `dusklight/0096`, `aurora/0035`, `aurora/0039`, `aurora/0040`). Not
-  measured on the console yet.
-- The map screens write their texture again only when their picture changed.
-- A texture whose whole picture is replaced is no longer copied first.
-- The log writes what the map passes cost while one is drawn (`gfx_map_pass_window`,
-  `gfx_map_cache_window`, `minimap_game_thread`).
+For testers (off by default)
+- `--vita-shader-wait=entry`: in play the game goes on while a new shader compiles, and what needs it shows
+  up a moment later.
+- `--vita-gxm-light-loop=on`: still fewer shaders, for a little more work on the GPU.
+- `--vita-audio-core=3`: the sound on the fourth core, for consoles with the CapUnlocker plugin.
 
 ## 0.9.2 (December 2026)
 

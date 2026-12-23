@@ -203,8 +203,8 @@ switches below.
   NULL on that heap is a full heap, not a broken compiler: the compile is not run again at once, a
   heap-full reload comes before the next compile, and a stage that ran short on a fresh heap (no
   compile completed on it) cannot fit, so it is not compiled again in the session. If the block or
-  the mspace cannot be made, that module allocates from newlib's `malloc`. Not measured yet, so off:
-  `--vita-shader-compiler-heap=pool` gives the compiler a pool made for its many small blocks
+  the mspace cannot be made, that module allocates from newlib's `malloc`. With the play profile
+  (`--vita-shader-compiler-heap=pool`) the compiler gets a pool made for its many small blocks
   (`gfx_gxm/gxm_compiler_pool.hpp`): a list per size, no lock, its chunks kept from one compile to the
   next; `verify` compiles every stage with both, times them and compares the two programs. The first
   visit to an area compiles most of its stages in one frame (53 of them, 24.7 s, outside Link's house
