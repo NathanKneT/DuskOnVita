@@ -616,12 +616,12 @@ void storage() {
         spBack = parse_vita_settings("{\"restingAnimals\": 2, \"crowd\": \"all\", \"stillAnimals\": true}", &problems);
         assert(problems == 2 && spBack.stillAnimals && !spBack.restingAnimalsSet && !spBack.crowdSet);
     }
-    // The minimap: an Off/On entry of Display & speed, off by default, in force at once; off by
+    // The minimap: an Off/On entry of Display & speed, on by default, in force at once; on by
     // default in the file too and not written; a choice both ways; a bad value counted.
     {
         static_assert(st::section_of(st::Id::Minimap) == 0);
         const st::Entry& e = st::entry(st::Id::Minimap);
-        assert(e.count == 2 && e.defaultIndex == 0 && e.applies == st::Applies::Now && e.choices == st::text::OffOn);
+        assert(e.count == 2 && e.defaultIndex == 1 && e.applies == st::Applies::Now && e.choices == st::text::OffOn);
         // Display & speed is longer than the list now: it scrolls to its last entry.
         st::Page d;
         assert(d.section() == 0 && d.more_below() && !d.more_above());
@@ -631,16 +631,25 @@ void storage() {
         assert(shown[n - 1] == int(st::Id::Minimap) && d.more_above() && !d.more_below());
 
         VitaSettings mm;
-        assert(!mm.minimap && !mm.any_set());
-        mm.minimap = true; mm.minimapSet = true;
+        assert(mm.minimap && !mm.any_set());
+        mm.minimap = false; mm.minimapSet = true;
         char mmText[128];
-        assert(format_vita_settings(mm, mmText, sizeof mmText) > 0 && std::strstr(mmText, "\"minimap\": true"));
+        assert(format_vita_settings(mm, mmText, sizeof mmText) > 0 && std::strstr(mmText, "\"minimap\": false"));
         VitaSettings mmBack = parse_vita_settings(mmText, &problems);
-        assert(problems == 0 && mmBack.minimap && mmBack.minimapSet && mmBack.any_set() && !mmBack.showFpsSet);
-        mmBack = parse_vita_settings("{\"minimap\": false}", &problems);
-        assert(problems == 0 && !mmBack.minimap && mmBack.minimapSet);
+        assert(problems == 0 && !mmBack.minimap && mmBack.minimapSet && mmBack.any_set() && !mmBack.showFpsSet);
+        mmBack = parse_vita_settings("{\"minimap\": true}", &problems);
+        assert(problems == 0 && mmBack.minimap && mmBack.minimapSet);
         mmBack = parse_vita_settings("{\"minimap\": \"on\"}", &problems);
-        assert(problems == 1 && !mmBack.minimap && !mmBack.minimapSet);
+        assert(problems == 1 && mmBack.minimap && !mmBack.minimapSet);
+        // The file of an older version, with every key it had: the minimap is shown, the rest stays, and the next
+        // save writes the same keys.
+        const char* const before = "{\n    \"renderScale\": 67,\n    \"performance\": \"battery\",\n    \"showFps\": true,\n"
+            "    \"openGesture\": \"front\",\n    \"skipUnseenFrames\": true,\n    \"stillAnimals\": true,\n"
+            "    \"restingAnimals\": true,\n    \"crowd\": \"half\"\n}\n";
+        mmBack = parse_vita_settings(before, &problems);
+        assert(problems == 0 && mmBack.minimap && !mmBack.minimapSet && mmBack.renderScale == 67 && mmBack.batterySaver);
+        char again[512];
+        assert(format_vita_settings(mmBack, again, sizeof again) == std::strlen(before) && std::strcmp(again, before) == 0);
     }
     back = parse_vita_settings("not json", &problems);
     assert(problems == 1 && !back.any_set());
@@ -682,7 +691,7 @@ void storage() {
         mine.renderScale = 100, mine.gesture = OpenGesture::Front, mine.crowd = 2;
         mine.renderScaleSet = mine.batterySaver = mine.performanceSet = mine.gestureSet = mine.crowdSet = true;
         mine.skipUnseen = mine.skipUnseenSet = mine.stillAnimals = mine.stillAnimalsSet = all;
-        mine.restingAnimals = mine.restingAnimalsSet = mine.minimap = mine.minimapSet = all;
+        mine.restingAnimals = mine.restingAnimalsSet = mine.minimapSet = all, mine.minimap = !all;
         assert(write_vita_settings(mine, path.c_str(), temp.c_str()));
         refuse(0, 1, false);
         StartSettings start = start_settings(false, path.c_str(), temp.c_str());
@@ -695,7 +704,7 @@ void storage() {
         assert(first == (later == 0));
         for (const bool saved : {first, true}) {
             assert(read_vita_settings(path.c_str(), temp.c_str(), got) == 1);
-            assert(got.renderScale == 100 && got.batterySaver && got.gesture == OpenGesture::Front && got.minimap == all);
+            assert(got.renderScale == 100 && got.batterySaver && got.gesture == OpenGesture::Front && got.minimap == !all);
             assert(got.skipUnseen == all && got.stillAnimals == all && got.restingAnimals == all);
             assert(got.showFps == saved && got.crowd == (saved ? 1 : 2));
             assert(save_page_settings(start.page, path.c_str(), temp.c_str()) && !start.page.unread);

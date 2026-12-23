@@ -22,7 +22,7 @@
 //     framebuffer (it has none yet), the minimap's and the map screen's polygons and lines are not
 //     sent. verify counts the maps it would leave out and sends them. Since 0073 only the minimap's
 //     path is left out; the map screens' pass is drawn on the CPU (gfx_vgl/map_pass.cpp). The
-//     settings page's Minimap entry (off by default) turns it off with the play profile, so that
+//     settings page's Minimap entry (on by default) turns it off with the play profile, so that
 //     the minimap's path is sent and drawn on the CPU too (twv_vita_minimap_select).
 // The minimap, when it is drawn (unseen-map off):
 //   map-cache (patches/dusklight/0090, runtime/map_key.hpp, gfx_vgl/map_cache.hpp): the outline and
@@ -138,9 +138,8 @@ constexpr const char* FastPainterOptionNames[FastPainterOptionCount] = {"gx-wake
 // leaves, hud, shape-mtx, decode-words, pipeline-regs, lazy-regs: on since the console session of 23 Dec
 // (FastActorPlay in main_vita.cpp).
 // mist, particles: on in the 0.9.5 candidate; its console check decides.
-// map-cache: on, but it only acts on map pictures: the minimap, which the settings page leaves off,
-// and the colours of the map screens. Checked on the host only so far (tests/map_key_test.cpp,
-// tests/map_cache_test.cpp).
+// map-cache: on; it acts on map pictures, the minimap and the colours of the map screens
+// (tests/map_key_test.cpp, tests/map_cache_test.cpp).
 constexpr int FastPainterPlay[FastPainterOptionCount] = {FastOn, FastOn, FastOn, FastOn, FastOn, FastOn,
                                                          FastOn, FastOn, FastOn, FastOn, FastOn, FastOn,
                                                          FastOn, FastOn, FastOn, FastOn, FastOn, FastOn,

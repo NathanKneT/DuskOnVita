@@ -203,7 +203,10 @@ namespace twv::vita {
 void telemetryInit() { state.calls.emplace_back("init"); }
 void installFaultReceipts() { state.calls.emplace_back("fault_receipts"); }
 void telemetryEvent(const char* name, long long value) { state.events[name] = value; }
-void telemetryText(const char* name, const char* value) { state.text[name] = value; }
+void telemetryText(const char* name, const char* value) {
+    state.text[name] = value;
+    if (std::strncmp(value, "unseen-map=", 11) == 0) state.text["unseen-map"] = value; // one receipt of many: fast_painter
+}
 void telemetryFlush() {}
 void telemetrySync() { state.calls.emplace_back("sync"); }
 void runControlExitAfter(unsigned seconds, bool next) {
@@ -443,7 +446,9 @@ int main() {
         (std::vector<std::string>{"--cvar", "video.maxFrameRate=30"}));
     assert(state.fastShadow == FastShadowCollectPlay &&
            state.text.at("fast_shadow_collect_default") == twv::vita::FastShadowCollectNames[FastShadowCollectPlay]);
-    assert(state.fastPainter == std::vector<int>(std::begin(twv::vita::FastPainterPlay), std::end(twv::vita::FastPainterPlay)));
+    std::vector<int> painter(std::begin(twv::vita::FastPainterPlay), std::end(twv::vita::FastPainterPlay));
+    painter[twv::vita::FastUnseenMap] = twv::vita::FastOff; // the minimap is shown
+    assert(state.fastPainter == painter);
     // A typed choice of a GXM addition wins over the profile's: off stays off, verify adds its bit.
     const struct { const char* name; const char* on; const char* off; std::uint32_t bit; } additions[] = {
         {"pipeline-memo", "on", "off", GpuBits::FeaturePipelineMemo},
@@ -521,8 +526,9 @@ int main() {
         for (unsigned option = 0; option < twv::vita::FastPainterOptionCount; ++option) {
             const bool isNew = twv::vita::fastPainterIsNew(option);
             assert(twv::vita::FastPainterPlay[option] == twv::vita::FastOn);
-            assert(state.fastPainter[option] == (option == twv::vita::FastHud ? 0 : isNew ? mode :
-                                                 twv::vita::FastPainterPlay[option]));
+            // hud is typed off in this line; unseen-map is off because the minimap is shown.
+            assert(state.fastPainter[option] == (option == twv::vita::FastHud || option == twv::vita::FastUnseenMap ? 0 :
+                                                 isNew ? mode : twv::vita::FastPainterPlay[option]));
             painters += isNew;
         }
         assert(actors == 13 && painters == 8);
@@ -764,13 +770,13 @@ int main() {
     // A renderer choice turns the profile off; the file's size waits for the profile.
     assert(run("--vita-gpu=vgl") == 7 && state.gpuBackend == 0 && state.inForce.renderScale == 100);
     assert(state.text.at("render_scale_source") == "default (vita_settings.json applies with the play profile only)");
-    // The minimap: the file's choice sends its path (unseen-map off) with the play profile; a typed
-    // unseen-map wins and the page cannot change it; without the key, the profile's default.
-    assert(run(nullptr) == 7 && minimapChoosable == 1 && !state.inForce.minimap &&
-           state.fastPainter[twv::vita::FastUnseenMap] == twv::vita::FastOn);
-    writeFile(SettingsFile, "{\"minimap\": true}");
-    assert(run(nullptr) == 7 && minimapChoosable == 1 && state.inForce.minimap && state.stored.minimapSet &&
-           state.fastPainter[twv::vita::FastUnseenMap] == twv::vita::FastOff);
+    // The minimap: shown with the play profile, its path sent (unseen-map off), also with an older version's
+    // file, which has no key for it; the file's choice hides it; a typed unseen-map wins and the page cannot change it.
+    assert(run(nullptr) == 7 && minimapChoosable == 1 && state.inForce.minimap && !state.stored.minimapSet &&
+           state.fastPainter[twv::vita::FastUnseenMap] == twv::vita::FastOff && state.text.at("unseen-map") == "unseen-map=off (default)");
+    writeFile(SettingsFile, "{\"minimap\": false}");
+    assert(run(nullptr) == 7 && minimapChoosable == 1 && !state.inForce.minimap && state.stored.minimapSet &&
+           state.fastPainter[twv::vita::FastUnseenMap] == twv::vita::FastOn && state.text.at("unseen-map") == "unseen-map=on (settings)");
     assert(run("--vita-fast-unseen-map=on") == 7 && minimapChoosable == 0 && !state.inForce.minimap &&
            state.fastPainter[twv::vita::FastUnseenMap] == twv::vita::FastOn);
     assert(run("--vita-gpu=vgl") == 7 && minimapChoosable == 0 && !state.inForce.minimap &&
@@ -788,10 +794,10 @@ int main() {
     assert(state.text.at("vita_settings") == "ignored (sequence run)" && state.text.at("render_scale_source") == "default");
     // None of them is in force, but the page gets the file's, so a change there keeps the others.
     assert(state.stored.any_set() && !state.inForce.showFps && state.inForce.renderScale == 75);
-    writeFile(SettingsFile, "{\"minimap\": true}");
+    writeFile(SettingsFile, "{\"minimap\": false}");
     std::filesystem::remove("ux0:data/twilight-vita/sequence_state.txt");
-    assert(run(nullptr) == 7 && state.stored.minimap && !state.inForce.minimap && minimapChoosable == 1 &&
-           state.fastPainter[twv::vita::FastUnseenMap] == twv::vita::FastOn);
+    assert(run(nullptr) == 7 && !state.stored.minimap && state.inForce.minimap && minimapChoosable == 1 &&
+           state.fastPainter[twv::vita::FastUnseenMap] == twv::vita::FastOff);
     std::filesystem::remove("ux0:data/twilight-vita/sequence.txt");
     std::filesystem::remove("ux0:data/twilight-vita/sequence_state.txt");
     std::filesystem::remove(SettingsFile);

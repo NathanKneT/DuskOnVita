@@ -163,7 +163,7 @@ frontend, FIFO, command processor and register state run unchanged and hand fini
   renderer cannot draw. The map screens and the minimap are the exception: `map_pass.cpp` draws
   their flat-colour pass on the CPU (`map_raster.hpp`), keeps the 8-bit copy and turns it into the
   texture the screen shows at the palette conversion.
-- **The minimap (a setting, off by default):** its outline and rooms stay the same while Link walks
+- **The minimap (the settings page can hide it):** its outline and rooms stay the same while Link walks
   in a place, so the game's map code (patch `dusklight/0090`) writes down every value that part
   depends on (`runtime/map_key.hpp`) and, when they are the previous pass's, sends a debug marker
   instead of the path. The renderer starts from the picture it kept at that point (`map_cache.hpp`)

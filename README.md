@@ -26,7 +26,7 @@ small stack of patches on top of the pinned upstreams.
   village from 17 to 28 FPS, Kakariko from 21 to 29, Faron Woods from 12 to 28, the Temple of Time from
   9 to 29. Area changes take a third less time, the sound is no longer late in busy places, the fights
   in Hyrule Field no longer wait for the memory card, the scene stays behind the item wheel and the menus
-  instead of black, and the minimap can be turned on.
+  instead of black, and the minimap is there while you play.
 - **New in 0.9.2 (15 Dec):** the villages run 4 to 8 % faster (Ordon 15 to 17 FPS, Kakariko
   19 to 20), with the same picture and game state as before: the game's material commands are
   written a value at a time instead of byte by byte. The settings page and the start-up screens
@@ -37,7 +37,7 @@ small stack of patches on top of the pinned upstreams.
   entered after that lost what needed a new shader. The leak is closed, and the GPU texture memory
   no longer fills up over area changes either.
 - **New on 14 Nov:** the map screens draw their map (the dungeon map with its rooms and doors, the
-  field map with its terrain and zoom; the minimap in play is still off), and a crash at area
+  field map with its terrain and zoom; the minimap in play came with 0.9.5), and a crash at area
   changes is fixed (the game could stop when entering an area or restarting after a fall).
 - **New on 13 Nov, speed:** seven more exact speed-ups on by default after console sessions. Rows
   of identical squares go out as one draw (the Palace of Twilight went from 7 to 13 FPS, Snowpeak
@@ -73,7 +73,7 @@ It's all open so anyone can reproduce it, poke at it and help out.
 
 0.9.5 (console, 23 Dec): seven heavy places in one session, drawn at 75 %. FPS with Link standing
 still / walking a scripted route; "before" is the same build with what is new turned off, each
-reference run twice (0.8 FPS apart at most):
+reference run twice (0.8 FPS apart at most). The minimap was hidden in these runs:
 
 | Place | Before | 0.9.5 |
 | --- | ---: | ---: |
@@ -85,7 +85,7 @@ reference run twice (0.8 FPS apart at most):
 | Castle Town (`F_SP116,0,0`) | 27.3 / 26.9 | **29.8 / 29.7** |
 | Hyrule Field, with enemies (`F_SP121,3,0`) | 26.7 / 21.6 | **29.5 / 29.5** |
 
-With the minimap on: 1 to 2 FPS less in the villages, 3.5 in Faron Woods. The rest of that session is in
+With the minimap, now the default: 1 to 2 FPS less in the villages, 3.5 in Faron Woods. The rest of that session is in
 [docs/PERFORMANCE.md](docs/PERFORMANCE.md), "Console session of 23 Dec 2026".
 
 Earlier versions (console, 5, 10 and 11 Nov): six of the busiest places in the game, each loaded
@@ -126,12 +126,11 @@ run twice).
 
 What changed on 10 Nov, all exact and on by default: the GX worker (the thread that turns the game's
 GX commands into GXM draws) no longer checks again a pipeline that didn't change, no longer receives
-the minimap the renderer can't draw yet, and writes uniforms straight into GPU memory; the game's
+the minimap the renderer couldn't draw yet, and writes uniforms straight into GPU memory; the game's
 matrix products, weight envelopes, actor searches, hair and random numbers have faster paths with
 the same results bit for bit. Hyrule Field was measured with only the GX worker part on, Kakariko
-without the direct uniforms; both are on now. Part of the field's gain comes from not sending the
-minimap: once the minimap is drawn again, it has to be redrawn only when it changes, or some of that
-gain goes.
+without the direct uniforms; both are on now. Part of the field's gain came from not sending the
+minimap. 0.9.5 draws it, its outline and rooms only when they change.
 
 With Speed-ups set to Performance (settings page), Ordon village centre ran at 14.1 / 16.0 FPS,
 against 12.6 / 13.2 with the same GX worker speed-ups and Original.
@@ -200,7 +199,7 @@ Where the GX worker's time went in the house on g2c:
 | Shader preparation | ⚠️ | shaders compile the first time they're needed, which stalls; an optional warm-up file moves that to start-up |
 | 3D scenes (textured, lit, fog) | ⚠️ | some textures flicker |
 | Map screens (dungeon map, field map) | ✅ | the game's own map pass, drawn on the CPU; work on the console |
-| Minimap in play | ✅ | Minimap on the settings page, off by default because it costs speed; the game's own map pass, drawn on the CPU |
+| Minimap in play | ✅ | the game's own map pass, drawn on the CPU; the settings page can hide it, for a little more speed |
 | The scene behind the item wheel and the menus | ✅ | a still copy of the picture, as on the GameCube |
 | Frame-buffer effects (Link's shadow, water, bloom, depth of field, heat haze) | ❌ | EFB copies and off-screen passes aren't in yet; draws that would read an empty copy are skipped rather than drawn black |
 | Dungeons, a full playthrough | ❔ | every room of the game loads in the emulator, and two dungeon rooms were visited on the console; the story past Ordon has not been played |

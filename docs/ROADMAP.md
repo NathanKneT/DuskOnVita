@@ -43,9 +43,9 @@ default stays faithful.
   shaders in one file: seven area changes in 14 s instead of 23.
 - **The scene behind the item wheel, the menus and some area changes**, black until now.
 - **The minimap in play, drawn once and kept.** Its outline and rooms are drawn once, until the room, the floor, a
-  switch or the view changes. A setting, off by default: 1 to 2 FPS in the villages, 3.5 in Faron Woods.
-- **The stops in the fights of Hyrule Field** (a warning written to the memory card at every step) and the late sound in
-  busy places.
+  switch or the view changes. The settings page can hide it: it costs 1 to 2 FPS in the villages, 3.5 in Faron Woods.
+- **A cause of the stops in the fights of Hyrule Field** (a warning written to the memory card at every step) and the late
+  sound in busy places.
 
 ## Planned next
 
@@ -79,7 +79,7 @@ default stays faithful.
 ## Done on 14 Nov 2026
 
 - The map screens draw their map: dungeon map (rooms, doors) and field map (terrain, zoom), from
-  the game's own map pass drawn on the CPU. The minimap in play is still off.
+  the game's own map pass drawn on the CPU. The minimap in play stayed off until 0.9.5.
 - A crash at area changes fixed: Link's own heaps are three times the original's size instead of
   twenty. Found by loading every room of the game in the emulator.
 
@@ -116,7 +116,7 @@ default stays faithful.
 ## Done on 6-10 Nov 2026
 
 - The GX worker does less: it no longer checks again a pipeline that didn't change, it no longer
-  gets the minimap the renderer can't draw yet, and uniforms go straight into GPU memory.
+  gets the minimap the renderer couldn't draw yet, and uniforms go straight into GPU memory.
 - Faster model maths: matrix products and weight envelopes through NEON, plus actor searches, hair
   and random numbers, all with the same results bit for bit.
 - All of it on by default. On the console, Hyrule Field went from 18 to 28 FPS; Ordon village
@@ -153,7 +153,7 @@ default stays faithful.
 | 3 | Long sessions without crashes | Scripted sessions of 20 to 40 minutes on the console (27 Nov) found and checked the shader compiler fix; the log writes the texture pool, the C heap and the compiler's recovery at every area change | A pass over the spots where other ports crash, then an hour of real play on the console with the memory receipts |
 | 4 | Your disc, your language | ISO, CISO, GCZ; the region, language and Enter button from the disc and the Vita (done, checked in the emulator) | A USA and a Japanese disc on the console |
 | 5 | Settings without editing files | The settings page, presets and Speed-ups are in | The HUD kept sharp while the 3D is scaled; shadow and bloom settings once those effects exist |
-| 6 | Minimap, then shadows and bloom | The map screens are drawn (14 Nov, on the CPU); the minimap is a setting since 0.9.5, its static part drawn once and kept; shadows and bloom need EFB copies, which aren't in, but for the still picture behind the menus | Copies and off-screen targets on GXM for shadows and bloom, as settings |
+| 6 | Minimap, then shadows and bloom | The map screens are drawn (14 Nov, on the CPU); the minimap is there since 0.9.5, its static part drawn once and kept; shadows and bloom need EFB copies, which aren't in, but for the still picture behind the menus | Copies and off-screen targets on GXM for shadows and bloom, as settings |
 | 7 | Sleep and resume | Not tested | A console checklist: sleep mid-game, in a cutscene and right after saving, and go back and forth to LiveArea; check picture, sound, gyro, touch, speed and the in-game clock |
 | 8 | Measure where it actually hurts | Six bench places | Add a horse ride across the field, some grass, a dungeon; count hitches over 100 ms; run the bench before every release |
 | 9 | Releases you can trust | First test release with a short install guide | A changelog and the bench table with every release, a short "how to send a crash log" |

@@ -1317,12 +1317,13 @@ int main(int, char**) {
         }
         twv::vita::telemetryText("cpu_counters", twv_vita_cpu_counters_start() < 0 ? "refused" : "on");
     }
-    // The settings page's Minimap (vita_settings.json, off by default): with the play profile and no
+    // The settings page's Minimap (vita_settings.json, on by default): with the play profile and no
     // --vita-fast-unseen-map in args.txt, on turns unseen-map off, so the minimap's path is sent.
     const bool minimapChoosable = playProfile && fastPainterChoices[twv::vita::FastUnseenMap] < 0;
     for (unsigned option = 0; option < twv::vita::FastPainterOptionCount; ++option) {
         const int choice = fastPainterChoices[option];
-        const bool minimapSetting = option == twv::vita::FastUnseenMap && minimapChoosable && stored.minimap;
+        const bool minimapHere = option == twv::vita::FastUnseenMap && minimapChoosable;
+        const bool minimapSetting = minimapHere && stored.minimap;
         const bool asNew = fastNewChoice >= 0 && twv::vita::fastPainterIsNew(option);
         const int mode = choice >= 0 ? choice : minimapSetting ? int(twv::vita::FastOff) : asNew ? fastNewChoice :
                          playProfile ? twv::vita::FastPainterPlay[option] : int(twv::vita::FastOff);
@@ -1333,7 +1334,7 @@ int main(int, char**) {
         char receipt[64];
         std::snprintf(receipt, sizeof receipt, "%s=%s%s", twv::vita::FastPainterOptionNames[option],
                       twv::vita::FastModeNames[mode],
-                      choice >= 0 ? "" : minimapSetting ? " (settings)" : asNew ? " (new)" : " (default)");
+                      choice >= 0 ? "" : minimapHere && stored.minimapSet ? " (settings)" : asNew ? " (new)" : " (default)");
         twv::vita::telemetryText("fast_painter", receipt);
     }
     twv_vita_minimap_choosable_set(minimapChoosable);

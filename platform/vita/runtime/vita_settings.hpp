@@ -19,7 +19,7 @@
 //   showFps      true | false         a frames-per-second counter (GXM renderer), default false
 //   openGesture  "rear" | "front" | "both"   default rear
 //   minimap      true | false         the minimap in play (--vita-fast-unseen-map=off with the play
-//                                     profile), default false
+//                                     profile), default true (a file from before 0.9.5 has no such line)
 // SDK-free; host-tested (tests/settings_page_test.cpp, tests/clock_entry_test.cpp).
 #include <cerrno>
 #include <cstdint>
@@ -46,8 +46,8 @@ struct VitaSettings {
     // off-screen animals, resting animals far away, Castle Town's crowd (0 full, 1 half, 2 low).
     bool skipUnseen = false, stillAnimals = false, restingAnimals = false;
     int crowd = 0;
-    // The minimap in play (runtime/fast_painter.hpp, unseen-map): off by default, as before.
-    bool minimap = false;
+    // The minimap in play (runtime/fast_painter.hpp, unseen-map), as the original shows it.
+    bool minimap = true;
     // Chosen by the player (written to the file); the others follow the built-in defaults.
     bool renderScaleSet = false, performanceSet = false, showFpsSet = false, gestureSet = false;
     bool skipUnseenSet = false, stillAnimalsSet = false, restingAnimalsSet = false, crowdSet = false;

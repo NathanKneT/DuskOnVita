@@ -5,12 +5,12 @@ Dates are the days the work was checked on a PS Vita 1000. Frame rates are conso
 
 ## 0.9.5 (December 2026)
 
-The biggest speed-up so far. Most of the places that were slow run close to 30 FPS now, with the same
+The biggest speed-up so far. Six of the seven heavy places I measure run close to 30 FPS now, with the same
 picture and the same game state. No game data is included.
 
 Speed
 - FPS on a PS Vita 1000 (23 Dec), Link standing / walking. "Before" is the same build with what is new
-  turned off, each reference run twice:
+  turned off, each reference run twice. The minimap was hidden in these runs:
 
   | Place | Before | 0.9.5 |
   | --- | ---: | ---: |
@@ -49,11 +49,11 @@ First visits
 Picture
 - The scene stays on the screen, still, behind the item wheel, the menus and some area changes, as on the
   GameCube. It was black.
-- The minimap in play can be turned on (settings page, Display & speed). It is off by default: it costs
-  1 to 2 FPS in the villages and 3.5 in Faron Woods.
+- The minimap is shown while you play, as on the GameCube. The settings page can hide it (Display & speed): it
+  costs 1 to 2 FPS in the villages and 3.5 in Faron Woods.
 
 Fixed
-- Fights in Hyrule Field could stop for 0.2 to 0.7 seconds, again and again: the game waited for the memory
+- One cause of the short stops in Hyrule Field's fights (0.2 to 0.7 seconds): the game waited for the memory
   card, to write the same warning at every step or to read compiled shaders one by one. It does neither now.
 - Sound was late in busy places (one buffer in five in Hyrule Field's fights). None is now.
 - A misspelt `--vita-` option in `args.txt` or `sequence.txt` was ignored; it stops the start with a message.
