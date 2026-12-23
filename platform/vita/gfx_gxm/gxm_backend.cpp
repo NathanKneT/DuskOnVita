@@ -1800,6 +1800,7 @@ void gxm_pacing_report() {
         twv::vita::telemetryEvent("gxm_present_gpu_us",w.mean(w.sum.presentGpu));
         twv::vita::telemetryEvent("gxm_present_display_us",w.mean(w.sum.presentDisplay));
         twv::vita::telemetryEvent("gxm_flip_interval_us",w.flip_mean());
+        if(char text[128];w.flips && w.refresh_text(text,sizeof text)>0)twv::vita::telemetryText("gxm_picture_refreshes",text);
         twv::vita::telemetryEvent("gxm_display_lag_us",w.mean(w.sum.displayLag));
         twv::vita::telemetryEvent("gxm_fence_wait_us",w.mean(w.sum.fenceWait));
         twv::vita::telemetryEvent("gxm_gpu_timing_dropped",timingDropped);

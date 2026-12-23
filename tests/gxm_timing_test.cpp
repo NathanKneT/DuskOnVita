@@ -66,6 +66,14 @@ int main() {
         assert(w.report_scenes()==0); // a window that mixed split and unsplit frames reports no scenes
     }
     {
+        // For how many refreshes each picture stayed: a flip's time moves a little around the refresh.
+        TimingWindow w;
+        for(const uint64_t us:{900,16683,17400,33000,33366,33900,50100,66000,83415,250000}) {FrameMetrics m;m.flipInterval=us;w.add(m,1);}
+        w.add(FrameMetrics{},1); // the first picture: nothing before it
+        char text[128];w.refresh_text(text,sizeof text);
+        assert(w.flips==10 && w.frames==11 && std::string(text)=="1=3;2=3;3=1;4=1;more=2");
+    }
+    {
         // Incomplete records are never summed.
         FrameTimes f;f.submit[0]=1;f.fragmentDone[0]=2;
         assert(!f.complete());f.flipEnd=3;assert(f.complete());

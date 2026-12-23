@@ -17,6 +17,7 @@
 
 namespace twv::gxm {
 constexpr unsigned MaxTimedScenes=8; // the render target's scenesPerFrame
+constexpr uint64_t RefreshUs=16683;  // the display's, at 59.94 Hz
 
 // What one scene of a split frame drew (--vita-gxm-gpu-split): the receipts relate its GPU time
 // to blending, alpha test (discard, which defeats hidden-surface removal), depth-less 2D work
@@ -97,6 +98,7 @@ inline FrameMetrics frame_metrics(const FrameTimes& f,uint64_t previousDone,uint
 // One receipt window (the 30-frame pacing report): sums, a count and two maxima.
 struct TimingWindow {
     uint64_t frames=0,flips=0,maxGpuBusy=0,maxPresentWait=0;
+    uint64_t refreshes[5]{}; // pictures that stayed on the screen for one refresh, two, three, four, and more
     FrameMetrics sum;
     uint32_t scenes=0; // scene count of the frames summed (0 if they differed)
     bool mixedScenes=false;
@@ -104,7 +106,11 @@ struct TimingWindow {
     void add(const FrameMetrics& m,uint32_t frameScenes,const SegmentStats* stats=nullptr) noexcept {
         if(stats)for(unsigned k=0;k<frameScenes && k<MaxTimedScenes;++k)segments[k].add(stats[k]);
         if(!frames)scenes=frameScenes;else if(scenes!=frameScenes)mixedScenes=true;
-        ++frames;if(m.flipInterval)++flips;
+        ++frames;
+        if(m.flipInterval) {
+            ++flips;
+            ++refreshes[std::clamp<uint64_t>((m.flipInterval+RefreshUs/2)/RefreshUs,1,5)-1];
+        }
         maxGpuBusy=std::max(maxGpuBusy,m.gpuBusy);maxPresentWait=std::max(maxPresentWait,m.presentWait);
         sum.gpuBusy+=m.gpuBusy;sum.gpuLatency+=m.gpuLatency;sum.gpuStarved+=m.gpuStarved;
         sum.vertexTail+=m.vertexTail;sum.presentWait+=m.presentWait;sum.presentGpu+=m.presentGpu;
@@ -114,6 +120,12 @@ struct TimingWindow {
     }
     uint64_t mean(uint64_t total) const noexcept {return frames?total/frames:0;}
     uint64_t flip_mean() const noexcept {return flips?sum.flipInterval/flips:0;}
+    // "1=<pictures>;2=;3=;4=;more=": even motion at 30 FPS is every picture for two refreshes.
+    int refresh_text(char* out,size_t size) const noexcept {
+        using ull=unsigned long long;
+        return std::snprintf(out,size,"1=%llu;2=%llu;3=%llu;4=%llu;more=%llu",ull(refreshes[0]),ull(refreshes[1]),
+                             ull(refreshes[2]),ull(refreshes[3]),ull(refreshes[4]));
+    }
     // Scenes to report: 0 when the window mixed split and unsplit frames (too few draws).
     unsigned report_scenes() const noexcept {return mixedScenes?0:scenes;}
     // One text receipt per scene and window, per-frame means:
