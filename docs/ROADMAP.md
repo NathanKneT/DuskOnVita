@@ -49,8 +49,9 @@ default stays faithful.
 
 ## Planned next
 
-- **The Palace of Twilight and other places full of effects.** 20 FPS at its entrance: the list its dark mist is drawn in takes
-  15 of the main thread's 45 ms there.
+- **The Palace of Twilight and other places full of effects.** 20 FPS at its entrance on 23 Dec: drawing its dark mist took 15 of
+  the main thread's 45 ms. The mist is two draws now instead of 550, and particles with a texture each are drawn by texture;
+  the next console session says what that gives.
 - **The third core.** The console refuses core 3 to applications (`0x80028025`, an illegal CPU affinity
   mask) unless the CapUnlocker kernel plugin is installed. For players with that plugin,
   `--vita-audio-core=3` puts the sound there. Not tried on a console that has it yet.

@@ -193,6 +193,9 @@ constexpr PlayGxmOption PlayGxmOptions[] = {
     {&twv::vita::GpuOptions::texgenSelected, "--vita-gxm-texgen=all"},
     {&twv::vita::GpuOptions::sharedScalesSelected, "--vita-gxm-shared-scales=on"},
     {&twv::vita::GpuOptions::screenCopySelected, "--vita-gxm-screen-copy=on"},
+    // On in the 0.9.5 candidate; its console check decides.
+    {&twv::vita::GpuOptions::mapPaletteSelected, "--vita-gxm-map-palette=on"},
+    {&twv::vita::GpuOptions::leafInstancesSelected, "--vita-gxm-leaf-instances=on"},
 };
 // The same for the disc image's reads, the compiled shaders' file and the shader compiler's memory. Console,
 // 23 Dec: the area changes of the seven places took 14.4 s in all instead of 23.0; no compiled shader is read from a
@@ -201,7 +204,7 @@ constexpr PlayGxmOption PlayGxmOptions[] = {
 constexpr int DiscReadsPlay = 1;      // --vita-disc-reads=direct
 constexpr int ShaderCachePlay = 2;    // --vita-shader-cache=pack
 constexpr int CompilerMemoryPlay = 1; // --vita-shader-compiler-heap=pool
-constexpr int TickPacingPlay = 0;     // --vita-tick-pacing=off
+constexpr int TickPacingPlay = 1;     // --vita-tick-pacing=on: in the 0.9.5 candidate; its console check decides
 
 // "<prefix><a>" -> choice 0, "<prefix><b>" -> choice 1 (returns 1); another value or a second
 // time -> -1; any other token -> 0.

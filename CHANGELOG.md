@@ -26,6 +26,11 @@ Speed
 - Nineteen exact savings on the game's thread, the renderer's worker and the sound mixer
   ([docs/PERFORMANCE.md](docs/PERFORMANCE.md) lists them). On the console, twelve rooms were computed
   both ways and compared: no difference.
+- New after that session, so not in the table: the dark mist of the Palace of Twilight goes out as two draws
+  instead of 550; the GPU draws one blade of grass or one flower as many times as there are; flames, drops and
+  splashes are drawn by texture instead of one by one; the GPU looks up the minimap's colours.
+- New after it too: a picture that comes late is made up for by the next ones. The delays used to add up until
+  one picture jumped two steps of the game, once or twice a second in the villages, every four seconds in Castle Town.
 - The GPU computes the texture coordinates of every material. The processor did it for some, vertex by
   vertex in every frame: 13,000 of them in the Temple of Time.
 - The release is a profile-guided build: 5 to 7 % more in the villages, 17 % in the Palace of Twilight.

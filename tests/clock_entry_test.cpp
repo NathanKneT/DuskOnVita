@@ -42,7 +42,8 @@ namespace {
 // The GXM additions the play profile turns on unless typed.
 using GpuBits = twv::vita::GpuOptions;
 constexpr std::uint32_t PlayGxmAdditions = GpuBits::FeaturePipelineMemo + GpuBits::FeatureUniformDirect +
-    GpuBits::FeatureDrawMerge + GpuBits::FeatureTexgenAll + GpuBits::FeatureSharedScales + GpuBits::FeatureScreenCopy;
+    GpuBits::FeatureDrawMerge + GpuBits::FeatureTexgenAll + GpuBits::FeatureSharedScales + GpuBits::FeatureScreenCopy +
+    GpuBits::FeatureMapPalette + GpuBits::FeatureLeafInstances;
 struct EntryState {
     std::vector<std::string> calls, nativeCalls, gameArgs;
     std::map<std::string, long long> events;
@@ -450,7 +451,9 @@ int main() {
         {"draw-merge", "on", "off", GpuBits::FeatureDrawMerge},
         {"texgen", "all", "fit", GpuBits::FeatureTexgenAll},
         {"shared-scales", "on", "off", GpuBits::FeatureSharedScales},
-        {"screen-copy", "on", "off", GpuBits::FeatureScreenCopy}};
+        {"screen-copy", "on", "off", GpuBits::FeatureScreenCopy},
+        {"map-palette", "on", "off", GpuBits::FeatureMapPalette},
+        {"leaf-instances", "on", "off", GpuBits::FeatureLeafInstances}};
     std::uint32_t added = 0;
     for (const auto& addition : additions) {
         const std::string option = std::string("--vita-gxm-") + addition.name + "=";
@@ -517,9 +520,7 @@ int main() {
         }
         for (unsigned option = 0; option < twv::vita::FastPainterOptionCount; ++option) {
             const bool isNew = twv::vita::fastPainterIsNew(option);
-            // All on, but the two the console has not measured yet.
-            const bool waits = option == twv::vita::FastMist || option == twv::vita::FastParticles;
-            assert(twv::vita::FastPainterPlay[option] == (waits ? twv::vita::FastOff : twv::vita::FastOn));
+            assert(twv::vita::FastPainterPlay[option] == twv::vita::FastOn);
             assert(state.fastPainter[option] == (option == twv::vita::FastHud ? 0 : isNew ? mode :
                                                  twv::vita::FastPainterPlay[option]));
             painters += isNew;
