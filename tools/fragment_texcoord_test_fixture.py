@@ -10,7 +10,7 @@ import hashlib
 from pathlib import Path
 import subprocess
 import sys
-from pipeline_info_reuse_fixture import AURORA, ROOT, function, pristine, struct
+from pipeline_info_reuse_fixture import ROOT, function, pristine, struct
 
 
 def main():
