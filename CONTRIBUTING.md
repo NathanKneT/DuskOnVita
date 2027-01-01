@@ -1,8 +1,21 @@
 # Contributing
 
 Small, focused pull requests are the easiest to review. Build fixes, reduced reproduction cases and
-console measurements are as welcome as new features. The README lists the areas where help is most
-wanted; open an issue before a large change so others can avoid duplicate work.
+console measurements are as welcome as new features. The areas where help is most
+wanted are below; open an issue before a large change so others can avoid duplicate work.
+
+## Where help is wanted
+
+- **The main thread:** it's the bottleneck in the places that aren't at 30 yet. Actor updates (crowds, fish,
+  some enemies) and the game's painter take most of it. Profiles and exact speed-ups are very welcome,
+  as long as the game behaves exactly like the original.
+- **Frame-buffer effects:** EFB copies and off-screen passes on GXM, for shadows and bloom (the maps are
+  drawn on the CPU for now).
+- **Texture flicker:** still hunting the cause (an upstream texture filter fix is in, but it didn't
+  change the picture where I looked). The place and a short video help; a matched Dolphin capture of
+  the same scene helps even more.
+- **Testing on hardware:** a Vita 1000 or 2000 (or a PSTV), the place, the build and your
+  `runtime.jsonl`.
 
 ## Ground rules
 

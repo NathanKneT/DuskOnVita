@@ -9,7 +9,7 @@ the HUD fades in or out: they get a repeated shader instruction wrong (fixed in 
 
 ## Results so far (PS Vita 1000, console)
 
-The latest results (0.9.5, 23 Dec, with the play profile) are in the README and in "Last check of 0.9.5" below.
+The latest results (0.9.5, 23 Dec, with the play profile) are in [NUMBERS.md](NUMBERS.md) and in "Last check of 0.9.5" below.
 The single runs before them are in [benchmarks.csv](benchmarks.csv) (`python3 tools/charts.py`
 redraws the charts), measured by `tools/vita_run_report.py` over steady windows. Build v61, at the
 system clocks (333 MHz CPU, 111 MHz GPU):
@@ -25,7 +25,7 @@ was faster but rejected: it lost draws through uniform failures.
 
 Those two rows are from before the 444 MHz default (`--vita-clocks`), static geometry by reference
 (`--vita-static-geometry=on`) and the GX worker thread (`--vita-gx-thread=on`). All three are part of
-the play profile now, and the console numbers in the README are measured with them. In the emulator, static
+the play profile now, and the console numbers in NUMBERS.md are measured with them. In the emulator, static
 geometry in verify mode compared 337,408 certified hits in three scenes with no mismatch, and cut the
 bytes compared per 1,020 frames in the house from 3.07 GB to 2.37 MB.
 
@@ -462,7 +462,7 @@ are ms per frame, standing, in the same order:
 
 ## Bench of crowded places
 
-The README's table comes from six runs in one console session, about 10 minutes, hands off: six
+The table in NUMBERS.md comes from six runs in one console session, about 10 minutes, hands off: six
 crowded places started with `--stage`, each idle for a while and then walking a fixed route
 (`--vita-input-script`, `tools/input_scripts/`), with `--vita-receipts=full`. The shader stages of
 those runs are prepared at start-up from a warm-up bundle made beforehand in the emulator, so the

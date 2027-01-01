@@ -1,7 +1,7 @@
 # Roadmap
 
-What's next, roughly in order. It comes from two places: what the console numbers say (README,
-"Numbers"), and what people playing the other ports of this game on phones and handhelds ask for
+What's next, roughly in order. It comes from two places: what the console numbers say
+([NUMBERS.md](NUMBERS.md)), and what people playing the other ports of this game on phones and handhelds ask for
 and complain about the most. One rule for everything here: the game has to behave exactly like the
 original. Anything that changes the picture, or how random events roll, is a setting, and the
 default stays faithful.
